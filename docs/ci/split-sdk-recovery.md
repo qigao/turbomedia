@@ -46,3 +46,8 @@ retires, A receives exactly one cancelled terminal, and its DSO unload is
 rejected until the real worker and wake callback join. The older delayed
 MPEG-2 ComponentPlugin/ACE generation tests remain in the historical source
 and other legacy gates; this new case does not qualify those missing migrations.
+
+The first shared media producer run failed resolving `ffmpeg-bin2c` because the
+foundation baseline predates this host port. Use the exact upstream port
+recipe as a product-owned overlay, aligned to the existing FFmpeg 8.1.2
+source digest, rather than changing the shared baseline for all consumers.
