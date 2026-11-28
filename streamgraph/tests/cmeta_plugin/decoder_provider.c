@@ -135,6 +135,25 @@ static int consume(void *self) {
     assert(tm_pc_take(s->portal,&taken,&result)!=TM_PC_OK);
     return (int)pixels[0];
 }
+static int cancel(void *self) {
+    decoder_state *s=self;
+    assert(tm_pc_request_cancel(s->portal,s->ticket)==TM_PC_OK);
+    assert(tm_ffa_owner_cancel(s->decoder)==TM_FF_OK);
+    return 0;
+}
+static int consume_cancel(void *self) {
+    decoder_state *s=self;
+    tm_pc_ticket_v1 taken={0};
+    tm_pc_result_v1 result=TM_PC_RESULT_V1_INIT;
+    assert(tm_pc_take(s->portal,&taken,&result)==TM_PC_OK);
+    assert(result.correlation==TM_TEST_GENERATION && result.provider_generation==TM_TEST_GENERATION);
+    assert(result.outcome==TM_PC_CANCELLED && result.completion_observed==1u);
+    assert(result.provider_status==TM_FF_ESTATE);
+    assert(tm_ffa_owner_accept(s->decoder,taken)==TM_FF_ESTALE);
+    assert(tm_pc_settle(s->portal,taken)==TM_PC_OK);
+    assert(tm_pc_take(s->portal,&taken,&result)!=TM_PC_OK);
+    return 0;
+}
 static int dispose(void *self) {
     decoder_state *s=self;
     int rc=tm_ffa_destroy(s->decoder);
@@ -147,7 +166,8 @@ static int dispose(void *self) {
 }
 CMETA_IMPLEMENTS(tm_dso_decoder, decoder_impl, 0u,
     .generation=generation, .prepare=prepare, .run=run, .entered=entered,
-    .release_wake=release_wake, .consume=consume, .dispose=dispose);
+    .release_wake=release_wake, .consume=consume, .cancel=cancel,
+    .consume_cancel=consume_cancel, .dispose=dispose);
 static tm_dso_decoder service={&state,&decoder_impl_vtable};
 #define EXPORTS(X) X(interface, (tm_dso_decoder, &service), TM_DSO_EXPORT, TM_DSO_CONTRACT, 1, 0)
 CMETA_PLUGIN_DECLARE(decoder_fixture, TM_PLUGIN_ID, (1,0,0), EXPORTS, CMETA_PLUGIN_PASSIVE());

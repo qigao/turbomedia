@@ -262,6 +262,10 @@ if(TM_STREAMGRAPH_ENABLE_CMETA_PLUGIN_TEST)
   target_link_libraries(streamgraph_cmeta_plugin_test PRIVATE
     CMeta::Plugin turbo_media_streamgraph_ffmpeg Threads::Threads)
   target_compile_options(streamgraph_cmeta_plugin_test PRIVATE -Wall -Wextra -Werror -Wno-unused-function)
+  if(TM_STREAMGRAPH_FFMPEG_INSTRUMENTED_CONFORMANCE)
+    target_compile_definitions(streamgraph_cmeta_plugin_test PRIVATE TM_TEST_INSTRUMENTED_CODEC=1)
+    target_link_libraries(streamgraph_cmeta_plugin_test PRIVATE PkgConfig::TM_SG_AVCODEC)
+  endif()
   add_dependencies(streamgraph_cmeta_plugin_test streamgraph_cmeta_decoder_101 streamgraph_cmeta_decoder_102)
   add_test(NAME streamgraph_cmeta_plugin_lifetime COMMAND streamgraph_cmeta_plugin_test
     "$<TARGET_FILE:streamgraph_cmeta_decoder_101>" "$<TARGET_FILE:streamgraph_cmeta_decoder_102>")

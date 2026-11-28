@@ -67,6 +67,11 @@ jobs:
       - name: Select Android NDK
         if: startsWith(matrix.profile, 'android-')
         run: echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      - name: Select native Clang for media port ABI identity
+        if: runner.os != 'Windows'
+        run: |
+          echo 'CC=clang' >> "$GITHUB_ENV"
+          echo 'CXX=clang++' >> "$GITHUB_ENV"
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |

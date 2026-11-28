@@ -15,6 +15,8 @@
     X(I, FR0, int, entered, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE) \
     X(I, FR0, int, release_wake, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE) \
     X(I, FR0, int, consume, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE) \
+    X(I, FR0, int, cancel, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE) \
+    X(I, FR0, int, consume_cancel, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE) \
     X(I, FR0, int, dispose, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE)
 CMETA_INTERFACE(tm_dso_decoder, TM_DSO_METHODS);
 #endif

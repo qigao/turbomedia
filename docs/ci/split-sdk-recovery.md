@@ -38,3 +38,11 @@ is inside its wake callback. Only after worker join, decoder disposal and
 lease release may each DSO unload. This is a first current-ABI runtime gate,
 not a replacement for the existing in-libavcodec, delayed MPEG-2, RTSP or
 ACE service-generation cancellation qualification.
+
+The in-function FFmpeg workflow keeps the original standalone patched-codec
+cancellation test and now adds the current CMeta Plugin MJPEG cancellation
+case: old decoder A is held inside avcodec_send_packet, B progresses and
+retires, A receives exactly one cancelled terminal, and its DSO unload is
+rejected until the real worker and wake callback join. The older delayed
+MPEG-2 ComponentPlugin/ACE generation tests remain in the historical source
+and other legacy gates; this new case does not qualify those missing migrations.
