@@ -2,7 +2,7 @@
 #include <cmeta/plugin_decl.h>
 #include <stdatomic.h>
 #ifdef TM_TEST_FFMPEG_DSO
-#include <salts/error_codes.h>
+#include <core/error_codes.h>
 #include <turbo_streamgraph_ffmpeg_async.h>
 #endif
 

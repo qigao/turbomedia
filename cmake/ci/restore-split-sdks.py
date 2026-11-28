@@ -13,13 +13,17 @@ LOCK = json.loads((ROOT / "cmake/ci/sdk-lock.json").read_text(encoding="utf-8"))
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("profile")
 parser.add_argument("triplet")
-parser.add_argument("--foundation-only", action="store_true",
-                    help="Restore only Base and CMeta for the standalone native DSO gate")
+scope = parser.add_mutually_exclusive_group()
+scope.add_argument("--foundation-only", action="store_true",
+                   help="Restore only Base and CMeta for the standalone native DSO gate")
+scope.add_argument("--ace-codec-qualification", action="store_true",
+                   help="Use the explicitly pinned published CNet 0.1.20 for the isolated ACE/codec gate")
 args = parser.parse_args()
 PROFILE, TRIPLET = args.profile, args.triplet
+ISOLATED = args.foundation_only or args.ace_codec_qualification
 FIXED_PACKAGES = [p for p in LOCK["packages"]
-                  if not args.foundation_only or p["repo"] in ("salts-base", "cmeta")]
-RELEASE_PACKAGES = [] if args.foundation_only else LOCK["release_packages"]
+                  if not ISOLATED or p["repo"] in ("salts-base", "cmeta")]
+RELEASE_PACKAGES = [] if ISOLATED else LOCK["release_packages"]
 SELECTED = LOCK["profiles"][PROFILE]
 if TRIPLET != SELECTED["triplet"]:
     raise ValueError("SDK profile/triplet mismatch")
@@ -97,6 +101,12 @@ for package in FIXED_PACKAGES:
     acquire(package["manifest"])
     install(package, SELECTED["assets"][package["repo"]], package["source"], package["producer"])
 
+if args.ace_codec_qualification:
+    qualification = LOCK["ace_codec_qualification"]
+    package = qualification["package"]
+    acquire(package["manifest"])
+    install(package, qualification["assets"][PROFILE], package["source"], package["producer"])
+
 for package in RELEASE_PACKAGES:
     repo, version = package["repo"], package["version"]
     assets = {item["name"]: item for item in releases[repo]["assets"]}
@@ -134,7 +144,7 @@ for package in RELEASE_PACKAGES:
         raise ValueError(f"Embedded SDK provenance mismatch: {repo}")
 
 # The target SDK roots are never reused as host tools for Android.
-if not args.foundation_only and PROFILE.startswith("android-"):
+if not ISOLATED and PROFILE.startswith("android-"):
     utils = next(p for p in LOCK["packages"] if p["repo"] == "salts-utils")
     host = LOCK["profiles"]["linux-clang-x64"]["assets"]["salts-utils"]
     host_root = DEPS / f"salts-utils-{utils['version']}-host-linux-x64"

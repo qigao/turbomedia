@@ -295,29 +295,51 @@ if(TM_STREAMGRAPH_ENABLE_ACE_TEST)
   set_tests_properties(streamgraph_ace_generation PROPERTIES TIMEOUT 90)
 endif()
 
-# The full production graph already has the exact released CNet and CMeta
-# targets. Reuse the real decoder provider source and native runtime tests
-# without installing the product or running an independent consumer build.
-if(NOT _TM_SG_ISOLATED AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
-  foreach(generation IN ITEMS 101 102)
-    add_library(streamgraph_ace_codec_${generation} MODULE
-      tests/installed_salts/real_component_provider.c
+# Native ACE + CNet + real FFmpeg qualification. The full product uses
+# its exact production FFmpeg targets; the isolated test graph builds the
+# same actual FFmpeg provider as StreamGraph's existing native codec tests.
+option(TM_STREAMGRAPH_ENABLE_ACE_CODEC_TEST
+  "Build isolated original ACE/CNet decoder-generation runtime tests" OFF)
+if(TM_STREAMGRAPH_ENABLE_ACE_CODEC_TEST)
+  if(NOT _TM_SG_ISOLATED OR NOT TM_STREAMGRAPH_ENABLE_FFMPEG_PROVIDER OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "Isolated ACE codec qualification requires native Linux and the real FFmpeg provider")
+  endif()
+  find_package(SaltsBase "$ENV{SALTS_BASE_VERSION}" EXACT CONFIG REQUIRED
+    PATHS "$ENV{SALTS_BASE_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  find_package(CMeta "$ENV{CMETA_VERSION}" EXACT CONFIG REQUIRED
+    PATHS "$ENV{CMETA_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  find_package(SaltsCNet "$ENV{SALTS_CNET_VERSION}" EXACT CONFIG REQUIRED
+    PATHS "$ENV{SALTS_CNET_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+endif()
+if(TM_STREAMGRAPH_ENABLE_ACE_CODEC_TEST OR
+    (NOT _TM_SG_ISOLATED AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING))
+  if(_TM_SG_ISOLATED)
+    set(_ace_codec_sources)
+    set(_ace_codec_libraries turbo_media_streamgraph_ffmpeg PkgConfig::TM_SG_AVCODEC PkgConfig::TM_SG_AVUTIL)
+  else()
+    set(_ace_codec_sources
       adapters/ffmpeg/src/turbo_streamgraph_ffmpeg.c
       adapters/ffmpeg/src/turbo_streamgraph_ffmpeg_async.c
       adapters/ffmpeg/src/turbo_streamgraph_ffmpeg_delayed.c)
+    set(_ace_codec_libraries turbo_media_streamgraph TurboMediaFFmpeg::avcodec TurboMediaFFmpeg::avutil)
+  endif()
+  foreach(generation IN ITEMS 101 102)
+    add_library(streamgraph_ace_codec_${generation} MODULE
+      tests/installed_salts/real_component_provider.c ${_ace_codec_sources})
     target_include_directories(streamgraph_ace_codec_${generation} PRIVATE adapters/ffmpeg/include include ../media/codec/include)
     target_compile_definitions(streamgraph_ace_codec_${generation} PRIVATE TM_TEST_DSO_GENERATION=${generation} TM_TEST_FFMPEG_DSO=1 SHARED_CXX)
-    target_link_libraries(streamgraph_ace_codec_${generation} PRIVATE
-      CMeta::Provider Salts::CNet turbo_media_streamgraph TurboMediaFFmpeg::avcodec TurboMediaFFmpeg::avutil)
+    target_link_libraries(streamgraph_ace_codec_${generation} PRIVATE CMeta::Provider Salts::CNet ${_ace_codec_libraries})
     target_compile_options(streamgraph_ace_codec_${generation} PRIVATE -Wall -Wextra -Werror -Wno-unused-function)
   endforeach()
   foreach(case IN ITEMS component_plugin delayed_component_plugin)
     add_executable(streamgraph_ace_${case}_test tests/installed_salts/test_${case}.c)
     target_include_directories(streamgraph_ace_${case}_test PRIVATE adapters/ffmpeg/include)
     target_compile_definitions(streamgraph_ace_${case}_test PRIVATE TM_TEST_FFMPEG_DSO=1)
+    if(TM_STREAMGRAPH_FFMPEG_INSTRUMENTED_CONFORMANCE)
+      target_compile_definitions(streamgraph_ace_${case}_test PRIVATE TM_TEST_FFMPEG_INNER_GATE=1)
+    endif()
     target_link_libraries(streamgraph_ace_${case}_test PRIVATE
-      CMeta::ACE CMeta::Plugin Salts::CNet turbo_media_streamgraph Threads::Threads
-      TurboMediaFFmpeg::avcodec TurboMediaFFmpeg::avutil)
+      CMeta::ACE CMeta::Plugin Salts::CNet Threads::Threads ${_ace_codec_libraries})
     target_compile_options(streamgraph_ace_${case}_test PRIVATE -Wall -Wextra -Werror)
     add_dependencies(streamgraph_ace_${case}_test streamgraph_ace_codec_101 streamgraph_ace_codec_102)
     add_test(NAME streamgraph_ace_${case}

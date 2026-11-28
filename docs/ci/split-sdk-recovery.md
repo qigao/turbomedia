@@ -64,3 +64,11 @@ original real FFmpeg and delayed MPEG-2 generation tests and existing RTSP DSO
 fault-injection tests. This is source migration pending CI; current native ACE
 gate does not replace real CNet/FFmpeg/RTSP qualification. The private NativeIO
 kernel/IOCP and legacy full-source TSan workflows are still unresolved.
+
+The original real ACE/FFmpeg/CNet generation and delayed MPEG-2 tests now
+also build in the native isolated StreamGraph graph, with the deliberately
+instrumented Codec for in-send/flush cancellation. This exact scope uses
+published CNet 0.1.20 (fixed digest in `ace_codec_qualification`) because
+it needs only the established CNet wake API, not the SNMPv3 crypto extension.
+It is a separately named qualification, not a release fallback: full
+TurboMedia still requires CNet 0.1.21, NetUtils 0.1.1 and the media supplement.

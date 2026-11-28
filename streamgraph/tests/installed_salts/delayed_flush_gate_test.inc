@@ -8,14 +8,14 @@ extern int avcodec_tm_test_release_flush(void);
 
 static void check_delayed_flush_under_scope(
     tm_test_provider *service,
-    salts_component_plugin_runtime *runtime,
-    salts_component_plugin_generation *generation,
+    salts_service_host_runtime *runtime,
+    salts_service_host_generation *generation,
     cmeta_plugin_registry *registry,cmeta_plugin_ref plugin,
     cnet_client *wake,AVPacket *packet) {
     tm_test_instance_request instance={sizeof(instance),903u,102u};
     tm_pc_portal *portal=make_portal(102u);
     unsigned i,cancelled=0u;
-    salts_component_plugin_generation *closed=NULL;
+    salts_service_host_generation *closed=NULL;
 #ifdef TM_TEST_RTSP_PROVIDER
     tm_installed_live_rtsp rtsp={0};
     tm_test_delayed_packet_request from_rtsp={0};
@@ -67,11 +67,11 @@ static void check_delayed_flush_under_scope(
             tm_installed_rtsp_cancel_client(&rtsp);
 #endif
             assert(tm_test_provider_destroy_delayed(service,&instance)==-4);
-            assert(salts_component_plugin_runtime_close(
-                       runtime,&closed)==SALTS_COMPONENT_PLUGIN_OK);
+            assert(salts_service_host_runtime_close(
+                       runtime,&closed)==SALTS_SERVICE_HOST_OK);
             assert(closed==generation);
-            assert(salts_component_plugin_generation_drain(
-                       runtime,generation)==SALTS_COMPONENT_PLUGIN_BUSY);
+            assert(salts_service_host_generation_drain(
+                       runtime,generation)==SALTS_SERVICE_HOST_BUSY);
             assert(cmeta_plugin_registry_unload(registry,plugin)==CMETA_PLUGIN_BUSY);
             assert(tm_pc_request_cancel(portal,ticket)==TM_PC_OK);
             assert(tm_test_provider_cancel_delayed(service,&instance)==0);
@@ -97,8 +97,8 @@ static void check_delayed_flush_under_scope(
              * and its client/server storage be destroyed. The Salts
              * Generation Scope itself is still retained by the caller. */
             tm_installed_rtsp_close(&rtsp);
-            assert(salts_component_plugin_generation_drain(
-                       runtime,generation)==SALTS_COMPONENT_PLUGIN_BUSY);
+            assert(salts_service_host_generation_drain(
+                       runtime,generation)==SALTS_SERVICE_HOST_BUSY);
             assert(cmeta_plugin_registry_unload(
                        registry,plugin)==CMETA_PLUGIN_BUSY);
 #endif

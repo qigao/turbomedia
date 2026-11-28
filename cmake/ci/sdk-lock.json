@@ -318,5 +318,31 @@
       "root": "SALTSNET_ROOT",
       "pkg": "SaltsNet"
     }
-  ]
+  ],
+  "ace_codec_qualification": {
+    "package": {
+      "repo": "salts-cnet",
+      "version": "0.1.20",
+      "root": "SALTS_CNET_ROOT",
+      "pkg": "SaltsCNet",
+      "producer": "45231871026",
+      "manifest": {
+        "name": "salts-cnet-0.1.20-manifest.json",
+        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.20/salts-cnet-0.1.20-manifest.json",
+        "sha256": "3bde78725d04e8a22ebd3204bdd9cd8729a809a37ce1bfb102dd0d4ac91e7d89",
+        "size": 9522
+      },
+      "source": "03c03df92688ac2dbef7ece1e2999ad7d119b63c",
+      "release_id": 455799561
+    },
+    "assets": {
+      "linux-clang-x64": {
+        "name": "salts-cnet-0.1.20-linux-x64.tar",
+        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.20/salts-cnet-0.1.20-linux-x64.tar",
+        "sha256": "73f405aa1db5e8e74954f067353998771b2be7c82d25af247f107f812790f1a3",
+        "size": 3594240,
+        "profile": "linux-x64"
+      }
+    }
+  }
 }
