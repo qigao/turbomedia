@@ -170,6 +170,7 @@ jobs:
             ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.triplet }}-${{ hashFiles('cmake/ci/m16-sdk-lock.json', 'CMakePresets.json', '.github/workflows/platform-build.yml', 'vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-overlays/**', 'vcpkg-triplets/**') }}-
 
       - name: Initialize compiler cache statistics
+        id: ccache-init
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -437,7 +438,7 @@ jobs:
           node webrtc/examples/public_janus_interop.js
 
       - name: Compiler cache statistics
-        if: always()
+        if: always() && steps.ccache-init.outcome == 'success'
         shell: pwsh
         run: |
           & ccache --show-stats
