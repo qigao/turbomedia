@@ -26,3 +26,15 @@ acceptance task, not a replacement for native CTest.
 CHttp 0.1.6 was built against CNet 0.1.20; the planned 0.1.21 adds the legacy
 SNMP primitives without changing the production TLS API. The combined native
 build remains unqualified until it passes with the new SDK family.
+
+## Current CMeta Plugin runtime migration
+
+The new Linux native CMeta Plugin gate builds the production FFmpeg adapter
+and two actual plugin DSOs from the same source graph. It restores only the
+published Base/CMeta SDKs, not CNet or NetUtils. Both real MJPEG decoders
+produce independent Portal terminals and luma. Stop prevents new leases;
+unload remains BUSY even after terminal settlement while the original worker
+is inside its wake callback. Only after worker join, decoder disposal and
+lease release may each DSO unload. This is a first current-ABI runtime gate,
+not a replacement for the existing in-libavcodec, delayed MPEG-2, RTSP or
+ACE service-generation cancellation qualification.

@@ -1,16 +1,25 @@
 """Restore exact architecture-matched split SDK releases; never build upstream sources."""
+import argparse
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCK = json.loads((ROOT / "cmake/ci/sdk-lock.json").read_text(encoding="utf-8"))
-PROFILE, TRIPLET = sys.argv[1:]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("profile")
+parser.add_argument("triplet")
+parser.add_argument("--foundation-only", action="store_true",
+                    help="Restore only Base and CMeta for the standalone native DSO gate")
+args = parser.parse_args()
+PROFILE, TRIPLET = args.profile, args.triplet
+FIXED_PACKAGES = [p for p in LOCK["packages"]
+                  if not args.foundation_only or p["repo"] in ("salts-base", "cmeta")]
+RELEASE_PACKAGES = [] if args.foundation_only else LOCK["release_packages"]
 SELECTED = LOCK["profiles"][PROFILE]
 if TRIPLET != SELECTED["triplet"]:
     raise ValueError("SDK profile/triplet mismatch")
@@ -74,7 +83,7 @@ def install(package, asset, source, producer):
 # These two release contracts are explicit prerequisites. Do not select older
 # releases, unpublished source snapshots, or fake future SHA-256 values.
 releases = {}
-for package in LOCK["release_packages"]:
+for package in RELEASE_PACKAGES:
     repo, version = package["repo"], package["version"]
     try:
         release = api(f"repos/qigao/{repo}/releases/tags/v{version}")
@@ -84,11 +93,11 @@ for package in LOCK["release_packages"]:
         raise ValueError(f"Required stable release not available: {repo} {version}")
     releases[repo] = release
 
-for package in LOCK["packages"]:
+for package in FIXED_PACKAGES:
     acquire(package["manifest"])
     install(package, SELECTED["assets"][package["repo"]], package["source"], package["producer"])
 
-for package in LOCK["release_packages"]:
+for package in RELEASE_PACKAGES:
     repo, version = package["repo"], package["version"]
     assets = {item["name"]: item for item in releases[repo]["assets"]}
     manifest_asset = asset_from_release(package, assets[f"{repo}-{version}-manifest.json"])
@@ -125,7 +134,7 @@ for package in LOCK["release_packages"]:
         raise ValueError(f"Embedded SDK provenance mismatch: {repo}")
 
 # The target SDK roots are never reused as host tools for Android.
-if PROFILE.startswith("android-"):
+if not args.foundation_only and PROFILE.startswith("android-"):
     utils = next(p for p in LOCK["packages"] if p["repo"] == "salts-utils")
     host = LOCK["profiles"]["linux-clang-x64"]["assets"]["salts-utils"]
     host_root = DEPS / f"salts-utils-{utils['version']}-host-linux-x64"

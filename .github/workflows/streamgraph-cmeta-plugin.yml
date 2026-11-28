@@ -1,0 +1,52 @@
+name: StreamGraph native CMeta Plugin lifetime
+
+on:
+  pull_request:
+    paths:
+      - 'streamgraph/**'
+      - 'cmake/ci/sdk-lock.json'
+      - 'cmake/ci/restore-split-sdks.py'
+      - '.github/workflows/streamgraph-cmeta-plugin.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'streamgraph/**'
+      - 'cmake/ci/sdk-lock.json'
+      - 'cmake/ci/restore-split-sdks.py'
+      - '.github/workflows/streamgraph-cmeta-plugin.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: qigao/vcpkg-cache
+          ref: ec58174a83d92c8423feeb9d4aac05219bb03424
+          path: build/ci-infrastructure/vcpkg-cache
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Restore exact released Base and CMeta
+        run: python cmake/ci/restore-split-sdks.py linux-clang-x64 x64-linux --foundation-only
+      - name: Install native codec test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libavcodec-dev libavutil-dev pkg-config ninja-build
+      - name: Build native StreamGraph and CMeta Plugin DSO gate
+        run: |
+          cmake -S streamgraph -B build/cmeta-plugin -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DTM_STREAMGRAPH_ENABLE_FFMPEG_PROVIDER=ON -DTM_STREAMGRAPH_ENABLE_CMETA_PLUGIN_TEST=ON
+          cmake --build build/cmeta-plugin --target streamgraph_cmeta_plugin_test
+          ctest --test-dir build/cmeta-plugin -R '^streamgraph_cmeta_plugin_lifetime$' \
+            --repeat until-fail:10 --no-tests=error --output-on-failure

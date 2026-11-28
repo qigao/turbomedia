@@ -236,3 +236,34 @@ if(TM_STREAMGRAPH_ENABLE_FFMPEG_PROVIDER)
     endif()
   endif()
 endif()
+
+# Native runtime test against the current split CMeta Plugin ABI. It never
+# installs or consumes a TurboMedia package; the actual provider target is
+# built in the same source graph as the test.
+option(TM_STREAMGRAPH_ENABLE_CMETA_PLUGIN_TEST
+  "Run native CMeta Plugin DSO lifetime test with real FFmpeg decoders" OFF)
+if(TM_STREAMGRAPH_ENABLE_CMETA_PLUGIN_TEST)
+  if(NOT TM_STREAMGRAPH_ENABLE_FFMPEG_PROVIDER OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "Native CMeta DSO gate requires the Linux FFmpeg provider")
+  endif()
+  find_package(SaltsBase "$ENV{SALTS_BASE_VERSION}" EXACT CONFIG REQUIRED
+    PATHS "$ENV{SALTS_BASE_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  find_package(CMeta "$ENV{CMETA_VERSION}" EXACT CONFIG REQUIRED
+    PATHS "$ENV{CMETA_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  foreach(generation IN ITEMS 101 102)
+    add_library(streamgraph_cmeta_decoder_${generation} MODULE tests/cmeta_plugin/decoder_provider.c)
+    target_compile_definitions(streamgraph_cmeta_decoder_${generation} PRIVATE TM_TEST_GENERATION=${generation})
+    target_link_libraries(streamgraph_cmeta_decoder_${generation} PRIVATE
+      CMeta::PluginABI turbo_media_streamgraph_ffmpeg
+      PkgConfig::TM_SG_AVCODEC PkgConfig::TM_SG_AVUTIL Threads::Threads)
+    target_compile_options(streamgraph_cmeta_decoder_${generation} PRIVATE -Wall -Wextra -Werror -Wno-unused-function)
+  endforeach()
+  add_executable(streamgraph_cmeta_plugin_test tests/cmeta_plugin/test_decoder_lifetime.c)
+  target_link_libraries(streamgraph_cmeta_plugin_test PRIVATE
+    CMeta::Plugin turbo_media_streamgraph_ffmpeg Threads::Threads)
+  target_compile_options(streamgraph_cmeta_plugin_test PRIVATE -Wall -Wextra -Werror -Wno-unused-function)
+  add_dependencies(streamgraph_cmeta_plugin_test streamgraph_cmeta_decoder_101 streamgraph_cmeta_decoder_102)
+  add_test(NAME streamgraph_cmeta_plugin_lifetime COMMAND streamgraph_cmeta_plugin_test
+    "$<TARGET_FILE:streamgraph_cmeta_decoder_101>" "$<TARGET_FILE:streamgraph_cmeta_decoder_102>")
+  set_tests_properties(streamgraph_cmeta_plugin_lifetime PROPERTIES TIMEOUT 60)
+endif()
