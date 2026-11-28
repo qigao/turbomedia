@@ -52,5 +52,5 @@
     "integrated_stack_source_sha": "e978ac66060c7bc2f42faca97f7c14712d2c0815",
     "expect_all_11_m16_workflows_on_master_push": true
   },
-  "re2c_version": "4.6.4"
+  "re2c_version": "4.6.7"
 }
