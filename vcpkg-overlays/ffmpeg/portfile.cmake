@@ -50,8 +50,13 @@ set(OPTIONS "--enable-pic --disable-doc --enable-runtime-cpudetect --disable-aut
 if(VCPKG_TARGET_IS_MINGW)
     if(VCPKG_TARGET_ARCHITECTURE STREQUAL "x86")
         string(APPEND OPTIONS " --target-os=mingw32")
-    elseif(VCPKG_TARGET_ARCHITECTURE STREQUAL "x64")
+    elseif(VCPKG_TARGET_ARCHITECTURE MATCHES "^(x64|arm64)$")
+        # FFmpeg configure treats mingw64 as the 64-bit Windows GNU ABI
+        # and selects LIBTARGET=arm64 when its aarch64 architecture is enabled.
+        # Omitting target-os on native ARM64 runners selects the MSYS shell OS.
         string(APPEND OPTIONS " --target-os=mingw64")
+    else()
+        message(FATAL_ERROR "Unsupported FFmpeg MinGW target architecture: ${VCPKG_TARGET_ARCHITECTURE}")
     endif()
 elseif(VCPKG_TARGET_IS_LINUX)
     string(APPEND OPTIONS " --target-os=linux --enable-pthreads")

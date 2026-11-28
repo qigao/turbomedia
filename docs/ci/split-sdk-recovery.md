@@ -94,3 +94,10 @@ cancellation remain runtime gates. The full product still uses CNet 0.1.21
 and the new media supplement; this scoped gate never substitutes them.
 The exact published upstream libraries are not source-sanitized. Separate
 NativeIO private kernel and full-source TSan evidence remain outstanding.
+
+Media producer CI #3 qualified six profiles, but the native Windows ARM64
+FFmpeg configure failed with `Native MSYS builds are discouraged`. The product
+overlay selected an explicit MinGW target OS only for x86/x64; ARM64 fell
+through to the shell's MSYS OS. FFmpeg n8.1.2's mingw64 branch explicitly
+selects ARM64 LIBTARGET for aarch64. Select mingw64 for both 64-bit target
+architectures and requalify the changed recipe. No compiler substitution.
