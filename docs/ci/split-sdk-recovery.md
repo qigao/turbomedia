@@ -115,3 +115,18 @@ one native qualification workflow; no private source is built into the
 production SDK. Release and Linux ASan/UBSan are separate profiles. Both
 upstream #26 and downstream runtime tests must pass before claiming kernel
 coverage. The exact source TSan closure remains outstanding.
+
+## Consolidated native sanitizer qualification
+
+The old M16 released-SDK sanitizer and full-source TSan jobs failed before
+compilation, at the retired action/SDK-lock audit. Native RTSP CI #143 already
+qualified the migrated Release and ASan/UBSan runtime tests. Remove the duplicate
+obsolete released-SDK sanitizer workflow; those actual ASan/UBSan tests remain
+required in the native RTSP/ACE workflow. Replace the monolithic source TSan
+workflow with strict instrumentation of the exact split first-party release
+sources (Base, CNet, CMeta, Utils, CHttp) and the native TurboMedia RTSP/ACE
+runtime, without an installed product consumer. Third-party foundation bytes
+remain the published v0.1.9 dependency tree; the FFmpeg test source retains
+its actual in-function instrumentation and is not compiled with TSan. This
+qualification is separate from the full production release SDK closure. No
+TSan failure is treated as acceptance; pending actual runtime CI.

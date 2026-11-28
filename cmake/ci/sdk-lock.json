@@ -390,5 +390,46 @@
     "source": "a065f880c82d36ed0d8f0fa5148dc6955af26c82",
     "published_native_source": "a68d6a51314a60b99fbf3caec1812a58e5d6ef48",
     "note": "Private test hook source only; production Base/CNet remain exact released SDKs."
+  },
+  "rtsp_source_tsan": {
+    "packages": [
+      {
+        "repo": "salts-base",
+        "version": "0.1.11",
+        "source": "a68d6a51314a60b99fbf3caec1812a58e5d6ef48",
+        "root": "SALTS_BASE_ROOT"
+      },
+      {
+        "repo": "salts-cnet",
+        "version": "0.1.20",
+        "source": "03c03df92688ac2dbef7ece1e2999ad7d119b63c",
+        "root": "SALTS_CNET_ROOT"
+      },
+      {
+        "repo": "cmeta",
+        "version": "0.1.11",
+        "source": "d1df804d8ec929a9dc8d9db080a40e62baaffc9e",
+        "root": "CMETA_ROOT"
+      },
+      {
+        "repo": "salts-utils",
+        "version": "0.1.10",
+        "source": "f93c7f24b41970739eab6b1fae485baf02269f34",
+        "root": "SALTS_UTILS_ROOT"
+      },
+      {
+        "repo": "chttp",
+        "version": "0.1.6",
+        "source": "0c125bd511786ea91c636866d7c4feef008b6531",
+        "root": "CHTTP_ROOT"
+      }
+    ],
+    "cache": {
+      "tag": "v0.1.9",
+      "name": "installed-x64-linux.tar.xz",
+      "sha256": "3a39261ee4785f64ebc13319d1fa011bd8ccc62e1a6c4cb07e7e65e94ee3e402",
+      "size": 24313592
+    },
+    "third_party_source_instrumented": false
   }
 }
