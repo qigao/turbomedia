@@ -18,11 +18,13 @@ scope.add_argument("--foundation-only", action="store_true",
                    help="Restore only Base and CMeta for the standalone native DSO gate")
 scope.add_argument("--ace-codec-qualification", action="store_true",
                    help="Use the explicitly pinned published CNet 0.1.20 for the isolated ACE/codec gate")
+scope.add_argument("--rtsp-qualification", action="store_true",
+                   help="Restore Base/CMeta/Utils/CHttp and the explicit released CNet for native RTSP qualification")
 args = parser.parse_args()
 PROFILE, TRIPLET = args.profile, args.triplet
-ISOLATED = args.foundation_only or args.ace_codec_qualification
+ISOLATED = args.foundation_only or args.ace_codec_qualification or args.rtsp_qualification
 FIXED_PACKAGES = [p for p in LOCK["packages"]
-                  if not ISOLATED or p["repo"] in ("salts-base", "cmeta")]
+                  if args.rtsp_qualification or not ISOLATED or p["repo"] in ("salts-base", "cmeta")]
 RELEASE_PACKAGES = [] if ISOLATED else LOCK["release_packages"]
 SELECTED = LOCK["profiles"][PROFILE]
 if TRIPLET != SELECTED["triplet"]:
@@ -101,7 +103,7 @@ for package in FIXED_PACKAGES:
     acquire(package["manifest"])
     install(package, SELECTED["assets"][package["repo"]], package["source"], package["producer"])
 
-if args.ace_codec_qualification:
+if args.ace_codec_qualification or args.rtsp_qualification:
     qualification = LOCK["ace_codec_qualification"]
     package = qualification["package"]
     acquire(package["manifest"])

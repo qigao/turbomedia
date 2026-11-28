@@ -81,3 +81,16 @@ CI. The release must include seven qualified profiles and verified archive and
 index digests. The current producer Linux x64 #2 staged 23 ABI packages
 (10 reused, 13 built); the new matrix and supplement are not qualified or
 published yet. An absent supplement is a hard build blocker, not a fallback.
+
+## Native RTSP + instrumented codec gate
+
+The former installed RTSP/DSO consumer workflow builds the same production
+RTSP, transport, server runtime and StreamGraph targets in an explicit native
+RTSP qualification graph (Linux Release and ASan/UBSan). It restores the
+already-published Base/CMeta/CNet 0.1.20/Utils/CHttp pins and host re2c/Lemon,
+with no ICE or media-cache dependency. The original RTSP/CNet suite, MPEG-2
+DSO fault cleanup, and combined real RTSP callback + in-libavcodec flush
+cancellation remain runtime gates. The full product still uses CNet 0.1.21
+and the new media supplement; this scoped gate never substitutes them.
+The exact published upstream libraries are not source-sanitized. Separate
+NativeIO private kernel and full-source TSan evidence remain outstanding.

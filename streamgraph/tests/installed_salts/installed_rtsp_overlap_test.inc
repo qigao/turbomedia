@@ -9,7 +9,7 @@
  */
 #include <turbo_rtsp.h>
 #include <turbo_rtsp_rtp.h>
-#include <salts/clock.h>
+#include <core/clock.h>
 
 enum {
     TM_INSTALLED_LIVE_RTSP_PORT=21576,
@@ -61,9 +61,9 @@ static int tm_installed_rtsp_interleaved(
     return 0;
 }
 static int tm_installed_wait(_Atomic unsigned *flag) {
-    const uint64_t start=cmeta_monotonic_ms();
+    const uint64_t start=monotonic_ms();
     while(!atomic_load_explicit(flag,memory_order_acquire)) {
-        if(cmeta_monotonic_ms()-start>=TM_INSTALLED_LIVE_RTSP_TIMEOUT_MS)
+        if(monotonic_ms()-start>=TM_INSTALLED_LIVE_RTSP_TIMEOUT_MS)
             return 0;
         sched_yield();
     }
