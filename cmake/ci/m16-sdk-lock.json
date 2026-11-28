@@ -41,7 +41,8 @@
     "ilammy/msvc-dev-cmd": "0b201ec74fa43914dc39ae48a89fd1d8cb592756",
     "qigao/vcpkg-cache/.github/actions/setup-vcpkg-cache": "d4afc8cd2f5ed3585c1e26469e379a087ce9ecf3",
     "qigao/vcpkg-cache/.github/actions/setup-re2c-tools": "d4afc8cd2f5ed3585c1e26469e379a087ce9ecf3",
-    "sgerrand/mermaid-validation-action": "31f8eed257dbbbadad3332c83694866903e92b0e"
+    "sgerrand/mermaid-validation-action": "31f8eed257dbbbadad3332c83694866903e92b0e",
+    "qigao/vcpkg-cache/.github/actions/setup-llvm-mingw": "ec58174a83d92c8423feeb9d4aac05219bb03424"
   },
   "vcpkg_scripts_revision": "04a9d8e5212d01ee1dd9478eadd9caade4f8b0d4",
   "vcpkg_tool_version": "2026-07-27-98d7cb0cf1f4686a3e43aa5672b6230c1d56bce8",

@@ -29,7 +29,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - uses: qigao/vcpkg-cache/.github/actions/setup-llvm-mingw@v0.1.9
+      - uses: qigao/vcpkg-cache/.github/actions/setup-llvm-mingw@ec58174a83d92c8423feeb9d4aac05219bb03424
         id: llvm
         if: runner.os == 'Windows'
         with:
