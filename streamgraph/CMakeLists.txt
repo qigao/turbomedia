@@ -345,5 +345,8 @@ if(TM_STREAMGRAPH_ENABLE_ACE_CODEC_TEST OR
     add_test(NAME streamgraph_ace_${case}
       COMMAND streamgraph_ace_${case}_test "$<TARGET_FILE:streamgraph_ace_codec_101>" "$<TARGET_FILE:streamgraph_ace_codec_102>")
     set_tests_properties(streamgraph_ace_${case} PROPERTIES TIMEOUT 90)
+    if(TM_RTSP_NATIVE_QUALIFICATION AND case STREQUAL "delayed_component_plugin")
+      set_tests_properties(streamgraph_ace_${case} PROPERTIES RESOURCE_LOCK tm_rtsp_cnet_ports TIMEOUT 120)
+    endif()
   endforeach()
 endif()

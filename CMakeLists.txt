@@ -85,7 +85,6 @@ if(TM_RTSP_NATIVE_QUALIFICATION)
   add_subdirectory(streaming/rtsp)
   target_compile_definitions(streamgraph_ace_delayed_component_plugin_test PRIVATE TM_TEST_RTSP_PROVIDER=1)
   target_link_libraries(streamgraph_ace_delayed_component_plugin_test PRIVATE TurboMedia::RTSP)
-  set_tests_properties(streamgraph_ace_delayed_component_plugin PROPERTIES RESOURCE_LOCK tm_rtsp_cnet_ports TIMEOUT 120)
   return()
 endif()
 
