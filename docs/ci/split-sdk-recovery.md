@@ -51,3 +51,16 @@ The first shared media producer run failed resolving `ffmpeg-bin2c` because the
 foundation baseline predates this host port. Use the exact upstream port
 recipe as a product-owned overlay, aligned to the existing FFmpeg 8.1.2
 source digest, rather than changing the shared baseline for all consumers.
+
+## Current ACE source-runtime migration
+
+Port the original ComponentPlugin tests and RTSP test Provider directly to the
+published CMeta::Provider / CMeta::ACE ServiceHost and Configurator types.
+The codec request parameters have exact reflected const-object identities and
+borrowed pointer ABI metadata. The independent native ACE test uses actual
+provider DSOs with scoped publication, copy rejection, generation replacement,
+Portal cancellation and drain. Linux full production builds also compile the
+original real FFmpeg and delayed MPEG-2 generation tests and existing RTSP DSO
+fault-injection tests. This is source migration pending CI; current native ACE
+gate does not replace real CNet/FFmpeg/RTSP qualification. The private NativeIO
+kernel/IOCP and legacy full-source TSan workflows are still unresolved.

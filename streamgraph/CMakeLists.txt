@@ -271,3 +271,57 @@ if(TM_STREAMGRAPH_ENABLE_CMETA_PLUGIN_TEST)
     "$<TARGET_FILE:streamgraph_cmeta_decoder_101>" "$<TARGET_FILE:streamgraph_cmeta_decoder_102>")
   set_tests_properties(streamgraph_cmeta_plugin_lifetime PROPERTIES TIMEOUT 60)
 endif()
+
+# Current ACE runtime conformance uses the original typed test provider, not
+# a private loader or an installed TurboMedia consumer.
+option(TM_STREAMGRAPH_ENABLE_ACE_TEST "Build native ACE generation lifetime gate" OFF)
+if(TM_STREAMGRAPH_ENABLE_ACE_TEST)
+  find_package(SaltsBase "$ENV{SALTS_BASE_VERSION}" EXACT CONFIG REQUIRED
+    PATHS "$ENV{SALTS_BASE_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  find_package(CMeta "$ENV{CMETA_VERSION}" EXACT CONFIG REQUIRED
+    PATHS "$ENV{CMETA_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  foreach(generation IN ITEMS 101 102)
+    add_library(streamgraph_ace_provider_${generation} MODULE tests/installed_salts/real_component_provider.c)
+    target_compile_definitions(streamgraph_ace_provider_${generation} PRIVATE TM_TEST_DSO_GENERATION=${generation})
+    target_link_libraries(streamgraph_ace_provider_${generation} PRIVATE CMeta::Provider)
+    target_compile_options(streamgraph_ace_provider_${generation} PRIVATE -Wall -Wextra -Werror -Wno-unused-function)
+  endforeach()
+  add_executable(streamgraph_ace_generation_test tests/installed_salts/test_native_ace_generation.c)
+  target_link_libraries(streamgraph_ace_generation_test PRIVATE CMeta::ACE CMeta::Plugin turbo_media_streamgraph Threads::Threads)
+  target_compile_options(streamgraph_ace_generation_test PRIVATE -Wall -Wextra -Werror -Wno-unused-function)
+  add_dependencies(streamgraph_ace_generation_test streamgraph_ace_provider_101 streamgraph_ace_provider_102)
+  add_test(NAME streamgraph_ace_generation COMMAND streamgraph_ace_generation_test
+    "$<TARGET_FILE:streamgraph_ace_provider_101>" "$<TARGET_FILE:streamgraph_ace_provider_102>")
+  set_tests_properties(streamgraph_ace_generation PROPERTIES TIMEOUT 90)
+endif()
+
+# The full production graph already has the exact released CNet and CMeta
+# targets. Reuse the real decoder provider source and native runtime tests
+# without installing the product or running an independent consumer build.
+if(NOT _TM_SG_ISOLATED AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+  foreach(generation IN ITEMS 101 102)
+    add_library(streamgraph_ace_codec_${generation} MODULE
+      tests/installed_salts/real_component_provider.c
+      adapters/ffmpeg/src/turbo_streamgraph_ffmpeg.c
+      adapters/ffmpeg/src/turbo_streamgraph_ffmpeg_async.c
+      adapters/ffmpeg/src/turbo_streamgraph_ffmpeg_delayed.c)
+    target_include_directories(streamgraph_ace_codec_${generation} PRIVATE adapters/ffmpeg/include include ../media/codec/include)
+    target_compile_definitions(streamgraph_ace_codec_${generation} PRIVATE TM_TEST_DSO_GENERATION=${generation} TM_TEST_FFMPEG_DSO=1 SHARED_CXX)
+    target_link_libraries(streamgraph_ace_codec_${generation} PRIVATE
+      CMeta::Provider Salts::CNet turbo_media_streamgraph TurboMediaFFmpeg::avcodec TurboMediaFFmpeg::avutil)
+    target_compile_options(streamgraph_ace_codec_${generation} PRIVATE -Wall -Wextra -Werror -Wno-unused-function)
+  endforeach()
+  foreach(case IN ITEMS component_plugin delayed_component_plugin)
+    add_executable(streamgraph_ace_${case}_test tests/installed_salts/test_${case}.c)
+    target_include_directories(streamgraph_ace_${case}_test PRIVATE adapters/ffmpeg/include)
+    target_compile_definitions(streamgraph_ace_${case}_test PRIVATE TM_TEST_FFMPEG_DSO=1)
+    target_link_libraries(streamgraph_ace_${case}_test PRIVATE
+      CMeta::ACE CMeta::Plugin Salts::CNet turbo_media_streamgraph Threads::Threads
+      TurboMediaFFmpeg::avcodec TurboMediaFFmpeg::avutil)
+    target_compile_options(streamgraph_ace_${case}_test PRIVATE -Wall -Wextra -Werror)
+    add_dependencies(streamgraph_ace_${case}_test streamgraph_ace_codec_101 streamgraph_ace_codec_102)
+    add_test(NAME streamgraph_ace_${case}
+      COMMAND streamgraph_ace_${case}_test "$<TARGET_FILE:streamgraph_ace_codec_101>" "$<TARGET_FILE:streamgraph_ace_codec_102>")
+    set_tests_properties(streamgraph_ace_${case} PROPERTIES TIMEOUT 90)
+  endforeach()
+endif()

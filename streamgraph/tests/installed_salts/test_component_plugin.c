@@ -1,5 +1,5 @@
 #include "provider_contract.h"
-#include <salts/component_plugin.h>
+#include <cmeta/service_host.h>
 #include <cnet/cnet.h>
 #include <turbo_streamgraph_provider_completion.h>
 #include <turbo_streamgraph_owner_dispatch.h>
@@ -93,34 +93,34 @@ static void tm_mjpeg_encoder_destroy(tm_mjpeg_encoder_fixture *e) {
 
 /* Real Salts Generation bundles: stable storage must outlive all Scope users. */
 typedef struct generation_fixture {
-    salts_component_plugin_generation generation;
-    salts_component_deployment deployments[1];
-    salts_component_instance instances[1];
-    salts_component_dependency dependencies[1];
+    salts_service_host_generation generation;
+    salts_configurator_deployment deployments[1];
+    salts_configurator_instance instances[1];
+    salts_configurator_dependency dependencies[1];
     size_t activation_order[1];
-    salts_component_plugin_module modules[1];
+    salts_service_host_module modules[1];
 } generation_fixture;
 
-static salts_component_plugin_status build(
+static salts_service_host_status build(
     generation_fixture *f, uint64_t id,
     cmeta_plugin_registry *registry, cmeta_plugin_ref ref) {
-    const salts_component_plugin_generation_storage storage={
+    const salts_service_host_generation_storage storage={
         f->deployments,1u,f->instances,1u,f->dependencies,1u,
         f->activation_order,1u,f->modules,1u
     };
-    const salts_component_plugin_source source={
+    const salts_service_host_source source={
         ref,TM_TEST_PROVIDER_EXPORT_ID,NULL,NULL
     };
-    return salts_component_plugin_generation_build(
+    return salts_service_host_generation_build(
         &f->generation,id,registry,&storage,
         NULL,0u,&source,1u,NULL,0u);
 }
-static tm_test_provider find_provider(salts_component_plugin_scope *scope) {
-    salts_component_service service;
+static tm_test_provider find_provider(salts_service_host_scope *scope) {
+    salts_configurator_service service;
     tm_test_provider provider=tm_test_provider_bind(NULL,NULL);
-    assert(salts_component_plugin_scope_find_service(
+    assert(salts_service_host_scope_find_service(
                scope,tm_test_provider_interface(),&service)
-           ==SALTS_COMPONENT_PLUGIN_OK);
+           ==SALTS_SERVICE_HOST_OK);
     assert(tm_test_provider_borrow_from_object(
                service.object,service.interfaces,&provider)==CMETA_OK);
     return provider;
@@ -458,8 +458,8 @@ static void settle_terminal(terminal_owner *o,uint64_t correlation,
  * ComponentPlugin Scope stays live while the Media Owner's terminal credit
  * remains TAKEN. Host reconciliation is explicit before Scope release. */
 static void reconcile_cancelled_terminal(
-    terminal_owner *o, salts_component_plugin_runtime *runtime,
-    salts_component_plugin_generation *generation,
+    terminal_owner *o, salts_service_host_runtime *runtime,
+    salts_service_host_generation *generation,
     cmeta_plugin_registry *registry, cmeta_plugin_ref plugin) {
     tm_pc_result_v1 result=TM_PC_RESULT_V1_INIT;
     o->expected_correlation=501u;
@@ -480,8 +480,8 @@ static void reconcile_cancelled_terminal(
     assert(tm_od_step_completion(o->dispatcher,&result)==TM_OD_EBUSY);
     assert(o->delivered==1u); /* No duplicated native effect. */
     assert(tm_od_destroy(o->dispatcher)==TM_OD_EBUSY);
-    assert(salts_component_plugin_generation_drain(runtime,generation)
-           ==SALTS_COMPONENT_PLUGIN_BUSY);
+    assert(salts_service_host_generation_drain(runtime,generation)
+           ==SALTS_SERVICE_HOST_BUSY);
     assert(cmeta_plugin_registry_unload(registry,plugin)==CMETA_PLUGIN_BUSY);
     /* The Host has explicitly reconciled the ambiguous downstream effect;
      * settlement does not claim success or call the provider a second time. */
@@ -507,11 +507,11 @@ int main(int argc,char **argv) {
     cmeta_plugin_registry registry={0};
     cmeta_plugin_ref ref_n={0},ref_n1={0};
     generation_fixture n={0},n1={0};
-    salts_component_plugin_runtime runtime=SALTS_COMPONENT_PLUGIN_RUNTIME_INIT;
-    salts_component_plugin_generation *previous=NULL;
-    salts_component_plugin_scope scope_n=SALTS_COMPONENT_PLUGIN_SCOPE_INIT;
-    salts_component_plugin_scope scope_n1=SALTS_COMPONENT_PLUGIN_SCOPE_INIT;
-    salts_component_plugin_scope copied=SALTS_COMPONENT_PLUGIN_SCOPE_INIT;
+    salts_service_host_runtime runtime=SALTS_SERVICE_HOST_RUNTIME_INIT;
+    salts_service_host_generation *previous=NULL;
+    salts_service_host_scope scope_n=SALTS_SERVICE_HOST_SCOPE_INIT;
+    salts_service_host_scope scope_n1=SALTS_SERVICE_HOST_SCOPE_INIT;
+    salts_service_host_scope copied=SALTS_SERVICE_HOST_SCOPE_INIT;
     tm_test_provider value_n,value_n1;
     tm_pc_portal *portal_n,*portal_n1;
     terminal_owner delivery_n={0},delivery_n1={0};
@@ -534,20 +534,20 @@ int main(int argc,char **argv) {
     assert(cmeta_plugin_registry_start(&registry,ref_n)==CMETA_PLUGIN_OK);
     assert(cmeta_plugin_registry_load(&registry,argv[2],&ref_n1)==CMETA_PLUGIN_OK);
     assert(cmeta_plugin_registry_start(&registry,ref_n1)==CMETA_PLUGIN_OK);
-    assert(build(&n,101u,&registry,ref_n)==SALTS_COMPONENT_PLUGIN_OK);
-    assert(build(&n1,102u,&registry,ref_n1)==SALTS_COMPONENT_PLUGIN_OK);
-    assert(salts_component_plugin_runtime_init(&runtime)==SALTS_COMPONENT_PLUGIN_OK);
-    assert(salts_component_plugin_runtime_publish(&runtime,&n.generation,&previous)
-           ==SALTS_COMPONENT_PLUGIN_OK);
+    assert(build(&n,101u,&registry,ref_n)==SALTS_SERVICE_HOST_OK);
+    assert(build(&n1,102u,&registry,ref_n1)==SALTS_SERVICE_HOST_OK);
+    assert(salts_service_host_runtime_init(&runtime)==SALTS_SERVICE_HOST_OK);
+    assert(salts_service_host_runtime_publish(&runtime,&n.generation,&previous)
+           ==SALTS_SERVICE_HOST_OK);
     assert(previous==NULL);
-    assert(salts_component_plugin_scope_acquire(&runtime,&scope_n)
-           ==SALTS_COMPONENT_PLUGIN_OK);
-    assert(salts_component_plugin_scope_generation_id(&scope_n)==101u);
+    assert(salts_service_host_scope_acquire(&runtime,&scope_n)
+           ==SALTS_SERVICE_HOST_OK);
+    assert(salts_service_host_scope_generation_id(&scope_n)==101u);
     value_n=find_provider(&scope_n);
     copied=scope_n;
-    assert(salts_component_plugin_scope_generation_id(&copied)==0u);
-    assert(salts_component_plugin_scope_release(&copied)
-           ==SALTS_COMPONENT_PLUGIN_INVALID_STATE);
+    assert(salts_service_host_scope_generation_id(&copied)==0u);
+    assert(salts_service_host_scope_release(&copied)
+           ==SALTS_SERVICE_HOST_INVALID_STATE);
 
     portal_n=make_portal(101u);
     owner_init(&delivery_n,portal_n,10101u);
@@ -570,11 +570,11 @@ int main(int argc,char **argv) {
 
     /* Real DSO N method is still on the worker's native call stack.
      * Close its admission by publishing N+1 without revoking its Scope. */
-    assert(salts_component_plugin_runtime_publish(
-               &runtime,&n1.generation,&previous)==SALTS_COMPONENT_PLUGIN_OK);
+    assert(salts_service_host_runtime_publish(
+               &runtime,&n1.generation,&previous)==SALTS_SERVICE_HOST_OK);
     assert(previous==&n.generation);
-    assert(salts_component_plugin_generation_drain(&runtime,&n.generation)
-           ==SALTS_COMPONENT_PLUGIN_BUSY);
+    assert(salts_service_host_generation_drain(&runtime,&n.generation)
+           ==SALTS_SERVICE_HOST_BUSY);
     assert(cmeta_plugin_registry_get_lifecycle(&registry,ref_n,&info)
            ==CMETA_PLUGIN_OK);
     assert(info.active_leases==1u);
@@ -585,9 +585,9 @@ int main(int argc,char **argv) {
     assert(tm_pc_destroy(portal_n)==TM_PC_EBUSY);
 
     /* Run N+1 independently, complete its own Portal and release its Scope. */
-    assert(salts_component_plugin_scope_acquire(&runtime,&scope_n1)
-           ==SALTS_COMPONENT_PLUGIN_OK);
-    assert(salts_component_plugin_scope_generation_id(&scope_n1)==102u);
+    assert(salts_service_host_scope_acquire(&runtime,&scope_n1)
+           ==SALTS_SERVICE_HOST_OK);
+    assert(salts_service_host_scope_generation_id(&scope_n1)==102u);
     value_n1=find_provider(&scope_n1);
 #ifdef TM_TEST_FFMPEG_DSO
     /* Two actual tm_ffa_decoder allocations in the SAME loaded N+1 DSO.
@@ -653,12 +653,12 @@ int main(int argc,char **argv) {
                  * inside actual libavcodec. Existing Scope remains live,
                  * so generation_drain must be BUSY (not INVALID_STATE),
                  * and real Plugin unload must also refuse this DSO. */
-                assert(salts_component_plugin_runtime_close(
-                    &runtime,&previous)==SALTS_COMPONENT_PLUGIN_OK);
+                assert(salts_service_host_runtime_close(
+                    &runtime,&previous)==SALTS_SERVICE_HOST_OK);
                 assert(previous==&n1.generation);
-                assert(salts_component_plugin_generation_drain(
-                    &runtime,&n1.generation)==SALTS_COMPONENT_PLUGIN_BUSY);
-                assert(salts_component_plugin_scope_generation_id(&scope_n1)==102u);
+                assert(salts_service_host_generation_drain(
+                    &runtime,&n1.generation)==SALTS_SERVICE_HOST_BUSY);
+                assert(salts_service_host_scope_generation_id(&scope_n1)==102u);
                 assert(cmeta_plugin_registry_unload(&registry,ref_n1)==CMETA_PLUGIN_BUSY);
                 start_worker(&th2,&w2);
                 join_worker(&th2);
@@ -740,8 +740,8 @@ int main(int argc,char **argv) {
                       ++spins<5000000u)yield_worker();
                 assert(avcodec_tm_test_flush_state()==2u);
                 assert(tm_test_provider_destroy_instance(&value_n1,&second)==-4);
-                assert(salts_component_plugin_generation_drain(
-                    &runtime,&n1.generation)==SALTS_COMPONENT_PLUGIN_BUSY);
+                assert(salts_service_host_generation_drain(
+                    &runtime,&n1.generation)==SALTS_SERVICE_HOST_BUSY);
                 assert(cmeta_plugin_registry_unload(&registry,ref_n1)==CMETA_PLUGIN_BUSY);
                 assert(tm_pc_request_cancel(ep,et)==TM_PC_OK);
                 assert(tm_test_provider_cancel_instance(&value_n1,&second)==0);
@@ -819,22 +819,22 @@ int main(int argc,char **argv) {
 #endif
 
 #ifndef TM_TEST_FFMPEG_INNER_GATE
-    assert(salts_component_plugin_runtime_close(&runtime,&previous)
-           ==SALTS_COMPONENT_PLUGIN_OK);
+    assert(salts_service_host_runtime_close(&runtime,&previous)
+           ==SALTS_SERVICE_HOST_OK);
     assert(previous==&n1.generation);
 #endif
-    assert(salts_component_plugin_generation_drain(&runtime,&n1.generation)
-           ==SALTS_COMPONENT_PLUGIN_BUSY);
-    assert(salts_component_plugin_scope_release(&scope_n1)
-           ==SALTS_COMPONENT_PLUGIN_OK);
-    assert(salts_component_plugin_generation_drain(&runtime,&n1.generation)
-           ==SALTS_COMPONENT_PLUGIN_OK);
+    assert(salts_service_host_generation_drain(&runtime,&n1.generation)
+           ==SALTS_SERVICE_HOST_BUSY);
+    assert(salts_service_host_scope_release(&scope_n1)
+           ==SALTS_SERVICE_HOST_OK);
+    assert(salts_service_host_generation_drain(&runtime,&n1.generation)
+           ==SALTS_SERVICE_HOST_OK);
     drain_plugin(&registry,ref_n1);
 
     /* N is still on the DSO call stack, cancellation alone is not unload. */
     assert(atomic_load_explicit(&work_n.returned,memory_order_acquire)==0u);
-    assert(salts_component_plugin_generation_drain(&runtime,&n.generation)
-           ==SALTS_COMPONENT_PLUGIN_BUSY);
+    assert(salts_service_host_generation_drain(&runtime,&n.generation)
+           ==SALTS_SERVICE_HOST_BUSY);
     assert(cmeta_plugin_registry_unload(&registry,ref_n)==CMETA_PLUGIN_BUSY);
     assert(tm_pc_snapshot(portal_n,&snapshot)==TM_PC_OK);
     assert(snapshot.cancel_pending==1u && !snapshot.drained);
@@ -865,13 +865,13 @@ int main(int argc,char **argv) {
 #ifdef TM_TEST_FFMPEG_DSO
     assert(tm_test_provider_finish_decode(&value_n)==0);
 #endif
-    assert(salts_component_plugin_generation_drain(&runtime,&n.generation)
-           ==SALTS_COMPONENT_PLUGIN_BUSY);
-    assert(salts_component_plugin_scope_release(&scope_n)
-           ==SALTS_COMPONENT_PLUGIN_OK);
-    assert(salts_component_plugin_generation_drain(&runtime,&n.generation)
-           ==SALTS_COMPONENT_PLUGIN_OK);
-    assert(salts_component_plugin_runtime_destroy(&runtime)==SALTS_COMPONENT_PLUGIN_OK);
+    assert(salts_service_host_generation_drain(&runtime,&n.generation)
+           ==SALTS_SERVICE_HOST_BUSY);
+    assert(salts_service_host_scope_release(&scope_n)
+           ==SALTS_SERVICE_HOST_OK);
+    assert(salts_service_host_generation_drain(&runtime,&n.generation)
+           ==SALTS_SERVICE_HOST_OK);
+    assert(salts_service_host_runtime_destroy(&runtime)==SALTS_SERVICE_HOST_OK);
     /* STOP was requested while N's worker was active; after Scope/drain
      * release, actual quiescence and unload now succeed. */
     {

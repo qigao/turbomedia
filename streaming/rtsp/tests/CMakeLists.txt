@@ -45,7 +45,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       PRIVATE TM_TEST_DSO_GENERATION=${_tm_generation}
               TM_TEST_FFMPEG_DSO=1 SHARED_CXX)
     target_link_libraries(tm_rtsp_component_provider_${_tm_generation} PRIVATE
-      Salts::ComponentPluginABI Salts::PluginABI Salts::CNet
+      CMeta::Provider CMeta::PluginABI Salts::CNet
       turbo_media_streamgraph
       TurboMediaFFmpeg::avcodec TurboMediaFFmpeg::avutil)
     target_compile_options(tm_rtsp_component_provider_${_tm_generation} PRIVATE
@@ -60,7 +60,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_compile_definitions(turbo_media_test_rtsp PRIVATE
     TM_TEST_RTSP_MPEG2_PROVIDER_DSO=1 TM_TEST_FFMPEG_DSO=1)
   target_link_libraries(turbo_media_test_rtsp PRIVATE
-    Salts::ComponentPlugin Salts::Plugin Salts::CNet
+    CMeta::ACE CMeta::Plugin Salts::CNet
     turbo_media_streamgraph Threads::Threads)
 endif()
 

@@ -218,8 +218,8 @@ static void tm_installed_rtsp_close(tm_installed_live_rtsp *f) {
  * deliberately BEFORE the Codec call. Do not credit this as in-libavcodec
  * cancellation (the separate FFmpeg-patched gate tests that). */
 static void tm_installed_rtsp_cancel_under_scope(
-    tm_test_provider *service,salts_component_plugin_runtime *runtime,
-    salts_component_plugin_generation *generation,
+    tm_test_provider *service,salts_service_host_runtime *runtime,
+    salts_service_host_generation *generation,
     cmeta_plugin_registry *registry,cmeta_plugin_ref plugin,
     cnet_client *wake,const AVPacket *packet) {
     tm_installed_live_rtsp rtsp;
@@ -267,8 +267,8 @@ static void tm_installed_rtsp_cancel_under_scope(
      * drain attempt with INVALID_STATE before inspecting scope leases.
      * Only after runtime_close transitions N+1 to DRAINING can the
      * true retained Scope cause drain BUSY (checked by the in-Codec gate). */
-    assert(salts_component_plugin_generation_drain(
-               runtime,generation)==SALTS_COMPONENT_PLUGIN_INVALID_STATE);
+    assert(salts_service_host_generation_drain(
+               runtime,generation)==SALTS_SERVICE_HOST_INVALID_STATE);
     assert(cmeta_plugin_registry_unload(registry,plugin)==CMETA_PLUGIN_BUSY);
     assert(tm_pc_request_cancel(portal,ticket)==TM_PC_OK);
     assert(tm_test_provider_cancel_delayed(service,&instance)==0);
@@ -306,7 +306,7 @@ static void tm_installed_rtsp_cancel_under_scope(
     assert(tm_pc_destroy(portal)==TM_PC_OK);
     /* Pending tickets have settled, but this Generation remains current
      * and its original Scope must not be released by this helper. */
-    assert(salts_component_plugin_generation_drain(
-               runtime,generation)==SALTS_COMPONENT_PLUGIN_INVALID_STATE);
+    assert(salts_service_host_generation_drain(
+               runtime,generation)==SALTS_SERVICE_HOST_INVALID_STATE);
     assert(cmeta_plugin_registry_unload(registry,plugin)==CMETA_PLUGIN_BUSY);
 }
