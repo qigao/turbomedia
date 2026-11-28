@@ -9,12 +9,8 @@ project(
   VERSION 2.0.0
   LANGUAGES C CXX)
 
-option(TM_M15D_IOCP_KERNEL_ONLY
-       "Build only the real RTSP/CNet and private IOCP conformance graph" OFF)
-if(TM_M15D_IOCP_KERNEL_ONLY AND
-   (NOT WIN32 OR CMAKE_CROSSCOMPILING OR NOT TM_M15D_IOCP_KERNEL_SOURCE_ROOT))
-  message(FATAL_ERROR "Focused IOCP qualification requires native Windows and exact private source")
-endif()
+option(TM_RTSP_KERNEL_QUALIFICATION
+       "Build actual RTSP and private NativeIO kernel dispatch runtime tests" OFF)
 
 # Server/service targets are a desktop platform capability, not a product
 # profile selected by the caller.
@@ -70,6 +66,14 @@ find_package(Chttp "$ENV{CHTTP_VERSION}" EXACT CONFIG REQUIRED
 # StreamGraph and server adapter targets without unrelated WebRTC/ICE,
 # camera or encoder dependencies. It is not a package-consumer test.
 option(TM_RTSP_NATIVE_QUALIFICATION "Build native RTSP/CNet/ACE codec runtime tests" OFF)
+if(TM_RTSP_KERNEL_QUALIFICATION)
+  if(CMAKE_CROSSCOMPILING OR NOT (WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    message(FATAL_ERROR "RTSP kernel qualification requires a native desktop target")
+  endif()
+  add_subdirectory(streaming/transport)
+  add_subdirectory(streaming/rtsp)
+  return()
+endif()
 if(TM_RTSP_NATIVE_QUALIFICATION)
   if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_CROSSCOMPILING)
     message(FATAL_ERROR "Native RTSP/ACE codec qualification requires Linux")

@@ -19,7 +19,7 @@
 #include <turbo_rtsp.h>
 #include <native_io.h>
 #include <core/error_codes.h>
-#include "native_io_internal.h"
+#include "native_io_kernel_test.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -100,7 +100,7 @@ static void rtsp_close(turbo_rtsp_session_t *session,void *context) {
 /* Directly after a genuine GQCS OVERLAPPED completion, on this same
  * NativeIO Owner and before the matching terminal publication. */
 void salts_native_io_test_before_iocp_dispatch(
-    cmeta_io_impl *owner,native_io_request request) {
+    io_impl *owner,native_io_request request) {
     if (!gate.armed || !gate.owner || gate.owner->impl!=owner)
         return;
     if (request.slot!=gate.request.slot ||

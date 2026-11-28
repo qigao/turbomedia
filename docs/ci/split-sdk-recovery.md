@@ -101,3 +101,17 @@ overlay selected an explicit MinGW target OS only for x86/x64; ARM64 fell
 through to the shell's MSYS OS. FFmpeg n8.1.2's mingw64 branch explicitly
 selects ARM64 LIBTARGET for aarch64. Select mingw64 for both 64-bit target
 architectures and requalify the changed recipe. No compiler substitution.
+
+## Current NativeIO kernel test source
+
+SaltsBase #26 restores the private same-owner kernel seam in the owning
+NativeIO sources. Before those test-only changes, the entire NativeIO
+directory is byte-identical to v0.1.11. The RTSP kernel workflow pins
+`a065f880c82d36ed0d8f0fa5148dc6955af26c82` explicitly, builds actual production RTSP with
+published Base/CMeta/Utils/CNet/CHttp dependencies, and compiles the
+original kernel tests with current private `io_impl` / `io_ready_event`.
+The Linux epoll, macOS kqueue and Windows LLVM-MinGW IOCP gates now share
+one native qualification workflow; no private source is built into the
+production SDK. Release and Linux ASan/UBSan are separate profiles. Both
+upstream #26 and downstream runtime tests must pass before claiming kernel
+coverage. The exact source TSan closure remains outstanding.

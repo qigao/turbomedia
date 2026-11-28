@@ -342,6 +342,34 @@
         "sha256": "73f405aa1db5e8e74954f067353998771b2be7c82d25af247f107f812790f1a3",
         "size": 3594240,
         "profile": "linux-x64"
+      },
+      "linux-clang-arm64": {
+        "name": "salts-cnet-0.1.20-linux-arm64.tar",
+        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.20/salts-cnet-0.1.20-linux-arm64.tar",
+        "sha256": "9cc02b76a71b7a9247ed65d00a5ed7bc963824963f17b32c687a78ccb4d3c829",
+        "size": 3543040,
+        "profile": "linux-arm64"
+      },
+      "macos-clang-arm64": {
+        "name": "salts-cnet-0.1.20-macos-arm64.tar",
+        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.20/salts-cnet-0.1.20-macos-arm64.tar",
+        "sha256": "43106c7f034150db8e6a70306ceb5eb4eef267d39d03c236e0fdf69f2d1da4fe",
+        "size": 3103744,
+        "profile": "macos-arm64"
+      },
+      "windows-llvm-mingw-x64": {
+        "name": "salts-cnet-0.1.20-windows-x64.tar",
+        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.20/salts-cnet-0.1.20-windows-x64.tar",
+        "sha256": "23022655de29abdcaed14f4397f078c2adc946ec88ba7123a3d17baa3f51b875",
+        "size": 3652608,
+        "profile": "windows-x64"
+      },
+      "windows-llvm-mingw-arm64": {
+        "name": "salts-cnet-0.1.20-windows-arm64.tar",
+        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.20/salts-cnet-0.1.20-windows-arm64.tar",
+        "sha256": "751919ac04fc70231842fd86f3584d9fa1f33dcc6d30a1645bbba1ee608c75e5",
+        "size": 3331072,
+        "profile": "windows-arm64"
       }
     }
   },
@@ -356,5 +384,11 @@
       "overlays": "d0bbc398f491ac9535052ca989b1ab1c053fd242",
       "triplets": "f19971829656cb17edb56746e23b87b20fc8052e"
     }
+  },
+  "rtsp_kernel_test": {
+    "repo": "qigao/salts-base",
+    "source": "a065f880c82d36ed0d8f0fa5148dc6955af26c82",
+    "published_native_source": "a68d6a51314a60b99fbf3caec1812a58e5d6ef48",
+    "note": "Private test hook source only; production Base/CNet remain exact released SDKs."
   }
 }

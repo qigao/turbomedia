@@ -13,7 +13,7 @@
 #include <native_io.h>
 #include <core/clock.h>
 #include <core/error_codes.h>
-#include "native_io_readiness.h"
+#include "native_io_kernel_test.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -99,7 +99,7 @@ static void on_close(turbo_rtsp_session_t *session, void *context) {
  * readiness batch. This is the same-Owner stack that owns observe/cancel.
  * We do not cancel from a peer or from a CNet/RTSP callback. */
 void salts_native_io_test_before_ready_dispatch(
-    cmeta_io_impl *owner, const cmeta_io_ready_event *events, size_t count) {
+    io_impl *owner, const io_ready_event *events, size_t count) {
     const uint64_t token = ((uint64_t)gate.endpoint.generation << 32u) |
                            (uint64_t)gate.endpoint.slot;
     size_t i;
