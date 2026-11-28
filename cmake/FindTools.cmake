@@ -1,14 +1,10 @@
-unset(RE2C_EXECUTABLE CACHE)
-if(DEFINED ENV{RE2C_ROOT})
-  if(NOT IS_DIRECTORY "$ENV{RE2C_ROOT}")
-    message(FATAL_ERROR "RE2C_ROOT must name the restored host re2c package")
-  endif()
-  find_program(RE2C_EXECUTABLE NAMES re2c
-               PATHS "$ENV{RE2C_ROOT}/bin"
-               NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
-else()
-  find_program(RE2C_EXECUTABLE NAMES re2c NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+if(NOT IS_DIRECTORY "$ENV{RE2C_ROOT}")
+  message(FATAL_ERROR "RE2C_ROOT must name the host re2c package restored by vcpkg-cache")
 endif()
+unset(RE2C_EXECUTABLE CACHE)
+find_program(RE2C_EXECUTABLE NAMES re2c
+             PATHS "$ENV{RE2C_ROOT}/bin"
+             NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
 
 if(NOT IS_DIRECTORY "$ENV{LEMON_ROOT}")
   message(FATAL_ERROR "LEMON_ROOT must name the restored host Lemon package")

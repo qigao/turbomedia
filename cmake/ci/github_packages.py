@@ -287,28 +287,6 @@ def restore_sdks(rid):
                            {key.lower(): value["version"] for key, value in pins.items()})
 
 
-def restore_re2c():
-    version = json.loads((HERE / "m16-sdk-lock.json").read_text())["re2c_version"]
-    host = {("Linux", "X64"): "linux-x64", ("Linux", "ARM64"): "linux-arm64",
-            ("macOS", "X64"): "macos-x64", ("macOS", "ARM64"): "macos-arm64",
-            ("Windows", "X64"): "windows-x64"}[(os.environ["RUNNER_OS"], os.environ["RUNNER_ARCH"])]
-    root = Path(os.environ["RUNNER_TEMP"]) / "qigao-re2c-binary" / version
-    shutil.rmtree(root, ignore_errors=True)
-    package = root / f"qigao.re2c.binary.{version}.nupkg"
-    download("Qigao.Re2c.Binary", version, package)
-    extract(package, root, "Qigao.Re2c.Binary", version)
-    root = root / "tools" / host
-    exe = root / "bin" / ("re2c.exe" if os.name == "nt" else "re2c")
-    for path in (exe, root / "share/re2c/stdlib/unicode_categories.re",
-                 root / "share/re2c/stdlib/unicode_properties.re"):
-        if not path.is_file():
-            raise ValueError(f"missing re2c contract: {path}")
-    run([exe, "--version"])
-    export({"RE2C_ROOT": root, "RE2C_PACKAGE_VERSION": version})
-    with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as out:
-        out.write(f"{root / 'bin'}\n")
-
-
 def export(values):
     with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as out:
         for key, value in values.items():
@@ -447,7 +425,6 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     sdk = sub.add_parser("sdk")
     sdk.add_argument("--rid", required=True)
-    sub.add_parser("re2c")
     native = sub.add_parser("media")
     native.add_argument("--triplet", required=True)
     native.add_argument("--installed", type=Path, required=True)
@@ -456,8 +433,6 @@ def main():
     args = parser.parse_args()
     if args.command == "sdk":
         restore_sdks(args.rid)
-    elif args.command == "re2c":
-        restore_re2c()
     else:
         media(args.triplet, args.installed, args.produce, args.scope)
 

@@ -39,7 +39,7 @@ FFmpeg 图式流水线以及 WebRTC/RTC 媒体处理。项目默认 fail fast：
 Windows x64 LLVM-MinGW 使用根目录的 `slate.json`，需要支持在 `module.json` 中声明
 `modules` 的 Slate。将拆分 SDK、TurboMedia 的 vcpkg 安装根和宿主工具路径填入 `.env`。
 `VCPKG_INSTALLED_DIR` 的下一层应为
-`qigao-x64-windows-llvm-mingw`。`TURBOMEDIA_RE2C_ROOT` 和 `LEMON_ROOT` 指向各自宿主包的
+`qigao-x64-windows-llvm-mingw`。`RE2C_ROOT` 和 `LEMON_ROOT` 指向各自宿主包的
 `tools/windows-x64` 目录。IVR schema 使用 `SALTS_UTILS_ROOT` 中的 `salts-idlc` 生成。
 `cmake` 命令用于启动 `salts-idlc` 和运行部分测试断言。
 [Slate 配置](slate.json) · [环境变量示例](.env.example)
@@ -106,7 +106,7 @@ Windows 构建应在 `VsDevCmd.bat -arch=x64 -host_arch=x64` 环境执行。
 将 [`.env.example`](.env.example) 中的设置及本机安装路径载入构建环境。
 `VCPKG_CACHE_REPOSITORY_ROOT` 指向所选发布版本的 checkout，
 `VCPKG_INSTALLED_DIR` 指向已恢复的 `vcpkg_installed` 目录。
-`RE2C_ROOT` 和 `LEMON_ROOT` 指向共享的宿主工具包，Lemon 使用同一包中的程序和模板。
+`RE2C_ROOT` 和 `LEMON_ROOT` 指向 vcpkg-cache 发布的共享宿主工具包，CMake 和 Slate 使用同一 `RE2C_ROOT`，不从 PATH 选择其他 re2c。Lemon 使用同一包中的程序和模板。
 `VCPKG_BINARY_SOURCES` 可供多个项目使用同一二进制缓存。
 
 共享发布归档提供通用依赖。完整构建还需要按本仓库的 `vcpkg.json` 安装媒体端口。
