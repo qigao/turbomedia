@@ -124,9 +124,6 @@ jobs:
             -DTM_STREAMGRAPH_ENABLE_ACE_CODEC_TEST=ON
           cmake --build "$RUNNER_TEMP/sg-cmeta-instrumented" --target streamgraph_cmeta_plugin_test streamgraph_ace_component_plugin_test streamgraph_ace_delayed_component_plugin_test
           ctest --test-dir "$RUNNER_TEMP/sg-cmeta-instrumented" \
-            -R '^(streamgraph_cmeta_plugin_lifetime|streamgraph_ace_component_plugin|streamgraph_ace_delayed_component_plugin)
+            -R '^(streamgraph_cmeta_plugin_lifetime|streamgraph_ace_component_plugin|streamgraph_ace_delayed_component_plugin)$' --repeat until-fail:10 \
             --no-tests=error --output-on-failure --timeout 90
           echo "10/10 each: current CMeta Plugin and native ACE/CNet MJPEG + MPEG-2 in-libavcodec cancellation runs" >> "$GITHUB_STEP_SUMMARY"
- --repeat until-fail:10 \
-            --no-tests=error --output-on-failure --timeout 90
-          echo "10/10 current CMeta Plugin two-generation MJPEG cancellation and wake-tail runs" >> "$GITHUB_STEP_SUMMARY"
