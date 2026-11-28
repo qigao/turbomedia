@@ -62,7 +62,7 @@ foreach(_TurboMedia_protocol IN ITEMS SIP RTP SDP RTPICE SIPClient)
       endif()
       if(NOT TARGET SaltsNet::ICE)
         file(TO_CMAKE_PATH "$ENV{SALTSNET_ROOT}" _TurboMedia_saltsnet_root)
-        find_dependency(SaltsNet CONFIG
+        find_dependency(SaltsNet "$ENV{SALTSNET_VERSION}" EXACT CONFIG
                         PATHS "${_TurboMedia_saltsnet_root}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
         unset(_TurboMedia_saltsnet_root)
       endif()
@@ -123,7 +123,7 @@ find_dependency(SaltsCNet "$ENV{SALTS_CNET_VERSION}" EXACT CONFIG
                 PATHS "$ENV{SALTS_CNET_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 find_dependency(SaltsUtils "$ENV{SALTS_UTILS_VERSION}" EXACT CONFIG
                 PATHS "$ENV{SALTS_UTILS_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
-find_dependency(SaltsNet CONFIG REQUIRED
+find_dependency(SaltsNet "$ENV{SALTSNET_VERSION}" EXACT CONFIG REQUIRED
                 PATHS "$ENV{SALTSNET_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 set(_TurboMedia_chttp_components Client Server App)
 if(NOT TurboMedia_FIND_COMPONENTS OR "WebRTCSignaling" IN_LIST TurboMedia_FIND_COMPONENTS)

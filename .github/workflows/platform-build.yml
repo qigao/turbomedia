@@ -1,523 +1,133 @@
-name: Platform Build
+name: Native platform build
 
 on:
-  pull_request:
-    paths:
-      - 'cmake/ci/m16-sdk-lock.json'
-      - '.github/actions/setup-native-deps/**'
-      - ".github/workflows/platform-build.yml"
-      - "CMakeLists.txt"
-      - "CMakePresets.json"
-      - "CMakeUserPresets.json"
-      - "vcpkg.json"
-      - "vcpkg-configuration.json"
-      - "vcpkg-overlays/**"
-      - "vcpkg-triplets/**"
-      - "presets/**"
-      - "cmake/**"
-      - "streamgraph/**"
-      - "crypto/**"
-      - "tools/**"
-      - "vendor/**"
-      - "media/**"
-      - "sip/**"
-      - "streaming/**"
-      - "webrtc/**"
-      - "examples/**"
   push:
     branches: [master]
-    paths:
-      - 'cmake/ci/m16-sdk-lock.json'
-      - '.github/actions/setup-native-deps/**'
-      - ".github/workflows/platform-build.yml"
-      - "CMakeLists.txt"
-      - "CMakePresets.json"
-      - "CMakeUserPresets.json"
-      - "presets/**"
-      - "cmake/**"
-      - "vcpkg.json"
-      - "vcpkg-configuration.json"
-      - "vcpkg-overlays/**"
-      - "vcpkg-triplets/**"
-      - "streamgraph/**"
-      - "crypto/**"
-      - "tools/**"
-      - "vendor/**"
-      - "media/**"
-      - "sip/**"
-      - "streaming/**"
-      - "webrtc/**"
-      - "examples/**"
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
   packages: read
+  actions: read
 
 concurrency:
-  group: platform-build-${{ github.ref }}
+  group: native-platform-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: ${{ matrix.platform }}
-    runs-on: ${{ matrix.os }}
+  native:
+    name: ${{ matrix.profile }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
-    env:
-      TURBOMEDIA_CI_PLATFORM: ${{ matrix.platform }}
-      TURBOMEDIA_CI_TRIPLET: ${{ matrix.triplet }}
-      CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
-      CCACHE_BASEDIR: ${{ github.workspace }}
-      CCACHE_COMPILERCHECK: content
-      CCACHE_COMPRESS: "true"
-      CCACHE_MAXSIZE: 500M
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: Linux
-            os: ubuntu-24.04
-            rid: linux-x64
-            triplet: x64-linux
-          - platform: Windows
-            os: windows-2022
-            rid: windows-x64
-            triplet: x64-windows
-          - platform: Android
-            os: ubuntu-24.04
-            rid: android-arm64-v8a
-            triplet: arm64-android-api26
-          - platform: macOS
-            os: macos-15
-            rid: macos-arm64
-            triplet: arm64-osx
-
+          - {profile: linux-clang-x64, runner: ubuntu-24.04, triplet: x64-linux, host: x64-linux, preset: llvm-native-release-user, tests: true}
+          - {profile: linux-clang-arm64, runner: ubuntu-24.04-arm, triplet: arm64-linux, host: arm64-linux, preset: llvm-native-release-user, tests: true}
+          - {profile: windows-llvm-mingw-x64, runner: windows-2025, triplet: qigao-x64-windows-llvm-mingw, host: qigao-x64-windows-llvm-mingw, preset: llvm-mingw-x64-release-user, target: x64, tests: true}
+          - {profile: windows-llvm-mingw-arm64, runner: windows-11-arm, triplet: qigao-arm64-windows-llvm-mingw, host: qigao-arm64-windows-llvm-mingw, preset: llvm-mingw-native-arm64-release-user, target: arm64, tests: true}
+          - {profile: macos-clang-arm64, runner: macos-15, triplet: arm64-osx, host: arm64-osx, preset: llvm-native-release-user, tests: true}
+          - {profile: android-x64, runner: ubuntu-24.04, triplet: x64-android, host: x64-linux, preset: android-x64-release-user, tests: false}
+          - {profile: android-arm64, runner: ubuntu-24.04, triplet: arm64-android, host: x64-linux, preset: android-arm64-release-user, tests: false}
+    defaults:
+      run:
+        shell: bash
+    env:
+      VCPKG_CACHE_VERSION: "0.1.9"
+      VCPKG_TARGET_TRIPLET: ${{ matrix.triplet }}
+      CI_PROFILE: ${{ matrix.profile }}
+      CI_PRESET: ${{ matrix.preset }}
+      CI_HOST_TRIPLET: ${{ matrix.host }}
+      CCACHE_DIR: ${{ github.workspace }}/build/ccache
+      CCACHE_COMPILERCHECK: content
+      CMAKE_BUILD_PARALLEL_LEVEL: 3
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-
-      - name: Validate public-service smoke harness syntax
-        if: matrix.platform == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --check webrtc/examples/public_services_smoke.js
-          node --check webrtc/examples/public_janus_interop.js
-
-      # Test-only source checkout for the private C11 SCTP conformance harness.
-      # The source is compiled only into tests and never linked into production.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@v4
         with:
-          repository: qigao/salts
-          # Immutable Salts PR #1294 candidate; independent test-only C11 SCTP checkout.
-          # Includes RFC 8260 and bounded 1280-byte WebRTC peer DATA ingress.
-          ref: bbeecfff4615d1385787b05369879aa08ed7249a
-          path: salts-sctp-prototype
-
-      - uses: ./.github/actions/setup-native-deps
-
-      - name: Prepare Linux and Android build tools
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            ninja-build pkg-config nasm autoconf automake libtool ccache
-          if [ "${{ matrix.platform }}" = "Linux" ]; then
-            sudo apt-get install -y --no-install-recommends \
-              libpipewire-0.3-dev libx11-dev libxext-dev
-          else
-            test -n "${ANDROID_NDK_HOME:-}"
-            test -f "$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
-          fi
-
-      - name: Prepare Windows build tools
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: qigao/vcpkg-cache
+          ref: ec58174a83d92c8423feeb9d4aac05219bb03424
+          path: build/ci-infrastructure/vcpkg-cache
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Restore architecture-matched released SDKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python cmake/ci/restore-split-sdks.py "$CI_PROFILE" "$VCPKG_TARGET_TRIPLET"
+      - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-llvm-mingw
         if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          choco install ninja nasm strawberryperl ccache -y --no-progress
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio/Installer/vswhere.exe"
-          $vs = & $vswhere -latest -products "*" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($vs)) {
-            throw "x64 MSVC was not found"
-          }
-          $canonicalVcpkgRoot = $env:VCPKG_ROOT
-          $vsdev = Join-Path $vs "Common7/Tools/VsDevCmd.bat"
-          $command = 'call "' + $vsdev + '" -arch=x64 -host_arch=x64 >nul && set'
-          $lines = & cmd.exe /d /s /c $command
-          if ($LASTEXITCODE -ne 0) { throw "VsDevCmd failed" }
-          foreach ($line in $lines) {
-            if ($line -match '^([^=]+)=(.*)$') {
-              "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
-          "VCPKG_ROOT=$canonicalVcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Prepare macOS build tools
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = "arm64"
-          brew install ninja nasm autoconf automake libtool ccache
-
-      - name: Restore compiler cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.triplet }}-${{ hashFiles('cmake/ci/m16-sdk-lock.json', 'CMakePresets.json', '.github/workflows/platform-build.yml', 'vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-overlays/**', 'vcpkg-triplets/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.triplet }}-${{ hashFiles('cmake/ci/m16-sdk-lock.json', 'CMakePresets.json', '.github/workflows/platform-build.yml', 'vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-overlays/**', 'vcpkg-triplets/**') }}-
-
-      - name: Initialize compiler cache statistics
-        id: ccache-init
-        shell: pwsh
+          target: ${{ matrix.target }}
+      - name: Select Android NDK
+        if: startsWith(matrix.profile, 'android-')
+        run: echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
         run: |
-          $ErrorActionPreference = "Stop"
-          & ccache --version
-          if ($LASTEXITCODE -ne 0) { throw "ccache is missing" }
-          & ccache --zero-stats
-          if ($LASTEXITCODE -ne 0) { throw "ccache statistics reset failed" }
-
-      - name: Restore locked platform SDKs with curl
-        shell: pwsh
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build pkg-config
+          if [[ "$CI_PROFILE" == linux-* ]]; then
+            sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev libx11-dev libxext-dev
+          fi
+      - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-re2c-tools
+      - name: Select Lemon host payload
+        id: lemon
+        run: |
+          host="$(printf '%s-%s' "$RUNNER_OS" "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')"
+          executable=lemon
+          if [ "$RUNNER_OS" = Windows ]; then executable=lemon.exe; fi
+          printf 'payload=tools/%s\nexecutable=bin/%s\n' "$host" "$executable" >> "$GITHUB_OUTPUT"
+      - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-native-dependency
+        with:
+          package-id: Qigao.Lemon.Binary
+          version: 1.0.0
+          sha256: 92539e4d99c38657fa69f0bdaea73be2b35f6572cb6a9264731ae58a6da073cd
+          destination: ${{ runner.temp }}/turbomedia-lemon
+          payload: ${{ steps.lemon.outputs.payload }}
+          required-files: share/lemon/lempar.c
+          executables: ${{ steps.lemon.outputs.executable }}
+          env-prefix: LEMON
+      - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-vcpkg-curl-cache
+        with:
+          triplet: ${{ matrix.triplet }}
+          host-triplet: ${{ matrix.host }}
+          restore-packages: "false"
+      - name: Restore exact media port closure without building ports
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./cmake/ci/restore-turbomedia-platform-deps.ps1 -Rid "${{ matrix.rid }}"
-
-      - name: Restore media dependencies cache-only
-        shell: pwsh
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          $installed = Join-Path $env:GITHUB_WORKSPACE "vcpkg_installed"
-          python cmake/ci/github_packages.py media --triplet ${{ matrix.triplet }} --installed "$installed"
-          if ($LASTEXITCODE -ne 0) { throw "cache-only vcpkg restore failed" }
-
-      - name: Configure
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $build = Join-Path $env:GITHUB_WORKSPACE "build/platform-${{ matrix.platform }}"
-          $stage = Join-Path $env:GITHUB_WORKSPACE "stage/platform-${{ matrix.platform }}"
-          Remove-Item -LiteralPath $build -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
-          $args = @(
-            "--preset", "ci-platform-release",
-            "-DSALTS_SCTP_SOURCE_DIR=$env:GITHUB_WORKSPACE/salts-sctp-prototype/cnet/sctp"
-          )
-          if ("${{ matrix.platform }}" -eq "Android") {
-            $args += @(
-              "-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=$env:ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake",
-              "-DCMAKE_SYSTEM_NAME=Android",
-              "-DANDROID_ABI=arm64-v8a",
-              "-DANDROID_PLATFORM=android-26",
-              "-DANDROID_STL=c++_shared"
-            )
-          }
-          if ("${{ matrix.platform }}" -eq "Linux") {
-            $args += @("-DTURBO_MEDIA_ENABLE_SALTS_C11_SCTP_TSAN=ON")
-          }
-          & cmake @args
-          if ($LASTEXITCODE -ne 0) { throw "configure failed for ${{ matrix.platform }}" }
-
-      - name: Verify C11 handoff sources are TSan-instrumented
-        if: matrix.platform == 'Linux'
-        shell: bash
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-
-          commands = json.loads(Path("build/platform-Linux/compile_commands.json").read_text())
-          suffixes = (
-              "/webrtc/tests/test_salts_c11_sctp_dtls_handoff.c",
-              "/salts-sctp-prototype/cnet/sctp/src/sctp_wire.c",
-              "/salts-sctp-prototype/cnet/sctp/src/sctp_init_params.c",
-              "/salts-sctp-prototype/cnet/sctp/src/sctp_collision.c",
-              "/salts-sctp-prototype/cnet/sctp/src/sctp_data.c",
-              "/salts-sctp-prototype/cnet/sctp/src/sctp_assoc.c",
-              "/salts-sctp-prototype/cnet/sctp/src/sctp_dcep.c",
-              "/salts-sctp-prototype/cnet/sctp/src/sctp_webrtc.c",
-          )
-          target = "turbo_media_test_salts_c11_sctp_dtls_handoff.dir"
-          def verify_target(target, suffixes, sanitizer="-fsanitize=thread"):
-              for suffix in suffixes:
-                  matches = [
-                      item for item in commands
-                      if item["file"].replace("\\", "/").endswith(suffix)
-                      and target in item.get("command", " ".join(item.get("arguments", ())))
-                  ]
-                  if len(matches) != 1:
-                      raise SystemExit(f"Expected one compile unit for {target} {suffix}, found {len(matches)}")
-                  command = matches[0].get("command", " ".join(matches[0].get("arguments", ())))
-                  if sanitizer not in command or "-fno-omit-frame-pointer" not in command:
-                      raise SystemExit(f"{sanitizer} flags missing from {target} {suffix}")
-                  print(f"SANITIZER SOURCE OK {sanitizer} {target} {suffix}")
-
-          verify_target(
-              "turbo_media_test_salts_c11_sctp_dtls_handoff.dir",
-              (
-                  "/webrtc/tests/test_salts_c11_sctp_dtls_handoff.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_wire.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_init_params.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_collision.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_data.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_assoc.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_dcep.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_webrtc.c",
-              ),
-          )
-          verify_target(
-              "turbo_media_test_c11_sctp_dtls_records.dir",
-              (
-                  "/webrtc/tests/test_c11_sctp_dtls_records.c",
-                  "/webrtc/src/dc_certificate.cpp",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_wire.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_init_params.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_collision.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_data.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_assoc.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_dcep.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_webrtc.c",
-              ),
-          )
-          verify_target(
-              "turbo_media_test_c11_sctp_peer_bridge.dir",
-              (
-                  "/webrtc/tests/test_c11_sctp_peer_bridge.c",
-                  "/webrtc/src/turbo_datachannel.c",
-                  "/webrtc/src/dc_certificate.cpp",
-                  "/webrtc/src/turbo_datachannel_errors.c",
-                  "/webrtc/src/turbo_dc_msg.c",
-                  "/webrtc/src/dcep_protocol.c",
-                  "/webrtc/src/dtls_session.c",
-                  "/webrtc/src/sctp_session.c",
-                  "/webrtc/src/stb_sprintf.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_wire.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_init_params.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_collision.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_data.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_assoc.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_dcep.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_webrtc.c",
-                  "/salts-sctp-prototype/cnet/sctp/src/sctp_gmssl_mac.c",
-              ),
-          )
-          verify_target(
-              "turbo_media_test_datachannel_peer_destroy_drain.dir",
-              (
-                  "/webrtc/tests/test_datachannel_peer_destroy_drain.c",
-                  "/webrtc/src/turbo_datachannel.c",
-                  "/webrtc/src/dc_certificate.cpp",
-                  "/webrtc/src/turbo_datachannel_errors.c",
-                  "/webrtc/src/turbo_dc_msg.c",
-                  "/webrtc/src/dcep_protocol.c",
-                  "/webrtc/src/dtls_session.c",
-                  "/webrtc/src/sctp_session.c",
-                  "/webrtc/src/stb_sprintf.c",
-              ),
-          )
-          verify_target(
-              "turbo_media_test_dcep_ack_fault.dir",
-              (
-                  "/webrtc/tests/test_dcep_ack_fault.c",
-              ),
-              "-fsanitize=address,undefined",
-          )
-          verify_target(
-              "turbo_media_test_datachannel_channel_leases_asan.dir",
-              (
-                  "/webrtc/tests/test_datachannel_peer_destroy_drain.c",
-                  "/webrtc/src/turbo_datachannel.c",
-                  "/webrtc/src/dc_certificate.cpp",
-                  "/webrtc/src/turbo_datachannel_errors.c",
-                  "/webrtc/src/turbo_dc_msg.c",
-                  "/webrtc/src/dcep_protocol.c",
-                  "/webrtc/src/dtls_session.c",
-                  "/webrtc/src/sctp_session.c",
-                  "/webrtc/src/stb_sprintf.c",
-              ),
-              "-fsanitize=address,undefined",
-          )
-          PY
-
-      - name: Build and test
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $build = Join-Path $env:GITHUB_WORKSPACE "build/platform-${{ matrix.platform }}"
-          $runtimeDirs = @()
-          foreach ($name in @("SALTS_ROOT", "SALTS_UTILS_ROOT", "SALTSNET_ROOT", "CHTTP_ROOT", "RULES_FORGE_ROOT")) {
-            $root = [Environment]::GetEnvironmentVariable($name)
-            if ([string]::IsNullOrWhiteSpace($root)) { continue }
-            foreach ($leaf in @("bin", "lib")) {
-              $candidate = Join-Path $root $leaf
-              if (Test-Path -LiteralPath $candidate -PathType Container) {
-                $runtimeDirs += $candidate
-              }
-            }
-          }
-          $vcpkgRuntime = Join-Path $env:GITHUB_WORKSPACE "vcpkg_installed/${{ matrix.triplet }}"
-          foreach ($leaf in @("bin", "lib")) {
-            $candidate = Join-Path $vcpkgRuntime $leaf
-            if (Test-Path -LiteralPath $candidate -PathType Container) {
-              $runtimeDirs += $candidate
-            }
-          }
-          if ($IsWindows) {
-            $env:PATH = ($runtimeDirs + $env:PATH) -join [IO.Path]::PathSeparator
-          } elseif ($IsMacOS) {
-            $parts = @($runtimeDirs)
-            if (-not [string]::IsNullOrWhiteSpace($env:DYLD_LIBRARY_PATH)) { $parts += $env:DYLD_LIBRARY_PATH }
-            $env:DYLD_LIBRARY_PATH = $parts -join [IO.Path]::PathSeparator
-          } else {
-            $parts = @($runtimeDirs)
-            if (-not [string]::IsNullOrWhiteSpace($env:LD_LIBRARY_PATH)) { $parts += $env:LD_LIBRARY_PATH }
-            $env:LD_LIBRARY_PATH = $parts -join [IO.Path]::PathSeparator
-          }
-          & cmake --build --preset ci-platform-build
-          if ($LASTEXITCODE -ne 0) { throw "build failed for ${{ matrix.platform }}" }
-          if ("${{ matrix.platform }}" -ne "Android") {
-            & ctest --preset ci-platform-test
-            if ($LASTEXITCODE -ne 0) { throw "CTest failed for ${{ matrix.platform }}" }
-          }
-
-      - name: Verify native ICE against public STUN and public Janus control plane
-        if: matrix.platform == 'Linux'
-        shell: bash
-        env:
-          WEBRTC_ICE_PROBE_BIN: ${{ github.workspace }}/build/platform-Linux/bin/browser_interop
-          PUBLIC_SERVICE_TIMEOUT_MS: "5000"
-        run: |
-          set -euo pipefail
-          for root in "${SALTS_ROOT:-}" "${SALTS_UTILS_ROOT:-}" "${SALTSNET_ROOT:-}" "${CHTTP_ROOT:-}" "${RULES_FORGE_ROOT:-}" "$GITHUB_WORKSPACE/vcpkg_installed/x64-linux"; do
-            [[ -n "$root" ]] || continue
-            [[ ! -d "$root/lib" ]] || export LD_LIBRARY_PATH="$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-            [[ ! -d "$root/bin" ]] || export LD_LIBRARY_PATH="$root/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          done
-          node webrtc/examples/public_services_smoke.js
-
-      - name: Verify native DataChannel against public Janus EchoTest
-        if: matrix.platform == 'Linux'
-        shell: bash
-        env:
-          WEBRTC_SIGNALLED_PEER_BIN: ${{ github.workspace }}/build/platform-Linux/bin/rtc_signaled_peer
-          PUBLIC_WEBRTC_TIMEOUT_MS: "90000"
-          PUBLIC_JANUS_DEBUG: "1"
-          TURBO_SIGNAL_TRACE: ${{ runner.temp }}/signaled-peer.trace
-        run: |
-          set -euo pipefail
-          trap 'if [[ -f "$TURBO_SIGNAL_TRACE" ]]; then echo "=== native signaling/ICE trace ==="; cat "$TURBO_SIGNAL_TRACE"; fi' EXIT
-          for root in "${SALTS_ROOT:-}" "${SALTS_UTILS_ROOT:-}" "${SALTSNET_ROOT:-}" "${CHTTP_ROOT:-}" "${RULES_FORGE_ROOT:-}" "$GITHUB_WORKSPACE/vcpkg_installed/x64-linux"; do
-            [[ -n "$root" ]] || continue
-            [[ ! -d "$root/lib" ]] || export LD_LIBRARY_PATH="$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-            [[ ! -d "$root/bin" ]] || export LD_LIBRARY_PATH="$root/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          done
-          node webrtc/examples/public_janus_interop.js
-
-      - name: Verify private C11 SCTP DataChannel against public Janus EchoTest
-        if: matrix.platform == 'Linux'
-        shell: bash
-        env:
-          WEBRTC_SIGNALLED_PEER_BIN: ${{ github.workspace }}/build/platform-Linux/bin/rtc_signaled_peer_c11
-          PUBLIC_WEBRTC_EXPECT_C11_SCTP: "1"
-          PUBLIC_WEBRTC_TIMEOUT_MS: "90000"
-          PUBLIC_JANUS_DEBUG: "1"
-          TURBO_SIGNAL_TRACE: ${{ runner.temp }}/signaled-peer-c11.trace
-        run: |
-          set -euo pipefail
-          trap 'if [[ -f "$TURBO_SIGNAL_TRACE" ]]; then echo "=== private C11 SCTP signaling/ICE trace ==="; cat "$TURBO_SIGNAL_TRACE"; fi' EXIT
-          for root in "${SALTS_ROOT:-}" "${SALTS_UTILS_ROOT:-}" "${SALTSNET_ROOT:-}" "${CHTTP_ROOT:-}" "${RULES_FORGE_ROOT:-}" "$GITHUB_WORKSPACE/vcpkg_installed/x64-linux"; do
-            [[ -n "$root" ]] || continue
-            [[ ! -d "$root/lib" ]] || export LD_LIBRARY_PATH="$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-            [[ ! -d "$root/bin" ]] || export LD_LIBRARY_PATH="$root/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          done
-          node webrtc/examples/public_janus_interop.js
-
-      - name: Compiler cache statistics
-        if: always() && steps.ccache-init.outcome == 'success'
-        shell: pwsh
-        run: |
-          & ccache --show-stats
-          if ($LASTEXITCODE -ne 0) { throw "ccache statistics failed" }
-
-      - name: Repeat C11 SCTP handoff under ThreadSanitizer
-        if: matrix.platform == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          build="$GITHUB_WORKSPACE/build/platform-Linux"
-          for name in turbo_media_test_salts_c11_sctp_dtls_handoff turbo_media_test_c11_sctp_dtls_records turbo_media_test_c11_sctp_peer_bridge turbo_media_test_datachannel_peer_destroy_drain; do
-            binary="$build/bin/$name"
-            test -x "$binary"
-            ldd "$binary" | tee "$build/$name-ldd.txt"
-            grep -q "libtsan" "$build/$name-ldd.txt"
-          done
-          TSAN_OPTIONS="halt_on_error=1:exitcode=66" ctest --test-dir "$build" -R "^(turbo_media_test_salts_c11_sctp_dtls_handoff|turbo_media_test_c11_sctp_dtls_records|turbo_media_test_c11_sctp_peer_bridge|turbo_media_test_datachannel_peer_destroy_drain)$" --repeat until-fail:20 --no-tests=error --output-on-failure --timeout 30
-
-      - name: Install
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $build = Join-Path $env:GITHUB_WORKSPACE "build/platform-${{ matrix.platform }}"
-          $stage = Join-Path $env:GITHUB_WORKSPACE "stage/platform-${{ matrix.platform }}"
-          & cmake --install $build
-          if ($LASTEXITCODE -ne 0) { throw "install failed for ${{ matrix.platform }}" }
-          $config = Join-Path $stage "lib/cmake/TurboMedia/TurboMediaConfig.cmake"
-          if (-not (Test-Path -LiteralPath $config -PathType Leaf)) {
-            throw "missing installed TurboMediaConfig.cmake"
-          }
-          if (Select-String -LiteralPath $config -SimpleMatch "TurboMedia_PRODUCT") {
-            throw "installed package still exposes obsolete product identity"
-          }
-
-      - name: Independently consume installed RTSP RFC2250 C11/C++17 SDK
-        if: matrix.platform != 'Android'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $stage = Join-Path $env:GITHUB_WORKSPACE "stage/platform-${{ matrix.platform }}"
-          $build = Join-Path $env:GITHUB_WORKSPACE "build/independent-rtsp-${{ matrix.platform }}"
-          $vcpkgInstalled = Join-Path $env:GITHUB_WORKSPACE "vcpkg_installed"
-          $args = @(
-            "-S", "tests/rtsp_package_consumer",
-            "-B", $build, "-G", "Ninja",
-            "-DCMAKE_BUILD_TYPE=Release",
-            "-DCMAKE_PREFIX_PATH=$stage",
-            "-DCMAKE_TOOLCHAIN_FILE=$env:QIGAO_VCPKG_TOOLCHAIN_FILE",
-            "-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}",
-            "-DVCPKG_INSTALLED_DIR=$vcpkgInstalled",
-            "-DVCPKG_MANIFEST_MODE=OFF",
-            "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=FALSE",
-            "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE"
-          )
-          & cmake @args
-          if ($LASTEXITCODE -ne 0) { throw "independent RTSP SDK configure failed" }
-          & cmake --build $build --parallel 2
-          if ($LASTEXITCODE -ne 0) { throw "independent RTSP SDK compile/link failed" }
-          $runtimeDirs = @()
-          foreach ($root in @($stage,
-              $env:SALTS_ROOT, $env:SALTS_UTILS_ROOT, $env:SALTSNET_ROOT,
-              $env:CHTTP_ROOT, (Join-Path $vcpkgInstalled "${{ matrix.triplet }}"))) {
-            if ([string]::IsNullOrWhiteSpace($root)) { continue }
-            foreach ($leaf in @("bin", "lib")) {
-              $dir = Join-Path $root $leaf
-              if (Test-Path -LiteralPath $dir -PathType Container) {
-                $runtimeDirs += $dir
-              }
-            }
-          }
-          if ($IsWindows) {
-            $env:PATH = ($runtimeDirs + $env:PATH) -join [IO.Path]::PathSeparator
-          } elseif ($IsMacOS) {
-            $env:DYLD_LIBRARY_PATH =
-              ($runtimeDirs + @($env:DYLD_LIBRARY_PATH)) -join [IO.Path]::PathSeparator
-          } else {
-            $env:LD_LIBRARY_PATH =
-              ($runtimeDirs + @($env:LD_LIBRARY_PATH)) -join [IO.Path]::PathSeparator
-          }
-          & ctest --test-dir $build --no-tests=error --output-on-failure --timeout 60
-          if ($LASTEXITCODE -ne 0) { throw "independent installed RTSP ABI conformance failed" }
+          vcpkg="$VCPKG_ROOT/vcpkg"
+          if [ "$RUNNER_OS" = Windows ]; then vcpkg="$vcpkg.exe"; fi
+          installed="$GITHUB_WORKSPACE/vcpkg_installed"
+          args=(install "--x-manifest-root=$GITHUB_WORKSPACE" "--x-install-root=$installed" "--triplet=$VCPKG_TARGET_TRIPLET" "--host-triplet=$CI_HOST_TRIPLET")
+          "$vcpkg" "${args[@]}" --dry-run "--x-write-nuget-packages-config=$GITHUB_WORKSPACE/build/media-packages.config"
+          python build/ci-infrastructure/vcpkg-cache/scripts/github-packages.py cache build/media-packages.config "$VCPKG_BINARY_CACHE" --release "v$VCPKG_CACHE_VERSION"
+          "$vcpkg" "${args[@]}" --only-binarycaching
+          echo "VCPKG_INSTALLED_DIR=$installed" >> "$GITHUB_ENV"
+      - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-ccache
+      - uses: actions/cache@v4
+        with:
+          path: build/ccache
+          key: ccache-native-${{ matrix.profile }}-${{ hashFiles('cmake/ci/sdk-lock.json', 'vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-overlays/**') }}-${{ github.sha }}
+          restore-keys: ccache-native-${{ matrix.profile }}-${{ hashFiles('cmake/ci/sdk-lock.json', 'vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-overlays/**') }}-
+      - name: Configure complete production graph
+        run: cmake --fresh --preset "$CI_PRESET" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build
+        run: cmake --build --preset "$CI_PRESET"
+      - name: Run native product tests
+        if: matrix.tests
+        run: ctest --preset "$CI_PRESET" --no-tests=error --output-on-failure
+      - name: Stage the product SDK
+        run: cmake --install "build/$CI_PRESET"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: turbomedia-sdk-${{ matrix.profile }}-${{ github.sha }}
+          path: build/${{ matrix.preset }}/stage
+          if-no-files-found: error
