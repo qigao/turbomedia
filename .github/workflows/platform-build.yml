@@ -98,24 +98,10 @@ jobs:
           required-files: share/lemon/lempar.c
           executables: ${{ steps.lemon.outputs.executable }}
           env-prefix: LEMON
-      - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-vcpkg-curl-cache
-        with:
-          triplet: ${{ matrix.triplet }}
-          host-triplet: ${{ matrix.host }}
-          restore-packages: "false"
-      - name: Restore exact media port closure without building ports
+      - name: Restore exact published media dependency closure
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          vcpkg="$VCPKG_ROOT/vcpkg"
-          if [ "$RUNNER_OS" = Windows ]; then vcpkg="$vcpkg.exe"; fi
-          installed="$GITHUB_WORKSPACE/vcpkg_installed"
-          args=(install "--x-manifest-root=$GITHUB_WORKSPACE" "--x-install-root=$installed" "--triplet=$VCPKG_TARGET_TRIPLET" "--host-triplet=$CI_HOST_TRIPLET")
-          "$vcpkg" "${args[@]}" --dry-run "--x-write-nuget-packages-config=$GITHUB_WORKSPACE/build/media-packages.config"
-          python build/ci-infrastructure/vcpkg-cache/scripts/github-packages.py cache build/media-packages.config "$VCPKG_BINARY_CACHE" --release "v$VCPKG_CACHE_VERSION"
-          "$vcpkg" "${args[@]}" --only-binarycaching
-          echo "VCPKG_INSTALLED_DIR=$installed" >> "$GITHUB_ENV"
+        run: python cmake/ci/restore-media-cache.py "$VCPKG_TARGET_TRIPLET" "$CI_HOST_TRIPLET"
       - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-ccache
       - uses: actions/cache@v4
         with:

@@ -72,3 +72,12 @@ published CNet 0.1.20 (fixed digest in `ace_codec_qualification`) because
 it needs only the established CNet wake API, not the SNMPv3 crypto extension.
 It is a separately named qualification, not a release fallback: full
 TurboMedia still requires CNet 0.1.21, NetUtils 0.1.1 and the media supplement.
+
+The media producer is qigao/vcpkg-cache#320. Full native CI now selects
+`turbomedia-media-v0.1.9-1`, a separate immutable installed-closure release
+with the same recipe Git object identities and v0.1.9 foundation. This avoids
+runner ABI drift and removes vcpkg bootstrap/resolve/build from native product
+CI. The release must include seven qualified profiles and verified archive and
+index digests. The current producer Linux x64 #2 staged 23 ABI packages
+(10 reused, 13 built); the new matrix and supplement are not qualified or
+published yet. An absent supplement is a hard build blocker, not a fallback.
