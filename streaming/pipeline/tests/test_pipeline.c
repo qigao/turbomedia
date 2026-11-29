@@ -4,6 +4,7 @@
 #include <chttp_app/application.h>
 #include <turbo_rtp_packet.h>
 #include <core/error_codes.h>
+#include <core/clock.h>
 #include <tinytest.h>
 #include <turbo_codec.h>
 #include <turbo_media_server.h>
@@ -216,6 +217,35 @@ static int reject_video_frame(const turbo_pipeline_video_frame_t *frame, void *c
     (void)context;
     return EDITOR_TEST_REJECTED;
 }
+
+#ifdef TURBO_MEDIA_HAS_RTSP
+typedef struct {
+    atomic_int entered;
+    atomic_int release;
+    int timed_out;
+    int changed;
+} runtime_editor_gate_t;
+
+/* Hold the actual filtered FFmpeg frame on the runner's stack until the
+ * media owner closes its input generation. No mock codec or sleep-based
+ * assumption that a processing operation is active. */
+static int hold_and_reject_runtime_frame(const turbo_pipeline_video_frame_t *frame,
+                                         void *context) {
+    runtime_editor_gate_t *gate = context;
+    const uint8_t before = frame->planes[0].data[0];
+    const uint64_t start = monotonic_ms();
+    atomic_store_explicit(&gate->entered, 1, memory_order_release);
+    while (!atomic_load_explicit(&gate->release, memory_order_acquire)) {
+        if (monotonic_ms() - start >= 10000u) {
+            gate->timed_out = 1;
+            break;
+        }
+        sleep_ms(1);
+    }
+    gate->changed = frame->planes[0].data[0] != before;
+    return EDITOR_TEST_REJECTED;
+}
+#endif
 
 static int make_test_path(char *path, size_t capacity, const char *root,
                           const char *name) {
@@ -2697,7 +2727,7 @@ suite("turbo_media_pipeline") {
             turbo_codec_registry_shutdown();
         }
 
-        it("publishes normalized H264 metadata and invokes the RTP video editor") {
+        it("publishes normalized H264 metadata and settles source end during an active RTP editor") {
             static const char yaml[] =
                 "api_version: turbo.media.pipeline/v1\n"
                 "id: rtc-h264-metadata\n"
@@ -2733,7 +2763,11 @@ suite("turbo_media_pipeline") {
             pipeline_rtsp_publisher_t publisher = {0};
             pipeline_run_result_t run_result = {0};
             sync_thread_t thread = NULL;
-            int wait_count;
+            runtime_editor_gate_t gate = {0};
+            atomic_init(&gate.entered, 0);
+            atomic_init(&gate.release, 0);
+            turbo_media_protocol_session_t *output_player = NULL;
+            unsigned output_delivered = 0;
 #endif
 
             runtime = pipeline_test_runtime_create();
@@ -2766,7 +2800,11 @@ suite("turbo_media_pipeline") {
                              pipeline, runtime, &error),
                          TURBO_PIPELINE_OK);
             check_equal(turbo_pipeline_set_video_frame_editor(
+#ifdef TURBO_MEDIA_HAS_RTSP
+                             pipeline, hold_and_reject_runtime_frame, &gate, &error),
+#else
                              pipeline, reject_video_frame, NULL, &error),
+#endif
                          TURBO_PIPELINE_OK);
             check_equal(turbo_pipeline_prepare(pipeline, &error),
                          TURBO_PIPELINE_OK);
@@ -2787,6 +2825,11 @@ suite("turbo_media_pipeline") {
             check_equal(output_track.extradata_size, 0);
 
 #ifdef TURBO_MEDIA_HAS_RTSP
+            check_equal(pipeline_test_open_player(runtime, &output_key,
+                output_description.generation, count_runtime_packets, &output_delivered,
+                &output_player), TURBO_MEDIA_OK);
+            if (!output_player) goto metadata_cleanup;
+            const uint32_t output_generation = output_description.generation;
             check_equal(encode_test_h264_access_unit(access_unit, &access_unit_size),
                         TURBO_CODEC_OK);
             if (!input_publisher || !access_unit_size) goto metadata_cleanup;
@@ -2803,28 +2846,70 @@ suite("turbo_media_pipeline") {
             run_result.pipeline = pipeline;
             check_equal(sync_thread_create(&thread, run_pipeline_thread, &run_result), 0);
             if (!thread) goto metadata_cleanup;
-            for (wait_count = 0; wait_count < 3000 &&
-                 turbo_pipeline_state(pipeline) != TURBO_PIPELINE_STATE_FAILED;
-                 ++wait_count)
+            const uint64_t started = monotonic_ms();
+            while (!atomic_load_explicit(&gate.entered, memory_order_acquire) &&
+                   monotonic_ms() - started < 5000u)
                 sleep_ms(1);
-            if (turbo_pipeline_state(pipeline) != TURBO_PIPELINE_STATE_FAILED)
-                (void)turbo_pipeline_request_stop(pipeline);
+            const int entered = atomic_load_explicit(&gate.entered, memory_order_acquire);
+            /* While the real editor holds its borrowed frame, the source
+             * owner can retire the upstream generation. Neither callback
+             * nor stop may consume the runner-owned output publisher. */
+            turbo_media_server_protocol_session_close(input_publisher);
+            input_publisher = NULL;
+            turbo_media_server_stats_t held_stats = {0};
+            const int held_stats_status = turbo_media_server_runtime_get_stats(runtime, &held_stats);
+            turbo_media_source_description_t held_output = {0};
+            const int held_output_status = turbo_media_server_runtime_describe_source(
+                runtime, &output_key, output_tracks, 8, &held_output);
+            const turbo_pipeline_state_t held_state = turbo_pipeline_state(pipeline);
+            const turbo_pipeline_status_t stop_status = turbo_pipeline_request_stop(pipeline);
+            const turbo_pipeline_state_t stopping_state = turbo_pipeline_state(pipeline);
+            /* Release before assertions/join, even if a predicate failed. */
+            atomic_store_explicit(&gate.release, 1, memory_order_release);
             check_equal(sync_thread_join(&thread), 0);
             sync_thread_destroy(&thread);
+            thread = NULL;
+            check_equal(entered, 1);
+            check_equal(gate.timed_out, 0);
+            check_equal(gate.changed, 0);
+            check_equal(held_stats_status, TURBO_MEDIA_OK);
+            check_equal(held_stats.source_count, 1u);
+            check_equal(held_stats.sources_removed, 1u);
+            check_equal(held_stats.subscriptions_removed, 1u);
+            check_equal(held_stats.subscriptions_ended, 1u);
+            check_equal(held_output_status, TURBO_MEDIA_OK);
+            check_equal(held_output.generation, output_generation);
+            check_equal(held_state, TURBO_PIPELINE_STATE_RUNNING);
+            check_equal(stop_status, TURBO_PIPELINE_OK);
+            check_equal(stopping_state, TURBO_PIPELINE_STATE_STOPPING);
+            /* A concrete error from already claimed processing wins over
+             * a later source end or stop; queued RTP is not replayed. */
             check_equal(run_result.status, TURBO_PIPELINE_ECALLBACK);
             check_equal(strcmp(run_result.error.node_id, "encoder"), 0);
+            check_equal(turbo_pipeline_state(pipeline), TURBO_PIPELINE_STATE_FAILED);
+            check_equal(output_delivered, 0u);
             check_equal(turbo_media_server_runtime_describe_source(
                 runtime, &output_key, output_tracks, 8, &output_description),
                 TURBO_MEDIA_ERR_NOT_FOUND);
             turbo_media_server_stats_t failed_stats;
             check_equal(turbo_media_server_runtime_get_stats(runtime, &failed_stats), TURBO_MEDIA_OK);
-            check_equal(failed_stats.source_count, 1u);
-            check_equal(failed_stats.sources_removed, 1u);
-            check_equal(failed_stats.subscriptions_removed, 1u);
+            check_equal(failed_stats.source_count, 0u);
+            check_equal(failed_stats.sources_removed, 2u);
+            check_equal(failed_stats.subscriptions_removed, 2u);
+            check_equal(failed_stats.subscriptions_ended, 2u);
             check_equal(failed_stats.subscriptions_failed, 0u);
 #endif
 
         metadata_cleanup:
+#ifdef TURBO_MEDIA_HAS_RTSP
+            atomic_store_explicit(&gate.release, 1, memory_order_release);
+            if (thread) {
+                (void)turbo_pipeline_request_stop(pipeline);
+                (void)sync_thread_join(&thread);
+                sync_thread_destroy(&thread);
+            }
+            if (output_player) turbo_media_server_protocol_session_close(output_player);
+#endif
             turbo_pipeline_destroy(pipeline);
             if (input_publisher) turbo_media_server_protocol_session_close(input_publisher);
             turbo_media_server_runtime_destroy(runtime);
@@ -2934,7 +3019,7 @@ suite("turbo_media_pipeline") {
         }
 #endif
 
-        it("retires an overflowing pipeline output before destroy while the other player continues") {
+        it("retires an overflowing or pre-run stopped pipeline before destroy without harming the other player") {
             static const char yaml[] =
                 "api_version: turbo.media.pipeline/v1\n"
                 "id: rtc-backpressure\n"
@@ -2948,133 +3033,159 @@ suite("turbo_media_pipeline") {
                 "  - { from: depay.audio, to: pay.audio }\n"
                 "  - { from: pay.out, to: sink.in }\n";
             static const uint8_t opus_payload[] = {0xf8, 0xff, 0xfe};
-            turbo_media_server_runtime_t *runtime = NULL;
-            turbo_media_protocol_session_t *input_publisher = NULL;
-            turbo_media_source_key_t input_key, output_key;
-            turbo_media_track_info_t audio;
-            turbo_media_frame_t frame;
-            turbo_pipeline_t *pipeline = NULL;
-            turbo_pipeline_error_t error;
-            uint8_t packet[64];
-            int packet_size;
-            turbo_media_protocol_session_t *observer = NULL, *output_player = NULL;
-            turbo_media_protocol_session_t *replacement = NULL;
-            unsigned delivered = 0, output_delivered = 0;
-            turbo_media_track_metadata_t input_tracks[8], output_tracks[8];
-            turbo_media_source_description_t input_description = {0}, output_description = {0};
-            turbo_media_source_description_t replacement_description = {0};
-            turbo_media_server_stats_t source_stats;
-            pipeline_run_result_t run_result = {0};
-            sync_thread_t thread = NULL;
+            for (int pre_stop = 0; pre_stop < 2; ++pre_stop) {
+                turbo_media_server_runtime_t *runtime = NULL;
+                turbo_media_protocol_session_t *input_publisher = NULL;
+                turbo_media_source_key_t input_key, output_key;
+                turbo_media_track_info_t audio;
+                turbo_media_frame_t frame;
+                turbo_pipeline_t *pipeline = NULL;
+                turbo_pipeline_error_t error;
+                uint8_t packet[64];
+                int packet_size;
+                turbo_media_protocol_session_t *observer = NULL, *output_player = NULL;
+                turbo_media_protocol_session_t *replacement = NULL;
+                unsigned delivered = 0, output_delivered = 0;
+                turbo_media_track_metadata_t input_tracks[8], output_tracks[8];
+                turbo_media_source_description_t input_description = {0}, output_description = {0};
+                turbo_media_source_description_t replacement_description = {0};
+                turbo_media_server_stats_t source_stats;
+                pipeline_run_result_t run_result = {0};
+                sync_thread_t thread = NULL;
 
-            runtime = pipeline_test_runtime_create();
-            check_not_null(runtime);
-            if (!runtime) goto backpressure_cleanup;
-            check_equal(turbo_media_source_key_init(
-                             &input_key, "default", "live", "input"),
-                         TURBO_MEDIA_OK);
-            check_equal(turbo_media_source_key_init(
-                &output_key, "default", "live", "output"), TURBO_MEDIA_OK);
-            memset(&audio, 0, sizeof(audio));
-            audio.track_id = 0;
-            audio.type = TURBO_MEDIA_TRACK_AUDIO;
-            memcpy(audio.codec_name, "opus", sizeof("opus"));
-            audio.payload_type = 111;
-            audio.clock_rate = 48000;
-            audio.sample_rate = 48000;
-            audio.channels = 2;
-            check_equal(pipeline_test_open_publisher(runtime, &input_key, &audio,
-                1, &input_publisher), TURBO_MEDIA_OK);
-            pipeline = turbo_pipeline_create_from_yaml(
-                yaml, sizeof(yaml) - 1u, &error);
-            check_not_null(pipeline);
-            if (!pipeline) goto backpressure_cleanup;
-            check_equal(turbo_pipeline_bind_server_runtime(
-                             pipeline, runtime, &error),
-                         TURBO_PIPELINE_OK);
-            check_equal(turbo_pipeline_prepare(pipeline, &error),
-                         TURBO_PIPELINE_OK);
-            if (turbo_pipeline_state(pipeline) != TURBO_PIPELINE_STATE_PREPARED)
-                goto backpressure_cleanup;
-            check_equal(turbo_media_server_runtime_describe_source(runtime, &input_key,
-                input_tracks, 8, &input_description), TURBO_MEDIA_OK);
-            check_equal(pipeline_test_open_player(runtime, &input_key,
-                input_description.generation, count_runtime_packets, &delivered,
-                &observer), TURBO_MEDIA_OK);
-            check_equal(turbo_media_server_runtime_describe_source(runtime, &output_key,
-                output_tracks, 8, &output_description), TURBO_MEDIA_OK);
-            check_equal(pipeline_test_open_player(runtime, &output_key,
-                output_description.generation, count_runtime_packets, &output_delivered,
-                &output_player), TURBO_MEDIA_OK);
-            if (!observer || !output_player) goto backpressure_cleanup;
-            packet_size = make_rtp_packet(
-                packet, sizeof(packet), 111, 1, 48000, 0x11223344u, 1,
-                opus_payload, sizeof(opus_payload));
-            check_true(packet_size > 0);
-            memset(&frame, 0, sizeof(frame));
-            frame.track_id = 0;
-            frame.data = packet;
-            frame.size = (size_t)packet_size;
-            check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame),
-                         TURBO_MEDIA_OK);
-            packet[3]++;
-            check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame),
-                         TURBO_MEDIA_OK);
-            run_result.pipeline = pipeline;
-            check_equal(sync_thread_create(&thread, run_pipeline_thread, &run_result), 0);
-            if (!thread) goto backpressure_cleanup;
-            packet[3]++;
-            check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame), TURBO_MEDIA_OK);
-            check_equal(sync_thread_join(&thread), 0);
-            sync_thread_destroy(&thread);
-            check_equal(run_result.status, TURBO_PIPELINE_EBACKPRESSURE);
-            check_equal(turbo_pipeline_state(pipeline),
-                         TURBO_PIPELINE_STATE_FAILED);
-            check_equal(turbo_media_server_runtime_get_stats(runtime, &source_stats), TURBO_MEDIA_OK);
-            check_equal((source_stats.subscriptions_created - source_stats.subscriptions_removed), 1u);
-            check_equal(source_stats.subscriptions_failed, 1u);
-            check_equal(source_stats.frames_published, 3u);
-            check_equal(source_stats.source_count, 1u);
-            check_equal(source_stats.sources_removed, 1u);
-            check_equal(source_stats.subscriptions_ended, 1u);
-            check_equal(delivered, 3u);
-            check_equal(output_delivered, 0u);
-            check_equal(turbo_media_server_runtime_describe_source(runtime, &output_key,
-                output_tracks, 8, &replacement_description), TURBO_MEDIA_ERR_NOT_FOUND);
+                runtime = pipeline_test_runtime_create();
+                check_not_null(runtime);
+                if (!runtime) goto backpressure_cleanup;
+                check_equal(turbo_media_source_key_init(
+                                 &input_key, "default", "live", "input"),
+                             TURBO_MEDIA_OK);
+                check_equal(turbo_media_source_key_init(
+                    &output_key, "default", "live", "output"), TURBO_MEDIA_OK);
+                memset(&audio, 0, sizeof(audio));
+                audio.track_id = 0;
+                audio.type = TURBO_MEDIA_TRACK_AUDIO;
+                memcpy(audio.codec_name, "opus", sizeof("opus"));
+                audio.payload_type = 111;
+                audio.clock_rate = 48000;
+                audio.sample_rate = 48000;
+                audio.channels = 2;
+                check_equal(pipeline_test_open_publisher(runtime, &input_key, &audio,
+                    1, &input_publisher), TURBO_MEDIA_OK);
+                pipeline = turbo_pipeline_create_from_yaml(
+                    yaml, sizeof(yaml) - 1u, &error);
+                check_not_null(pipeline);
+                if (!pipeline) goto backpressure_cleanup;
+                check_equal(turbo_pipeline_bind_server_runtime(
+                                 pipeline, runtime, &error),
+                             TURBO_PIPELINE_OK);
+                check_equal(turbo_pipeline_prepare(pipeline, &error),
+                             TURBO_PIPELINE_OK);
+                if (turbo_pipeline_state(pipeline) != TURBO_PIPELINE_STATE_PREPARED)
+                    goto backpressure_cleanup;
+                check_equal(turbo_media_server_runtime_describe_source(runtime, &input_key,
+                    input_tracks, 8, &input_description), TURBO_MEDIA_OK);
+                check_equal(pipeline_test_open_player(runtime, &input_key,
+                    input_description.generation, count_runtime_packets, &delivered,
+                    &observer), TURBO_MEDIA_OK);
+                check_equal(turbo_media_server_runtime_describe_source(runtime, &output_key,
+                    output_tracks, 8, &output_description), TURBO_MEDIA_OK);
+                check_equal(pipeline_test_open_player(runtime, &output_key,
+                    output_description.generation, count_runtime_packets, &output_delivered,
+                    &output_player), TURBO_MEDIA_OK);
+                if (!observer || !output_player) goto backpressure_cleanup;
+                packet_size = make_rtp_packet(
+                    packet, sizeof(packet), 111, 1, 48000, 0x11223344u, 1,
+                    opus_payload, sizeof(opus_payload));
+                check_true(packet_size > 0);
+                memset(&frame, 0, sizeof(frame));
+                frame.track_id = 0;
+                frame.data = packet;
+                frame.size = (size_t)packet_size;
+                check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame),
+                             TURBO_MEDIA_OK);
+                run_result.pipeline = pipeline;
+                if (pre_stop) {
+                    /* A full but not overflowing input queue exists before run.
+                     * The earlier stop request must retire it without processing. */
+                    check_equal(turbo_pipeline_request_stop(pipeline), TURBO_PIPELINE_OK);
+                    run_result.status = turbo_pipeline_run(pipeline, &run_result.error);
+                    packet[3]++;
+                    check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame),
+                        TURBO_MEDIA_OK);
+                    packet[3]++;
+                    check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame),
+                        TURBO_MEDIA_OK);
+                } else {
+                    packet[3]++;
+                    check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame),
+                        TURBO_MEDIA_OK);
+                    check_equal(sync_thread_create(&thread, run_pipeline_thread, &run_result), 0);
+                    if (!thread) goto backpressure_cleanup;
+                    packet[3]++;
+                    check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame),
+                        TURBO_MEDIA_OK);
+                    check_equal(sync_thread_join(&thread), 0);
+                    sync_thread_destroy(&thread);
+                    thread = NULL;
+                }
+                check_equal(run_result.status, pre_stop ? TURBO_PIPELINE_ESTOPPED : TURBO_PIPELINE_EBACKPRESSURE);
+                check_equal(turbo_pipeline_state(pipeline),
+                    pre_stop ? TURBO_PIPELINE_STATE_STOPPED : TURBO_PIPELINE_STATE_FAILED);
+                turbo_pipeline_stats_t retired_stats;
+                check_equal(turbo_pipeline_stats(pipeline, &retired_stats), TURBO_PIPELINE_OK);
+                check_equal(retired_stats.packets_read, 0u);
+                check_equal(retired_stats.packets_written, 0u);
+                check_equal(turbo_media_server_runtime_get_stats(runtime, &source_stats), TURBO_MEDIA_OK);
+                check_equal((source_stats.subscriptions_created - source_stats.subscriptions_removed), 1u);
+                check_equal(source_stats.subscriptions_failed, pre_stop ? 0u : 1u);
+                check_equal(source_stats.frames_published, 3u);
+                check_equal(source_stats.source_count, 1u);
+                check_equal(source_stats.sources_removed, 1u);
+                check_equal(source_stats.subscriptions_ended, 1u);
+                check_equal(delivered, 3u);
+                check_equal(output_delivered, 0u);
+                check_equal(turbo_media_server_runtime_describe_source(runtime, &output_key,
+                    output_tracks, 8, &replacement_description), TURBO_MEDIA_ERR_NOT_FOUND);
 
-            /* The old failed wrapper and old output player still exist.
-             * Neither may prevent or retire a new output generation. */
-            check_equal(pipeline_test_open_publisher(runtime, &output_key, &audio, 1,
-                &replacement), TURBO_MEDIA_OK);
-            if (!replacement) goto backpressure_cleanup;
-            check_equal(turbo_media_server_runtime_describe_source(runtime, &output_key,
-                output_tracks, 8, &replacement_description), TURBO_MEDIA_OK);
-            check_not_equal(replacement_description.generation, output_description.generation);
-            turbo_pipeline_destroy(pipeline);
-            pipeline = NULL;
-            turbo_media_server_protocol_session_close(output_player);
-            output_player = NULL;
-            check_equal(turbo_media_server_runtime_describe_source(runtime, &output_key,
-                output_tracks, 8, &output_description), TURBO_MEDIA_OK);
-            check_equal(output_description.generation, replacement_description.generation);
-            packet[3]++;
-            check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame),
-                TURBO_MEDIA_OK);
-            check_equal(delivered, 4u);
-            check_equal(output_delivered, 0u);
-            check_equal(turbo_media_server_runtime_get_stats(runtime, &source_stats), TURBO_MEDIA_OK);
-            check_equal(source_stats.source_count, 2u);
-            check_equal((source_stats.subscriptions_created - source_stats.subscriptions_removed), 1u);
-            check_equal(source_stats.subscriptions_failed, 1u);
-            check_equal(source_stats.subscriptions_ended, 1u);
+                /* The old terminal wrapper and old output player still exist.
+                 * Neither may prevent or retire a new output generation. */
+                check_equal(pipeline_test_open_publisher(runtime, &output_key, &audio, 1,
+                    &replacement), TURBO_MEDIA_OK);
+                if (!replacement) goto backpressure_cleanup;
+                check_equal(turbo_media_server_runtime_describe_source(runtime, &output_key,
+                    output_tracks, 8, &replacement_description), TURBO_MEDIA_OK);
+                check_not_equal(replacement_description.generation, output_description.generation);
+                turbo_pipeline_destroy(pipeline);
+                pipeline = NULL;
+                turbo_media_server_protocol_session_close(output_player);
+                output_player = NULL;
+                check_equal(turbo_media_server_runtime_describe_source(runtime, &output_key,
+                    output_tracks, 8, &output_description), TURBO_MEDIA_OK);
+                check_equal(output_description.generation, replacement_description.generation);
+                packet[3]++;
+                check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame),
+                    TURBO_MEDIA_OK);
+                check_equal(delivered, 4u);
+                check_equal(output_delivered, 0u);
+                check_equal(turbo_media_server_runtime_get_stats(runtime, &source_stats), TURBO_MEDIA_OK);
+                check_equal(source_stats.source_count, 2u);
+                check_equal((source_stats.subscriptions_created - source_stats.subscriptions_removed), 1u);
+                check_equal(source_stats.subscriptions_failed, pre_stop ? 0u : 1u);
+                check_equal(source_stats.subscriptions_ended, 1u);
 
-        backpressure_cleanup:
-            turbo_pipeline_destroy(pipeline);
-            if (output_player) turbo_media_server_protocol_session_close(output_player);
-            if (replacement) turbo_media_server_protocol_session_close(replacement);
-            if (observer) turbo_media_server_protocol_session_close(observer);
-            if (input_publisher) turbo_media_server_protocol_session_close(input_publisher);
-            turbo_media_server_runtime_destroy(runtime);
+            backpressure_cleanup:
+                if (thread) {
+                    (void)turbo_pipeline_request_stop(pipeline);
+                    (void)sync_thread_join(&thread);
+                    sync_thread_destroy(&thread);
+                }
+                turbo_pipeline_destroy(pipeline);
+                if (output_player) turbo_media_server_protocol_session_close(output_player);
+                if (replacement) turbo_media_server_protocol_session_close(replacement);
+                if (observer) turbo_media_server_protocol_session_close(observer);
+                if (input_publisher) turbo_media_server_protocol_session_close(input_publisher);
+                turbo_media_server_runtime_destroy(runtime);
+            }
         }
 
         it("rolls back a newly created sink source when prepare fails") {
