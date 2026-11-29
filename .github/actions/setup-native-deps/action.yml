@@ -18,12 +18,11 @@ runs:
       run: |
         python -m unittest discover -s cmake/ci -p 'test_github_packages.py'
         python cmake/ci/setup_vcpkg.py build/ci-vcpkg-infrastructure
-    - name: Download re2c from GitHub Packages with curl
+    - uses: qigao/vcpkg-cache/.github/actions/setup-re2c-tools@ec58174a83d92c8423feeb9d4aac05219bb03424
       if: inputs.re2c == 'true'
-      shell: bash
-      env:
-        GITHUB_TOKEN: ${{ github.token }}
-      run: python cmake/ci/github_packages.py re2c
+      with:
+        version: '4.6.7'
+        sha256: fe3c64ef3c25a28a9e5143bf2e85e3a7f25691f9bf47bec490f3e6be8e461305
     - name: Select the Lemon host package
       id: lemon-host
       if: inputs.re2c == 'true'

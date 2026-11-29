@@ -604,7 +604,16 @@ static void test_direct_dtls(turbo_dc_transport_t transport) {
   turbo_dc_context_t *server_context = turbo_dc_context_create(&server_config);
   assert(client_context && server_context);
   turbo_dc_peer_t *server = turbo_dc_peer_create(server_context, "127.0.0.1", 0, NULL);
-  assert(server && turbo_dc_peer_connect(server) == 0);
+  assert(server);
+  const int server_rc = turbo_dc_peer_connect(server);
+  if (server_rc != 0) {
+    const turbo_dc_error_t error = turbo_dc_peer_get_error(server);
+    fprintf(stderr, "Direct DTLS %s listener failed: %d (%s): %s\n",
+            transport == TURBO_DC_TRANSPORT_TCP ? "TCP" : "UDP",
+            (int)error.code, error.message,
+            error.detail ? error.detail : "");
+  }
+  assert(server_rc == 0);
   uint16_t port = 0;
   assert(dc_peer_post_owner_sync(server, get_listener_port, server, &port) == SALTS_OK && port);
   turbo_dc_peer_t *client = turbo_dc_peer_create(client_context, "127.0.0.1", port, NULL);
@@ -1623,13 +1632,27 @@ static void test_sctp_callback_retains_closed_channel(void) {
   sync_mutex_destroy(&probe.mutex);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
   /* Match the Peer bridge fixture: the installed Salts logger DSO is not
    * TSan-instrumented, so its async queue's synchronization is not visible
    * to this source-instrumented Peer test. Exclude routine handshake traffic
    * before starting workers; ERROR/FATAL diagnostics and every lifecycle
    * assertion remain enabled. This does not qualify the external logger. */
   tlog_set_level(tlog_get_default(), SALTS_LOG_LEVEL_ERROR);
+  if (argc == 2 && strcmp(argv[1], "dtls-udp") == 0) {
+    test_direct_dtls(TURBO_DC_TRANSPORT_UDP);
+    puts("Production DataChannel direct UDP DTLS PASS");
+    return 0;
+  }
+  if (argc == 2 && strcmp(argv[1], "dtls-tcp") == 0) {
+    test_direct_dtls(TURBO_DC_TRANSPORT_TCP);
+    puts("Production DataChannel direct TCP DTLS PASS");
+    return 0;
+  }
+  if (argc != 1 && (argc != 2 || strcmp(argv[1], "lifecycle") != 0)) {
+    fprintf(stderr, "Usage: %s [lifecycle|dtls-udp|dtls-tcp]\n", argv[0]);
+    return 2;
+  }
   test_peer_destroy_waits_for_inflight_transport_callback();
   test_external_dtls_handshake_runs_on_owner();
   test_channel_callback_metadata_is_owner_dispatched();
@@ -1640,8 +1663,11 @@ int main(void) {
   test_terminal_state_publication(1);
   test_native_timer_does_not_wait_for_owner();
   test_dtls_terminal_survives_peer_destroy();
-  test_direct_dtls(TURBO_DC_TRANSPORT_UDP);
-  test_direct_dtls(TURBO_DC_TRANSPORT_TCP);
+  /* Preserve the full suite for standalone/instrumented executable callers. */
+  if (argc == 1) {
+    test_direct_dtls(TURBO_DC_TRANSPORT_UDP);
+    test_direct_dtls(TURBO_DC_TRANSPORT_TCP);
+  }
   test_dcep_reentrant_close_keeps_channel_until_return();
   test_incoming_dcep_uses_full_reliability_parameter();
   test_webrtc_empty_ppid_framing();

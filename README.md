@@ -39,7 +39,7 @@ FFmpeg 图式流水线以及 WebRTC/RTC 媒体处理。项目默认 fail fast：
 Windows x64 LLVM-MinGW 使用根目录的 `slate.json`，需要支持在 `module.json` 中声明
 `modules` 的 Slate。将拆分 SDK、TurboMedia 的 vcpkg 安装根和宿主工具路径填入 `.env`。
 `VCPKG_INSTALLED_DIR` 的下一层应为
-`qigao-x64-windows-llvm-mingw`。`TURBOMEDIA_RE2C_ROOT` 和 `LEMON_ROOT` 指向各自宿主包的
+`qigao-x64-windows-llvm-mingw`。`RE2C_ROOT` 和 `LEMON_ROOT` 指向各自宿主包的
 `tools/windows-x64` 目录。IVR schema 使用 `SALTS_UTILS_ROOT` 中的 `salts-idlc` 生成。
 `cmake` 命令用于启动 `salts-idlc` 和运行部分测试断言。
 [Slate 配置](slate.json) · [环境变量示例](.env.example)
@@ -96,7 +96,7 @@ WebRTC 使用 `Salts::Crypto` 协商 RFC 5764 `use_srtp`、验证 SDP 指纹和�
 拆分 SDK 从 `SALTS_BASE_ROOT`、`CMETA_ROOT`、`SALTS_CNET_ROOT`、
 `SALTS_UTILS_ROOT` 和 `CHTTP_ROOT` 加载，版本由 `.env` 选择。
 完整构建还需要 `SALTSNET_ROOT` 提供以同一拆分 SDK 构建的 ICE 目标。
-`CHTTP_ROOT` 指向带 `WebSocketPeerLease` 组件的 Chttp 0.1.4 SDK。补丁、构建步骤与
+`CHTTP_ROOT` 指向带 `WebSocketPeerLease` 组件的 Chttp 0.1.6 SDK。补丁、构建步骤与
 信令配额生命周期见 [SDK 迁移设计](docs/superpowers/specs/2026-09-05-salts-dependency-refactor-design.md#2026-11-21-拆分-sdk-与共享缓存)。
 IVR schema 由 `salts-idlc` 重新生成，当前协议要求 RoomService 与 worker 同步升级。
 Windows 构建应在 `VsDevCmd.bat -arch=x64 -host_arch=x64` 环境执行。
@@ -106,7 +106,7 @@ Windows 构建应在 `VsDevCmd.bat -arch=x64 -host_arch=x64` 环境执行。
 将 [`.env.example`](.env.example) 中的设置及本机安装路径载入构建环境。
 `VCPKG_CACHE_REPOSITORY_ROOT` 指向所选发布版本的 checkout，
 `VCPKG_INSTALLED_DIR` 指向已恢复的 `vcpkg_installed` 目录。
-`RE2C_ROOT` 和 `LEMON_ROOT` 指向共享的宿主工具包，Lemon 使用同一包中的程序和模板。
+`RE2C_ROOT` 和 `LEMON_ROOT` 指向 vcpkg-cache 发布的共享宿主工具包，CMake 和 Slate 使用同一 `RE2C_ROOT`，不从 PATH 选择其他 re2c。Lemon 使用同一包中的程序和模板。
 `VCPKG_BINARY_SOURCES` 可供多个项目使用同一二进制缓存。
 
 共享发布归档提供通用依赖。完整构建还需要按本仓库的 `vcpkg.json` 安装媒体端口。

@@ -36,6 +36,11 @@ install(FILES include/turbo_rtsp.h
               parser/turbo_rtsp_sdp.h
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
+if(TM_RTSP_KERNEL_QUALIFICATION)
+  add_subdirectory(tests)
+  return()
+endif()
+
 if(TURBO_MEDIA_HAS_DESKTOP_SERVICES)
   add_library(turbo_media_server_rtsp SHARED rtsp_server_adapter.c)
   turbo_media_configure_component(turbo_media_server_rtsp ServerRTSP)

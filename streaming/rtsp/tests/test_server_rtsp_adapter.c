@@ -203,6 +203,9 @@ suite("turbo_media_server_rtsp_adapter") {
             check_equal(turbo_rtsp_client_teardown(publisher), 0);
             turbo_rtsp_client_destroy(player);
             turbo_rtsp_client_destroy(publisher);
+            /* Final exact counts are checked after the RTSP owner has joined.
+             * The live frames poll above continues to exercise concurrent stats. */
+            check_equal(turbo_media_server_rtsp_adapter_stop(adapter), TURBO_MEDIA_OK);
             check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
             check_equal(stats.source_count, 0u);
             check_equal(stats.subscriptions_removed, 1u);

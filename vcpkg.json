@@ -4,6 +4,10 @@
   "dependencies": [
     "stb",
     "libyuv",
+    {
+      "name": "libjpeg-turbo",
+      "platform": "windows | linux | android"
+    },
     "opus",
     "libvpx",
     "openh264",
@@ -20,7 +24,8 @@
     },
     "gmssl",
     "libsrtp",
+    "usrsctp",
     "roaring"
   ],
-  "builtin-baseline": "a51bb4d1434e6d0927ff79db8033bed8522b85df"
+  "builtin-baseline": "b1b19307e2d2ec1eefbdb7ea069de7d4bcd31f01"
 }

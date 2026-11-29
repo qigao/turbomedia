@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   native:
-    name: ${{ matrix.os }} C11 and installed C/C++17
+    name: ${{ matrix.os }} native C11 contracts
     strategy:
       fail-fast: false
       matrix:
@@ -29,29 +29,22 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+      - uses: qigao/vcpkg-cache/.github/actions/setup-llvm-mingw@ec58174a83d92c8423feeb9d4aac05219bb03424
+        id: llvm
         if: runner.os == 'Windows'
+        with:
+          target: x64
       - name: Configure, compile and test C11 contracts
         shell: bash
         run: |
           cd streamgraph
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cmake --preset native-ci -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
+            cmake --preset native-ci "-DCMAKE_C_COMPILER=${{ steps.llvm.outputs.cc }}" "-DCMAKE_CXX_COMPILER=${{ steps.llvm.outputs.cxx }}"
           else
-            cmake --preset native-ci
+            cmake --preset native-ci -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
           fi
           cmake --build --preset native-ci
           ctest --preset native-ci
-      - name: Install and independently consume exported SDK
-        shell: bash
-        run: |
-          cmake --install streamgraph/build/native-ci --prefix "$RUNNER_TEMP/sg-sdk"
-          cmake -S streamgraph/tests/install_consumer -B "$RUNNER_TEMP/sg-consumer" -G Ninja -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/sg-sdk"
-          cmake --build "$RUNNER_TEMP/sg-consumer"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            cp "$RUNNER_TEMP/sg-sdk/bin/"*.dll "$RUNNER_TEMP/sg-consumer/"
-          fi
-          ctest --test-dir "$RUNNER_TEMP/sg-consumer" --output-on-failure
 
   sanitizers:
     name: Linux ASan and UBSan

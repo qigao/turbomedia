@@ -1,8 +1,8 @@
 #include "provider_contract.h"
-#include <salts/plugin_decl.h>
+#include <cmeta/plugin_decl.h>
 #include <stdatomic.h>
 #ifdef TM_TEST_FFMPEG_DSO
-#include <salts/error_codes.h>
+#include <core/error_codes.h>
 #include <turbo_streamgraph_ffmpeg_async.h>
 #endif
 
@@ -308,33 +308,33 @@ static cmeta_status fixture_project(
 static const cmeta_object_interface_provider interfaces = {
     sizeof(cmeta_object_interface_provider), NULL, fixture_project
 };
-static cmeta_status SALTS_COMPONENT_CALL fixture_create(
+static cmeta_status SALTS_CONFIGURATOR_CALL fixture_create(
     void *context, const cmeta_data_desc *config,
-    const void *config_value, const salts_component_dependency *deps,
+    const void *config_value, const salts_configurator_dependency *deps,
     size_t dep_count, cmeta_object_ref *out) {
     (void)deps;
     if (!context || config || config_value || dep_count)
         return CMETA_INVALID_ARGUMENT;
     return cmeta_object_borrow(out,context,&cmeta_data_int,NULL);
 }
-static const salts_component_provider_binding binding = {
-    sizeof(salts_component_provider_binding),
-    SALTS_COMPONENT_PROVIDER_BINDING_ABI_VERSION,
+static const salts_configurator_provider_binding binding = {
+    sizeof(salts_configurator_provider_binding),
+    SALTS_CONFIGURATOR_PROVIDER_BINDING_ABI_VERSION,
     cmeta_component_meta(StreamGraphTestProvider),
     &generation_value, &interfaces, fixture_create, NULL, NULL
 };
-static const salts_component_provider_binding *get_binding(void *self) {
-    return (const salts_component_provider_binding *)self;
+static const salts_configurator_provider_binding *get_binding(void *self) {
+    return (const salts_configurator_provider_binding *)self;
 }
-CMETA_IMPLEMENTS(salts_component_provider, tm_component_provider_impl, 0u,
+CMETA_IMPLEMENTS(salts_service_host_provider, tm_component_provider_impl, 0u,
                   .get_binding=get_binding);
-static salts_component_provider provider = {
+static salts_service_host_provider provider = {
     (void *)&binding, &tm_component_provider_impl_vtable
 };
 #define TM_TEST_EXPORTS(X) \
-    X(interface, (salts_component_provider, &provider), \
-      TM_TEST_PROVIDER_EXPORT_ID, SALTS_COMPONENT_PROVIDER_CONTRACT_ID, \
-      SALTS_COMPONENT_PROVIDER_CONTRACT_VERSION, 0)
+    X(interface, (salts_service_host_provider, &provider), \
+      TM_TEST_PROVIDER_EXPORT_ID, SALTS_SERVICE_HOST_PROVIDER_CONTRACT_ID, \
+      SALTS_SERVICE_HOST_PROVIDER_CONTRACT_VERSION, 0)
 
 #define TM_TEST_STRINGIZE_I(x) #x
 #define TM_TEST_STRINGIZE(x) TM_TEST_STRINGIZE_I(x)

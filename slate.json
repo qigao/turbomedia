@@ -12,7 +12,7 @@
     "SALTS_UTILS_ROOT",
     "SALTSNET_ROOT",
     "CHTTP_ROOT",
-    "TURBOMEDIA_RE2C_ROOT",
+    "RE2C_ROOT",
     "LEMON_ROOT"
   ],
   "modules": [

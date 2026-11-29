@@ -1,7 +1,7 @@
 #ifndef TM_TEST_REAL_COMPONENT_PROVIDER_H
 #define TM_TEST_REAL_COMPONENT_PROVIDER_H
 
-#include <salts/component_plugin_abi.h>
+#include <cmeta/service_host_provider_abi.h>
 
 /* Test-owned typed ABI consumed from the *installed* Salts SDK.
  * No copied Salts fixture or private Plugin descriptor. */
@@ -74,31 +74,118 @@ typedef struct tm_test_delayed_stats_request {
     uint64_t instance_id,provider_generation;
     tm_ffd_stats_v1 *out;
 } tm_test_delayed_stats_request;
+/* ACE admits only fully reflected borrowed-service contracts. Each request
+ * has its own exact const-object pointer identity, never an untyped void*
+ * descriptor or an alias of a retired ABI. */
+static const cmeta_type_identity tm_test_instance_request_identity = CMETA_TYPE_ID_ATOM_INIT("turbomedia.test.tm_test_instance_request.v1");
+static const cmeta_type_identity tm_test_instance_request_const_identity = CMETA_TYPE_ID_CONST_INIT(&tm_test_instance_request_identity);
+static const cmeta_type_identity tm_test_instance_request_pointer_identity = CMETA_TYPE_ID_POINTER_INIT(&tm_test_instance_request_const_identity);
+static const cmeta_type_desc tm_test_instance_request_const_type = {
+    "const tm_test_instance_request", sizeof(tm_test_instance_request), CMETA_ALIGNOF(tm_test_instance_request),
+    CMETA_T_OBJECT, NULL, NULL, &tm_test_instance_request_const_identity
+};
+static const cmeta_type_desc tm_test_instance_request_pointer_type = {
+    "const tm_test_instance_request *", sizeof(const tm_test_instance_request *), CMETA_ALIGNOF(const tm_test_instance_request *),
+    CMETA_T_POINTER, &tm_test_instance_request_const_type, NULL, &tm_test_instance_request_pointer_identity
+};
+
+static const cmeta_type_identity tm_test_decode_request_identity = CMETA_TYPE_ID_ATOM_INIT("turbomedia.test.tm_test_decode_request.v1");
+static const cmeta_type_identity tm_test_decode_request_const_identity = CMETA_TYPE_ID_CONST_INIT(&tm_test_decode_request_identity);
+static const cmeta_type_identity tm_test_decode_request_pointer_identity = CMETA_TYPE_ID_POINTER_INIT(&tm_test_decode_request_const_identity);
+static const cmeta_type_desc tm_test_decode_request_const_type = {
+    "const tm_test_decode_request", sizeof(tm_test_decode_request), CMETA_ALIGNOF(tm_test_decode_request),
+    CMETA_T_OBJECT, NULL, NULL, &tm_test_decode_request_const_identity
+};
+static const cmeta_type_desc tm_test_decode_request_pointer_type = {
+    "const tm_test_decode_request *", sizeof(const tm_test_decode_request *), CMETA_ALIGNOF(const tm_test_decode_request *),
+    CMETA_T_POINTER, &tm_test_decode_request_const_type, NULL, &tm_test_decode_request_pointer_identity
+};
+
+static const cmeta_type_identity tm_test_take_request_identity = CMETA_TYPE_ID_ATOM_INIT("turbomedia.test.tm_test_take_request.v1");
+static const cmeta_type_identity tm_test_take_request_const_identity = CMETA_TYPE_ID_CONST_INIT(&tm_test_take_request_identity);
+static const cmeta_type_identity tm_test_take_request_pointer_identity = CMETA_TYPE_ID_POINTER_INIT(&tm_test_take_request_const_identity);
+static const cmeta_type_desc tm_test_take_request_const_type = {
+    "const tm_test_take_request", sizeof(tm_test_take_request), CMETA_ALIGNOF(tm_test_take_request),
+    CMETA_T_OBJECT, NULL, NULL, &tm_test_take_request_const_identity
+};
+static const cmeta_type_desc tm_test_take_request_pointer_type = {
+    "const tm_test_take_request *", sizeof(const tm_test_take_request *), CMETA_ALIGNOF(const tm_test_take_request *),
+    CMETA_T_POINTER, &tm_test_take_request_const_type, NULL, &tm_test_take_request_pointer_identity
+};
+
+static const cmeta_type_identity tm_test_delayed_packet_request_identity = CMETA_TYPE_ID_ATOM_INIT("turbomedia.test.tm_test_delayed_packet_request.v1");
+static const cmeta_type_identity tm_test_delayed_packet_request_const_identity = CMETA_TYPE_ID_CONST_INIT(&tm_test_delayed_packet_request_identity);
+static const cmeta_type_identity tm_test_delayed_packet_request_pointer_identity = CMETA_TYPE_ID_POINTER_INIT(&tm_test_delayed_packet_request_const_identity);
+static const cmeta_type_desc tm_test_delayed_packet_request_const_type = {
+    "const tm_test_delayed_packet_request", sizeof(tm_test_delayed_packet_request), CMETA_ALIGNOF(tm_test_delayed_packet_request),
+    CMETA_T_OBJECT, NULL, NULL, &tm_test_delayed_packet_request_const_identity
+};
+static const cmeta_type_desc tm_test_delayed_packet_request_pointer_type = {
+    "const tm_test_delayed_packet_request *", sizeof(const tm_test_delayed_packet_request *), CMETA_ALIGNOF(const tm_test_delayed_packet_request *),
+    CMETA_T_POINTER, &tm_test_delayed_packet_request_const_type, NULL, &tm_test_delayed_packet_request_pointer_identity
+};
+
+static const cmeta_type_identity tm_test_delayed_step_request_identity = CMETA_TYPE_ID_ATOM_INIT("turbomedia.test.tm_test_delayed_step_request.v1");
+static const cmeta_type_identity tm_test_delayed_step_request_const_identity = CMETA_TYPE_ID_CONST_INIT(&tm_test_delayed_step_request_identity);
+static const cmeta_type_identity tm_test_delayed_step_request_pointer_identity = CMETA_TYPE_ID_POINTER_INIT(&tm_test_delayed_step_request_const_identity);
+static const cmeta_type_desc tm_test_delayed_step_request_const_type = {
+    "const tm_test_delayed_step_request", sizeof(tm_test_delayed_step_request), CMETA_ALIGNOF(tm_test_delayed_step_request),
+    CMETA_T_OBJECT, NULL, NULL, &tm_test_delayed_step_request_const_identity
+};
+static const cmeta_type_desc tm_test_delayed_step_request_pointer_type = {
+    "const tm_test_delayed_step_request *", sizeof(const tm_test_delayed_step_request *), CMETA_ALIGNOF(const tm_test_delayed_step_request *),
+    CMETA_T_POINTER, &tm_test_delayed_step_request_const_type, NULL, &tm_test_delayed_step_request_pointer_identity
+};
+
+static const cmeta_type_identity tm_test_delayed_take_request_identity = CMETA_TYPE_ID_ATOM_INIT("turbomedia.test.tm_test_delayed_take_request.v1");
+static const cmeta_type_identity tm_test_delayed_take_request_const_identity = CMETA_TYPE_ID_CONST_INIT(&tm_test_delayed_take_request_identity);
+static const cmeta_type_identity tm_test_delayed_take_request_pointer_identity = CMETA_TYPE_ID_POINTER_INIT(&tm_test_delayed_take_request_const_identity);
+static const cmeta_type_desc tm_test_delayed_take_request_const_type = {
+    "const tm_test_delayed_take_request", sizeof(tm_test_delayed_take_request), CMETA_ALIGNOF(tm_test_delayed_take_request),
+    CMETA_T_OBJECT, NULL, NULL, &tm_test_delayed_take_request_const_identity
+};
+static const cmeta_type_desc tm_test_delayed_take_request_pointer_type = {
+    "const tm_test_delayed_take_request *", sizeof(const tm_test_delayed_take_request *), CMETA_ALIGNOF(const tm_test_delayed_take_request *),
+    CMETA_T_POINTER, &tm_test_delayed_take_request_const_type, NULL, &tm_test_delayed_take_request_pointer_identity
+};
+
+static const cmeta_type_identity tm_test_delayed_stats_request_identity = CMETA_TYPE_ID_ATOM_INIT("turbomedia.test.tm_test_delayed_stats_request.v1");
+static const cmeta_type_identity tm_test_delayed_stats_request_const_identity = CMETA_TYPE_ID_CONST_INIT(&tm_test_delayed_stats_request_identity);
+static const cmeta_type_identity tm_test_delayed_stats_request_pointer_identity = CMETA_TYPE_ID_POINTER_INIT(&tm_test_delayed_stats_request_const_identity);
+static const cmeta_type_desc tm_test_delayed_stats_request_const_type = {
+    "const tm_test_delayed_stats_request", sizeof(tm_test_delayed_stats_request), CMETA_ALIGNOF(tm_test_delayed_stats_request),
+    CMETA_T_OBJECT, NULL, NULL, &tm_test_delayed_stats_request_const_identity
+};
+static const cmeta_type_desc tm_test_delayed_stats_request_pointer_type = {
+    "const tm_test_delayed_stats_request *", sizeof(const tm_test_delayed_stats_request *), CMETA_ALIGNOF(const tm_test_delayed_stats_request *),
+    CMETA_T_POINTER, &tm_test_delayed_stats_request_const_type, NULL, &tm_test_delayed_stats_request_pointer_identity
+};
+
 #define TM_TEST_PROVIDER_FFMPEG_METHOD(X, I) \
-    X(I, R1, int, create_instance, const tm_test_instance_request *, request) \
-    X(I, R1, int, destroy_instance, const tm_test_instance_request *, request) \
-    X(I, R1, int, cancel_instance, const tm_test_instance_request *, request) \
-    X(I, R1, int, run_decode, const tm_test_decode_request *, request) \
-    X(I, R1, int, run_eof, const tm_test_decode_request *, request) \
-    X(I, R1, int, take_luma, const tm_test_take_request *, request) \
-    X(I, R1, int, create_delayed, const tm_test_instance_request *, request) \
-    X(I, R1, int, destroy_delayed, const tm_test_instance_request *, request) \
-    X(I, R1, int, cancel_delayed, const tm_test_instance_request *, request) \
-    X(I, R1, int, finish_delayed, const tm_test_instance_request *, request) \
-    X(I, R1, int, submit_delayed, const tm_test_delayed_packet_request *, request) \
-    X(I, R1, int, step_delayed, const tm_test_delayed_step_request *, request) \
-    X(I, R1, int, take_delayed, const tm_test_delayed_take_request *, request) \
-    X(I, R1, int, stats_delayed, const tm_test_delayed_stats_request *, request) \
-    X(I, R0, int, finish_decode, _) \
-    X(I, R0, int, wake_status, _)
+    X(I, FR1, int, create_instance, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE, (const tm_test_instance_request *, request, CMETA_PARAM_IN | CMETA_PARAM_BORROWED, &tm_test_instance_request_pointer_type, CMETA_ABI_OBJECT_POINTER)) \
+    X(I, FR1, int, destroy_instance, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE, (const tm_test_instance_request *, request, CMETA_PARAM_IN | CMETA_PARAM_BORROWED, &tm_test_instance_request_pointer_type, CMETA_ABI_OBJECT_POINTER)) \
+    X(I, FR1, int, cancel_instance, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE, (const tm_test_instance_request *, request, CMETA_PARAM_IN | CMETA_PARAM_BORROWED, &tm_test_instance_request_pointer_type, CMETA_ABI_OBJECT_POINTER)) \
+    X(I, FR1, int, run_decode, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE, (const tm_test_decode_request *, request, CMETA_PARAM_IN | CMETA_PARAM_BORROWED, &tm_test_decode_request_pointer_type, CMETA_ABI_OBJECT_POINTER)) \
+    X(I, FR1, int, run_eof, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE, (const tm_test_decode_request *, request, CMETA_PARAM_IN | CMETA_PARAM_BORROWED, &tm_test_decode_request_pointer_type, CMETA_ABI_OBJECT_POINTER)) \
+    X(I, FR1, int, take_luma, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE, (const tm_test_take_request *, request, CMETA_PARAM_IN | CMETA_PARAM_BORROWED, &tm_test_take_request_pointer_type, CMETA_ABI_OBJECT_POINTER)) \
+    X(I, FR1, int, create_delayed, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE, (const tm_test_instance_request *, request, CMETA_PARAM_IN | CMETA_PARAM_BORROWED, &tm_test_instance_request_pointer_type, CMETA_ABI_OBJECT_POINTER)) \
+    X(I, FR1, int, destroy_delayed, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE, (const tm_test_instance_request *, request, CMETA_PARAM_IN | CMETA_PARAM_BORROWED, &tm_test_instance_request_pointer_type, CMETA_ABI_OBJECT_POINTER)) \
+    X(I, FR1, int, cancel_delayed, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE, (const tm_test_instance_request *, request, CMETA_PARAM_IN | CMETA_PARAM_BORROWED, &tm_test_instance_request_pointer_type, CMETA_ABI_OBJECT_POINTER)) \
+    X(I, FR1, int, finish_delayed, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE, (const tm_test_instance_request *, request, CMETA_PARAM_IN | CMETA_PARAM_BORROWED, &tm_test_instance_request_pointer_type, CMETA_ABI_OBJECT_POINTER)) \
+    X(I, FR1, int, submit_delayed, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE, (const tm_test_delayed_packet_request *, request, CMETA_PARAM_IN | CMETA_PARAM_BORROWED, &tm_test_delayed_packet_request_pointer_type, CMETA_ABI_OBJECT_POINTER)) \
+    X(I, FR1, int, step_delayed, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE, (const tm_test_delayed_step_request *, request, CMETA_PARAM_IN | CMETA_PARAM_BORROWED, &tm_test_delayed_step_request_pointer_type, CMETA_ABI_OBJECT_POINTER)) \
+    X(I, FR1, int, take_delayed, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE, (const tm_test_delayed_take_request *, request, CMETA_PARAM_IN | CMETA_PARAM_BORROWED, &tm_test_delayed_take_request_pointer_type, CMETA_ABI_OBJECT_POINTER)) \
+    X(I, FR1, int, stats_delayed, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE, (const tm_test_delayed_stats_request *, request, CMETA_PARAM_IN | CMETA_PARAM_BORROWED, &tm_test_delayed_stats_request_pointer_type, CMETA_ABI_OBJECT_POINTER)) \
+    X(I, FR0, int, finish_decode, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE) \
+    X(I, FR0, int, wake_status, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE)
 #else
 #define TM_TEST_PROVIDER_FFMPEG_METHOD(X, I)
 #endif
 
 #define TM_TEST_PROVIDER_METHODS(X, I) \
-    X(I, R0, int, get, _) \
-    X(I, R0, int, entered, _) \
-    X(I, R0, int, release, _) \
+    X(I, FR0, int, get, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE) \
+    X(I, FR0, int, entered, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE) \
+    X(I, FR0, int, release, value, &cmeta_type_int, CMETA_ABI_SCALAR, CMETA_RESULT_VALUE) \
     TM_TEST_PROVIDER_FFMPEG_METHOD(X, I)
 
 CMETA_INTERFACE(tm_test_provider, TM_TEST_PROVIDER_METHODS);

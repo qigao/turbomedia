@@ -87,6 +87,12 @@ TURBO_MEDIA_API void turbo_media_server_runtime_destroy(
 TURBO_MEDIA_API void *turbo_media_server_runtime_user_data(
     const turbo_media_server_runtime_t *runtime);
 
+/* The media registry, borrowed source pointers, protocol sessions and
+ * mutation APIs belong to one serialized owner. Multiple independent
+ * protocol workers must route their operations to that owner. The stats
+ * snapshot is the exception: it is safe to read concurrently while the
+ * owner publishes/removes sources and frames. Join all owners/observers
+ * before destroying the runtime. No stats lock is held across callbacks. */
 TURBO_MEDIA_API int turbo_media_server_runtime_get_or_create_source(
     turbo_media_server_runtime_t *runtime,
     const turbo_media_source_key_t *key,
@@ -125,6 +131,8 @@ TURBO_MEDIA_API int turbo_media_server_runtime_unsubscribe(
     const turbo_media_source_key_t *key,
     uint64_t subscription_id);
 
+/* Copy one synchronized snapshot of the last completed owner updates.
+ * This never traverses the live registry from an observer thread. */
 TURBO_MEDIA_API int turbo_media_server_runtime_get_stats(
     const turbo_media_server_runtime_t *runtime,
     turbo_media_server_stats_t *stats);

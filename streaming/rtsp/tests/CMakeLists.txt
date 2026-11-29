@@ -1,3 +1,8 @@
+if(TM_RTSP_KERNEL_QUALIFICATION)
+  include("${CMAKE_CURRENT_SOURCE_DIR}/NativeIOKernel.cmake")
+  return()
+endif()
+
 turbo_media_add_module_test(turbo_media_test_rtsp test_rtsp.c
   TurboMedia::RTSP CHttp::App)
 turbo_media_add_module_test(turbo_media_test_rtsp_lib test_rtsp_lib.c
@@ -45,7 +50,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       PRIVATE TM_TEST_DSO_GENERATION=${_tm_generation}
               TM_TEST_FFMPEG_DSO=1 SHARED_CXX)
     target_link_libraries(tm_rtsp_component_provider_${_tm_generation} PRIVATE
-      Salts::ComponentPluginABI Salts::PluginABI Salts::CNet
+      CMeta::Provider CMeta::PluginABI Salts::CNet
       turbo_media_streamgraph
       TurboMediaFFmpeg::avcodec TurboMediaFFmpeg::avutil)
     target_compile_options(tm_rtsp_component_provider_${_tm_generation} PRIVATE
@@ -60,7 +65,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_compile_definitions(turbo_media_test_rtsp PRIVATE
     TM_TEST_RTSP_MPEG2_PROVIDER_DSO=1 TM_TEST_FFMPEG_DSO=1)
   target_link_libraries(turbo_media_test_rtsp PRIVATE
-    Salts::ComponentPlugin Salts::Plugin Salts::CNet
+    CMeta::ACE CMeta::Plugin Salts::CNet
     turbo_media_streamgraph Threads::Threads)
 endif()
 
@@ -86,68 +91,3 @@ if(NOT ANDROID AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     TIMEOUT 120)
 endif()
 
-# M15d / Salts #1168: opt-in PRIVATE source-copy of original NativeIO.
-# The after-real-epoll-wait hook belongs only to this test executable.
-# Production TurboMedia::RTSP continues to link released Salts::CNet.
-set(TM_M15D_NATIVE_IO_KERNEL_SOURCE_ROOT "" CACHE PATH
-    "Exact Salts #1176 private NativeIO test source checkout (Linux only)")
-if(TM_M15D_NATIVE_IO_KERNEL_SOURCE_ROOT)
-  if((NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT APPLE) OR
-     CMAKE_CROSSCOMPILING)
-    message(FATAL_ERROR
-      "M15d NativeIO kernel dispatch consumer is Linux epoll / macOS kqueue host-only")
-  endif()
-  set(_tm_native_root "${TM_M15D_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io")
-  set(_tm_private_native_platform)
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    list(APPEND _tm_private_native_platform
-      src/native_io_linux.c src/native_io_epoll.c src/native_io_io_uring.c)
-  else()
-    list(APPEND _tm_private_native_platform
-      src/native_io_bsd.c src/native_io_kqueue.c)
-  endif()
-  foreach(_tm_kernel_source IN ITEMS
-      src/native_io.c src/native_io_accept_escrow.c
-      src/native_io_readiness.c src/native_io_readiness.h
-      ${_tm_private_native_platform})
-    if(NOT EXISTS "${_tm_native_root}/${_tm_kernel_source}")
-      message(FATAL_ERROR "Exact private NativeIO source missing: ${_tm_kernel_source}")
-    endif()
-  endforeach()
-  file(STRINGS "${_tm_native_root}/src/native_io_readiness.c"
-    _tm_kernel_hook REGEX "SALTS_NATIVE_IO_KERNEL_TEST_HOOK")
-  if(NOT _tm_kernel_hook)
-    message(FATAL_ERROR
-      "Salts #1168 real-after-epoll dispatch hook absent; no fallback")
-  endif()
-  add_executable(turbo_media_rtsp_nativeio_kernel_dispatch
-    rtsp_nativeio_kernel_dispatch.c
-    "${_tm_native_root}/src/native_io.c"
-    "${_tm_native_root}/src/native_io_accept_escrow.c"
-    "${_tm_native_root}/src/native_io_readiness.c")
-  foreach(_tm_platform_file IN LISTS _tm_private_native_platform)
-    target_sources(turbo_media_rtsp_nativeio_kernel_dispatch PRIVATE
-      "${_tm_native_root}/${_tm_platform_file}")
-  endforeach()
-  target_include_directories(turbo_media_rtsp_nativeio_kernel_dispatch PRIVATE
-    "${_tm_native_root}/include" "${_tm_native_root}/src")
-  target_compile_definitions(turbo_media_rtsp_nativeio_kernel_dispatch PRIVATE
-    SALTS_NATIVE_IO_KERNEL_TEST_HOOK=1)
-  if(APPLE)
-    target_compile_definitions(turbo_media_rtsp_nativeio_kernel_dispatch
-      PRIVATE _DARWIN_C_SOURCE=1)
-  endif()
-  target_link_libraries(turbo_media_rtsp_nativeio_kernel_dispatch PRIVATE
-    TurboMedia::RTSP Salts::Core Salts::Coroutine Threads::Threads)
-  target_compile_options(turbo_media_rtsp_nativeio_kernel_dispatch PRIVATE
-    -Wall -Wextra -Werror -Wno-unused-parameter)
-  set_target_properties(turbo_media_rtsp_nativeio_kernel_dispatch PROPERTIES
-    C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
-    C_VISIBILITY_PRESET hidden)
-  add_test(NAME turbo_media_rtsp_nativeio_kernel_dispatch
-    COMMAND turbo_media_rtsp_nativeio_kernel_dispatch)
-  set_tests_properties(turbo_media_rtsp_nativeio_kernel_dispatch PROPERTIES
-    TIMEOUT 90 RESOURCE_LOCK tm_rtsp_kernel_port)
-endif()
-
-include("${CMAKE_CURRENT_SOURCE_DIR}/NativeIOIOCP.cmake")

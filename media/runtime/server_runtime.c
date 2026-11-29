@@ -1,4 +1,5 @@
 #include "turbo_media_server.h"
+#include <threads/threads.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +19,9 @@ struct turbo_media_server_s {
 struct turbo_media_server_runtime_s {
     turbo_media_server_config_t config;
     turbo_media_registry_t *registry;
+    /* Owner publishes coherent diagnostic snapshots; observers never touch
+     * the owner-thread registry or borrowed source storage. */
+    sync_mutex_t stats_mutex;
     turbo_media_server_stats_t stats;
 };
 
@@ -126,6 +130,12 @@ turbo_media_server_runtime_t *turbo_media_server_runtime_create(
         return NULL;
     }
 
+    sync_mutex_init(&runtime->stats_mutex);
+    if (!runtime->stats_mutex) {
+        turbo_media_registry_destroy(runtime->registry);
+        free(runtime);
+        return NULL;
+    }
     return runtime;
 }
 
@@ -133,6 +143,7 @@ void turbo_media_server_runtime_destroy(turbo_media_server_runtime_t *runtime) {
     if (!runtime) return;
 
     turbo_media_registry_destroy(runtime->registry);
+    sync_mutex_destroy(&runtime->stats_mutex);
     free(runtime);
 }
 
@@ -153,7 +164,10 @@ int turbo_media_server_runtime_get_or_create_source(
                                             &runtime->config.source_config,
                                             source);
     if (rc == TURBO_MEDIA_OK) {
-        runtime->stats.source_count = turbo_media_registry_count(runtime->registry);
+        const size_t count = turbo_media_registry_count(runtime->registry);
+        sync_mutex_lock(&runtime->stats_mutex);
+        runtime->stats.source_count = count;
+        sync_mutex_unlock(&runtime->stats_mutex);
     }
 
     return rc;
@@ -181,9 +195,12 @@ int turbo_media_server_runtime_remove_source(turbo_media_server_runtime_t *runti
     rc = turbo_media_registry_remove(runtime->registry, key);
     if (rc == TURBO_MEDIA_OK) {
         /* Source destruction removes every remaining subscription atomically. */
+        const size_t count = turbo_media_registry_count(runtime->registry);
+        sync_mutex_lock(&runtime->stats_mutex);
         runtime->stats.subscriptions_removed += source_stats.subscriber_count;
         runtime->stats.sources_removed++;
-        runtime->stats.source_count = turbo_media_registry_count(runtime->registry);
+        runtime->stats.source_count = count;
+        sync_mutex_unlock(&runtime->stats_mutex);
     }
 
     return rc;
@@ -203,7 +220,9 @@ int turbo_media_server_runtime_add_track(turbo_media_server_runtime_t *runtime,
 
     rc = turbo_media_source_add_track(source, track, track_id);
     if (rc == TURBO_MEDIA_OK) {
+        sync_mutex_lock(&runtime->stats_mutex);
         runtime->stats.tracks_registered++;
+        sync_mutex_unlock(&runtime->stats_mutex);
     }
 
     return rc;
@@ -220,7 +239,9 @@ int turbo_media_server_runtime_publish(turbo_media_server_runtime_t *runtime,
 
     rc = turbo_media_source_publish(source, frame);
     if (rc == TURBO_MEDIA_OK) {
+        sync_mutex_lock(&runtime->stats_mutex);
         runtime->stats.frames_published++;
+        sync_mutex_unlock(&runtime->stats_mutex);
     }
 
     return rc;
@@ -244,7 +265,9 @@ int turbo_media_server_runtime_subscribe(turbo_media_server_runtime_t *runtime,
                                       replay_cached,
                                       subscription_id);
     if (rc == TURBO_MEDIA_OK) {
+        sync_mutex_lock(&runtime->stats_mutex);
         runtime->stats.subscriptions_created++;
+        sync_mutex_unlock(&runtime->stats_mutex);
     }
 
     return rc;
@@ -261,7 +284,9 @@ int turbo_media_server_runtime_unsubscribe(turbo_media_server_runtime_t *runtime
 
     rc = turbo_media_source_unsubscribe(source, subscription_id);
     if (rc == TURBO_MEDIA_OK) {
+        sync_mutex_lock(&runtime->stats_mutex);
         runtime->stats.subscriptions_removed++;
+        sync_mutex_unlock(&runtime->stats_mutex);
     }
 
     return rc;
@@ -271,8 +296,12 @@ int turbo_media_server_runtime_get_stats(const turbo_media_server_runtime_t *run
                                          turbo_media_server_stats_t *stats) {
     if (!runtime || !stats) return TURBO_MEDIA_ERR_INVALID;
 
+    /* Copy the opaque mutex handle, not the native mutex object. The
+     * handle remains stable until the runtime owner joins all observers. */
+    sync_mutex_t lock = runtime->stats_mutex;
+    sync_mutex_lock(&lock);
     *stats = runtime->stats;
-    stats->source_count = turbo_media_registry_count(runtime->registry);
+    sync_mutex_unlock(&lock);
     return TURBO_MEDIA_OK;
 }
 

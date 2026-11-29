@@ -1,7 +1,7 @@
 {
   "tools": {
     "cmake": {"program": "cmake"},
-    "re2c": {"program": "${envPath:TURBOMEDIA_RE2C_ROOT}/bin/re2c${host:exe}"},
+    "re2c": {"program": "${envPath:RE2C_ROOT}/bin/re2c${host:exe}"},
     "lemon": {
       "program": "${envPath:LEMON_ROOT}/bin/lemon${host:exe}",
       "args": ["-q", "-T${envPath:LEMON_ROOT}/share/lemon/lempar.c"]

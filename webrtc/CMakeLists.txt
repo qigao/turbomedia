@@ -1,6 +1,3 @@
-include(CheckSymbolExists)
-include(CMakePushCheckState)
-
 install(
   FILES include/http_api.h
         include/ice_integration.h
@@ -31,15 +28,8 @@ if(TURBO_MEDIA_HAS_DESKTOP_SERVICES)
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 endif()
 
-cmake_push_check_state(RESET)
-set(CMAKE_REQUIRED_LIBRARIES Salts::Crypto)
-unset(TURBO_MEDIA_SALTS_DTLS_SRTP CACHE)
-check_symbol_exists(crypto_dtls_stream_set_mtu "crypto/dtls_stream.h"
-                    TURBO_MEDIA_SALTS_DTLS_SRTP)
-cmake_pop_check_state()
-if(NOT TURBO_MEDIA_SALTS_DTLS_SRTP)
-  message(FATAL_ERROR "SALTS_CNET_ROOT must point at a SaltsCNet SDK with DTLS-SRTP support")
-endif()
+# DTLS-SRTP is a required production API of Salts::Crypto. Its actual
+# RTC/DataChannel compilation and linking enforce that contract.
 
 add_library(
   turbo_media_http_media_client STATIC

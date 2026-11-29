@@ -4,17 +4,22 @@ if(POLICY CMP0144)
   cmake_policy(SET CMP0144 NEW)
 endif()
 
+# LLVM-MinGW preset paths may contain the native Windows separators supplied
+# by the compiler setup action. Normalize the resource compiler before CMake
+# writes its compiler-state file (which interprets backslashes as escapes).
+if(CMAKE_HOST_WIN32 AND DEFINED CMAKE_RC_COMPILER)
+  file(TO_CMAKE_PATH "${CMAKE_RC_COMPILER}" _tm_rc_compiler)
+  set(CMAKE_RC_COMPILER "${_tm_rc_compiler}" CACHE FILEPATH "Resource compiler" FORCE)
+  unset(_tm_rc_compiler)
+endif()
+
 project(
   TurboMedia
   VERSION 2.0.0
   LANGUAGES C CXX)
 
-option(TM_M15D_IOCP_KERNEL_ONLY
-       "Build only the real RTSP/CNet and private IOCP conformance graph" OFF)
-if(TM_M15D_IOCP_KERNEL_ONLY AND
-   (NOT WIN32 OR CMAKE_CROSSCOMPILING OR NOT TM_M15D_IOCP_KERNEL_SOURCE_ROOT))
-  message(FATAL_ERROR "Focused IOCP qualification requires native Windows and exact private source")
-endif()
+option(TM_RTSP_KERNEL_QUALIFICATION
+       "Build actual RTSP and private NativeIO kernel dispatch runtime tests" OFF)
 
 # Server/service targets are a desktop platform capability, not a product
 # profile selected by the caller.
@@ -55,10 +60,6 @@ enable_testing()
 include(FindTools)
 
 find_package(Threads REQUIRED)
-if(WIN32 OR ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  find_package(JPEG REQUIRED)
-endif()
-
 find_package(SaltsBase "$ENV{SALTS_BASE_VERSION}" EXACT CONFIG REQUIRED
              PATHS "$ENV{SALTS_BASE_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 find_package(CMeta "$ENV{CMETA_VERSION}" EXACT CONFIG REQUIRED
@@ -70,7 +71,40 @@ find_package(SaltsUtils "$ENV{SALTS_UTILS_VERSION}" EXACT CONFIG REQUIRED
 find_package(Chttp "$ENV{CHTTP_VERSION}" EXACT CONFIG REQUIRED
              COMPONENTS Client Server App WebSocketPeerLease
              PATHS "$ENV{CHTTP_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
-find_package(SaltsNet CONFIG REQUIRED
+# The RTSP native qualification graph uses the real RTSP, transport,
+# StreamGraph and server adapter targets without unrelated WebRTC/ICE,
+# camera or encoder dependencies. It is not a package-consumer test.
+option(TM_RTSP_NATIVE_QUALIFICATION "Build native RTSP/CNet/ACE codec runtime tests" OFF)
+if(TM_RTSP_KERNEL_QUALIFICATION)
+  if(CMAKE_CROSSCOMPILING OR NOT (WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    message(FATAL_ERROR "RTSP kernel qualification requires a native desktop target")
+  endif()
+  add_subdirectory(streaming/transport)
+  add_subdirectory(streaming/rtsp)
+  return()
+endif()
+if(TM_RTSP_NATIVE_QUALIFICATION)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_CROSSCOMPILING)
+    message(FATAL_ERROR "Native RTSP/ACE codec qualification requires Linux")
+  endif()
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(TM_RTSP_AVCODEC REQUIRED IMPORTED_TARGET libavcodec)
+  pkg_check_modules(TM_RTSP_AVUTIL REQUIRED IMPORTED_TARGET libavutil)
+  add_library(TurboMediaFFmpeg::avcodec ALIAS PkgConfig::TM_RTSP_AVCODEC)
+  add_library(TurboMediaFFmpeg::avutil ALIAS PkgConfig::TM_RTSP_AVUTIL)
+  add_subdirectory(streamgraph)
+  add_subdirectory(media/runtime)
+  add_subdirectory(streaming/transport)
+  add_subdirectory(streaming/rtsp)
+  target_compile_definitions(streamgraph_ace_delayed_component_plugin_test PRIVATE TM_TEST_RTSP_PROVIDER=1)
+  target_link_libraries(streamgraph_ace_delayed_component_plugin_test PRIVATE TurboMedia::RTSP)
+  return()
+endif()
+
+if(WIN32 OR ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(JPEG REQUIRED)
+endif()
+find_package(SaltsNet "$ENV{SALTSNET_VERSION}" EXACT CONFIG REQUIRED
              PATHS "$ENV{SALTSNET_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 
 find_package(libSRTP CONFIG REQUIRED)

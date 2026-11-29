@@ -18,8 +18,8 @@ turbo_media_install_application(turbo_monitor_console MonitorConsole)
 install(DIRECTORY web/ DESTINATION "${CMAKE_INSTALL_DATADIR}/TurboMedia/monitor"
         COMPONENT MonitorConsole)
 
-find_package(Python3 3.8 COMPONENTS Interpreter QUIET)
-if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+if(NOT CMAKE_CROSSCOMPILING)
+  find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
   add_executable(turbo_monitor_rtsp_fixture tests/rtsp_fixture.c)
   target_link_libraries(turbo_monitor_rtsp_fixture PRIVATE
     Salts::Core TurboMedia::Codec TurboMedia::RTP TurboMedia::ServerRTSP

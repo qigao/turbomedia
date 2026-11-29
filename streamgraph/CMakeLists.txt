@@ -236,3 +236,117 @@ if(TM_STREAMGRAPH_ENABLE_FFMPEG_PROVIDER)
     endif()
   endif()
 endif()
+
+# Native runtime test against the current split CMeta Plugin ABI. It never
+# installs or consumes a TurboMedia package; the actual provider target is
+# built in the same source graph as the test.
+option(TM_STREAMGRAPH_ENABLE_CMETA_PLUGIN_TEST
+  "Run native CMeta Plugin DSO lifetime test with real FFmpeg decoders" OFF)
+if(TM_STREAMGRAPH_ENABLE_CMETA_PLUGIN_TEST)
+  if(NOT TM_STREAMGRAPH_ENABLE_FFMPEG_PROVIDER OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "Native CMeta DSO gate requires the Linux FFmpeg provider")
+  endif()
+  find_package(SaltsBase "$ENV{SALTS_BASE_VERSION}" EXACT CONFIG REQUIRED
+    PATHS "$ENV{SALTS_BASE_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  find_package(CMeta "$ENV{CMETA_VERSION}" EXACT CONFIG REQUIRED
+    PATHS "$ENV{CMETA_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  foreach(generation IN ITEMS 101 102)
+    add_library(streamgraph_cmeta_decoder_${generation} MODULE tests/cmeta_plugin/decoder_provider.c)
+    target_compile_definitions(streamgraph_cmeta_decoder_${generation} PRIVATE TM_TEST_GENERATION=${generation})
+    target_link_libraries(streamgraph_cmeta_decoder_${generation} PRIVATE
+      CMeta::PluginABI turbo_media_streamgraph_ffmpeg
+      PkgConfig::TM_SG_AVCODEC PkgConfig::TM_SG_AVUTIL Threads::Threads)
+    target_compile_options(streamgraph_cmeta_decoder_${generation} PRIVATE -Wall -Wextra -Werror -Wno-unused-function)
+  endforeach()
+  add_executable(streamgraph_cmeta_plugin_test tests/cmeta_plugin/test_decoder_lifetime.c)
+  target_link_libraries(streamgraph_cmeta_plugin_test PRIVATE
+    CMeta::Plugin turbo_media_streamgraph_ffmpeg Threads::Threads)
+  target_compile_options(streamgraph_cmeta_plugin_test PRIVATE -Wall -Wextra -Werror -Wno-unused-function)
+  if(TM_STREAMGRAPH_FFMPEG_INSTRUMENTED_CONFORMANCE)
+    target_compile_definitions(streamgraph_cmeta_plugin_test PRIVATE TM_TEST_INSTRUMENTED_CODEC=1)
+    target_link_libraries(streamgraph_cmeta_plugin_test PRIVATE PkgConfig::TM_SG_AVCODEC)
+  endif()
+  add_dependencies(streamgraph_cmeta_plugin_test streamgraph_cmeta_decoder_101 streamgraph_cmeta_decoder_102)
+  add_test(NAME streamgraph_cmeta_plugin_lifetime COMMAND streamgraph_cmeta_plugin_test
+    "$<TARGET_FILE:streamgraph_cmeta_decoder_101>" "$<TARGET_FILE:streamgraph_cmeta_decoder_102>")
+  set_tests_properties(streamgraph_cmeta_plugin_lifetime PROPERTIES TIMEOUT 60)
+endif()
+
+# Current ACE runtime conformance uses the original typed test provider, not
+# a private loader or an installed TurboMedia consumer.
+option(TM_STREAMGRAPH_ENABLE_ACE_TEST "Build native ACE generation lifetime gate" OFF)
+if(TM_STREAMGRAPH_ENABLE_ACE_TEST)
+  find_package(SaltsBase "$ENV{SALTS_BASE_VERSION}" EXACT CONFIG REQUIRED
+    PATHS "$ENV{SALTS_BASE_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  find_package(CMeta "$ENV{CMETA_VERSION}" EXACT CONFIG REQUIRED
+    PATHS "$ENV{CMETA_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  foreach(generation IN ITEMS 101 102)
+    add_library(streamgraph_ace_provider_${generation} MODULE tests/installed_salts/real_component_provider.c)
+    target_compile_definitions(streamgraph_ace_provider_${generation} PRIVATE TM_TEST_DSO_GENERATION=${generation})
+    target_link_libraries(streamgraph_ace_provider_${generation} PRIVATE CMeta::Provider)
+    target_compile_options(streamgraph_ace_provider_${generation} PRIVATE -Wall -Wextra -Werror -Wno-unused-function)
+  endforeach()
+  add_executable(streamgraph_ace_generation_test tests/installed_salts/test_native_ace_generation.c)
+  target_link_libraries(streamgraph_ace_generation_test PRIVATE CMeta::ACE CMeta::Plugin turbo_media_streamgraph Threads::Threads)
+  target_compile_options(streamgraph_ace_generation_test PRIVATE -Wall -Wextra -Werror -Wno-unused-function)
+  add_dependencies(streamgraph_ace_generation_test streamgraph_ace_provider_101 streamgraph_ace_provider_102)
+  add_test(NAME streamgraph_ace_generation COMMAND streamgraph_ace_generation_test
+    "$<TARGET_FILE:streamgraph_ace_provider_101>" "$<TARGET_FILE:streamgraph_ace_provider_102>")
+  set_tests_properties(streamgraph_ace_generation PROPERTIES TIMEOUT 90)
+endif()
+
+# Native ACE + CNet + real FFmpeg qualification. The full product uses
+# its exact production FFmpeg targets; the isolated test graph builds the
+# same actual FFmpeg provider as StreamGraph's existing native codec tests.
+option(TM_STREAMGRAPH_ENABLE_ACE_CODEC_TEST
+  "Build isolated original ACE/CNet decoder-generation runtime tests" OFF)
+if(TM_STREAMGRAPH_ENABLE_ACE_CODEC_TEST)
+  if(NOT _TM_SG_ISOLATED OR NOT TM_STREAMGRAPH_ENABLE_FFMPEG_PROVIDER OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "Isolated ACE codec qualification requires native Linux and the real FFmpeg provider")
+  endif()
+  find_package(SaltsBase "$ENV{SALTS_BASE_VERSION}" EXACT CONFIG REQUIRED
+    PATHS "$ENV{SALTS_BASE_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  find_package(CMeta "$ENV{CMETA_VERSION}" EXACT CONFIG REQUIRED
+    PATHS "$ENV{CMETA_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  find_package(SaltsCNet "$ENV{SALTS_CNET_VERSION}" EXACT CONFIG REQUIRED
+    PATHS "$ENV{SALTS_CNET_ROOT}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+endif()
+if(TM_STREAMGRAPH_ENABLE_ACE_CODEC_TEST OR
+    (NOT _TM_SG_ISOLATED AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING))
+  if(_TM_SG_ISOLATED)
+    set(_ace_codec_sources)
+    set(_ace_codec_libraries turbo_media_streamgraph_ffmpeg PkgConfig::TM_SG_AVCODEC PkgConfig::TM_SG_AVUTIL)
+  else()
+    set(_ace_codec_sources
+      adapters/ffmpeg/src/turbo_streamgraph_ffmpeg.c
+      adapters/ffmpeg/src/turbo_streamgraph_ffmpeg_async.c
+      adapters/ffmpeg/src/turbo_streamgraph_ffmpeg_delayed.c)
+    set(_ace_codec_libraries turbo_media_streamgraph TurboMediaFFmpeg::avcodec TurboMediaFFmpeg::avutil)
+  endif()
+  foreach(generation IN ITEMS 101 102)
+    add_library(streamgraph_ace_codec_${generation} MODULE
+      tests/installed_salts/real_component_provider.c ${_ace_codec_sources})
+    target_include_directories(streamgraph_ace_codec_${generation} PRIVATE adapters/ffmpeg/include include ../media/codec/include)
+    target_compile_definitions(streamgraph_ace_codec_${generation} PRIVATE TM_TEST_DSO_GENERATION=${generation} TM_TEST_FFMPEG_DSO=1 SHARED_CXX)
+    target_link_libraries(streamgraph_ace_codec_${generation} PRIVATE CMeta::Provider Salts::CNet ${_ace_codec_libraries})
+    target_compile_options(streamgraph_ace_codec_${generation} PRIVATE -Wall -Wextra -Werror -Wno-unused-function)
+  endforeach()
+  foreach(case IN ITEMS component_plugin delayed_component_plugin)
+    add_executable(streamgraph_ace_${case}_test tests/installed_salts/test_${case}.c)
+    target_include_directories(streamgraph_ace_${case}_test PRIVATE adapters/ffmpeg/include)
+    target_compile_definitions(streamgraph_ace_${case}_test PRIVATE TM_TEST_FFMPEG_DSO=1)
+    if(TM_STREAMGRAPH_FFMPEG_INSTRUMENTED_CONFORMANCE)
+      target_compile_definitions(streamgraph_ace_${case}_test PRIVATE TM_TEST_FFMPEG_INNER_GATE=1)
+    endif()
+    target_link_libraries(streamgraph_ace_${case}_test PRIVATE
+      CMeta::ACE CMeta::Plugin Salts::CNet Threads::Threads ${_ace_codec_libraries})
+    target_compile_options(streamgraph_ace_${case}_test PRIVATE -Wall -Wextra -Werror)
+    add_dependencies(streamgraph_ace_${case}_test streamgraph_ace_codec_101 streamgraph_ace_codec_102)
+    add_test(NAME streamgraph_ace_${case}
+      COMMAND streamgraph_ace_${case}_test "$<TARGET_FILE:streamgraph_ace_codec_101>" "$<TARGET_FILE:streamgraph_ace_codec_102>")
+    set_tests_properties(streamgraph_ace_${case} PROPERTIES TIMEOUT 90)
+    if(TM_RTSP_NATIVE_QUALIFICATION AND case STREQUAL "delayed_component_plugin")
+      set_tests_properties(streamgraph_ace_${case} PROPERTIES RESOURCE_LOCK tm_rtsp_cnet_ports TIMEOUT 120)
+    endif()
+  endforeach()
+endif()

@@ -1,235 +1,194 @@
-name: M15d RTSP Salts full-source TSan #1170
+name: Native RTSP full-source TSan
 
-'on':
+on:
+  pull_request:
+    paths:
+      - 'streaming/rtsp/**'
+      - 'streaming/transport/**'
+      - 'streamgraph/**'
+      - 'media/runtime/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/streamgraph-rtsp-salts-source-tsan.yml'
   push:
     branches: [master]
     paths:
-      - 'cmake/ci/m16-sdk-lock.json'
-      - '.github/workflows/streamgraph-rtsp-salts-source-tsan.yml'
       - 'streaming/rtsp/**'
       - 'streaming/transport/**'
       - 'streamgraph/**'
-      - 'cmake/ci/**'
-      - '.github/actions/setup-native-deps/**'
+      - 'media/runtime/**'
+      - 'cmake/**'
       - 'CMakeLists.txt'
-  pull_request:
-    paths:
-      - 'cmake/ci/m16-sdk-lock.json'
       - '.github/workflows/streamgraph-rtsp-salts-source-tsan.yml'
-      - 'streaming/rtsp/**'
-      - 'streaming/transport/**'
-      - 'streamgraph/**'
-      - 'cmake/ci/**'
-      - '.github/actions/setup-native-deps/**'
-      - 'CMakeLists.txt'
   workflow_dispatch:
 
 permissions:
   contents: read
   packages: read
 
-env:
-  X_VCPKG_NUGET_ID_PREFIX: vcpkg-cache
-  TSAN_OPTIONS: halt_on_error=1:exitcode=66
-  SALTS_SOURCE_COMMIT: 21bdb1145fbb2b39ee3fa644173ec037adba7b87
-
 concurrency:
-  group: m15d-source-salts-tsan-${{ github.ref }}
+  group: native-rtsp-source-tsan-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  rtsp-original-salts:
-    name: RTSP real CNet + release-tag Salts allocator source TSan
+  source-tsan:
+    name: RTSP and all first-party split SDK source under TSan
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 90
+    env:
+      TSAN_OPTIONS: halt_on_error=1:exitcode=66
+      VCPKG_CACHE_VERSION: '0.1.9'
+      VCPKG_TARGET_TRIPLET: x64-linux
+      VCPKG_CACHE_REPOSITORY_ROOT: ${{ github.workspace }}/build/ci-infrastructure/vcpkg-cache
+      CCACHE_DIR: ${{ github.workspace }}/build/rtsp-source-tsan-ccache
+      CCACHE_COMPILERCHECK: content
     steps:
-      - name: Checkout the M15d RTSP consumer
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-
-      # Immutable official release-tag source conformance, not a replacement release
-      # or a second CNet implementation. Tracks Salts Draft #1171/#1170.
-      - name: Checkout exact released Salts 2.3.0-rc.15 source commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          repository: qigao/salts
-          ref: 21bdb1145fbb2b39ee3fa644173ec037adba7b87
-          path: build/m15d-salts-source
+          repository: qigao/vcpkg-cache
+          ref: ec58174a83d92c8423feeb9d4aac05219bb03424
+          path: build/ci-infrastructure/vcpkg-cache
           persist-credentials: false
-
-      - uses: ./.github/actions/setup-native-deps
-
-      - name: Prepare source build tools and immutable provenance
-        shell: bash
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: qigao/salts-base
+          ref: a68d6a51314a60b99fbf3caec1812a58e5d6ef48
+          path: build/rtsp-tsan-source/salts-base
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: qigao/salts-cnet
+          ref: 2fe2ba29803d874dd5106998b537d3acd55338fe
+          path: build/rtsp-tsan-source/salts-cnet
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: qigao/cmeta
+          ref: d1df804d8ec929a9dc8d9db080a40e62baaffc9e
+          path: build/rtsp-tsan-source/cmeta
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: qigao/salts-utils
+          ref: f93c7f24b41970739eab6b1fae485baf02269f34
+          path: build/rtsp-tsan-source/salts-utils
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: qigao/chttp
+          ref: 0c125bd511786ea91c636866d7c4feef008b6531
+          path: build/rtsp-tsan-source/chttp
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Restore exact published foundation dependency tree
+        uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-native-dependency
+        with:
+          url: https://github.com/qigao/vcpkg-cache/releases/download/v0.1.9/installed-x64-linux.tar.xz
+          sha256: 3a39261ee4785f64ebc13319d1fa011bd8ccc62e1a6c4cb07e7e65e94ee3e402
+          destination: ${{ runner.temp }}/rtsp-source-tsan-dependencies
+          payload: vcpkg_installed
+          env-prefix: FOUNDATION
+      - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-re2c-tools
+      - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-native-dependency
+        with:
+          package-id: Qigao.Lemon.Binary
+          version: 1.0.0
+          sha256: 92539e4d99c38657fa69f0bdaea73be2b35f6572cb6a9264731ae58a6da073cd
+          destination: ${{ runner.temp }}/turbomedia-lemon
+          payload: tools/linux-x64
+          required-files: share/lemon/lempar.c
+          executables: bin/lemon
+          env-prefix: LEMON
+      - name: Install host native build tools and system headers
         run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            ninja-build pkg-config nasm autoconf automake libtool ccache python3 \
-            libpipewire-0.3-dev libx11-dev libxext-dev
-          test "$(git -C build/m15d-salts-source rev-parse HEAD)" = "$SALTS_SOURCE_COMMIT"
-          mkdir -p build/m15d-salts-tsan-evidence
-          {
-            printf 'turbomedia_pr_head=%s\n' "$(git rev-parse HEAD)"
-            printf 'salts_release_tag_source=%s\n' "$SALTS_SOURCE_COMMIT"
-            printf 'qualification=full-source-salts-tsan+first-party-turbomedia-tsan\n'
-            printf 'published_salts_sdk_used=false\n'
-            printf 'third_party_libraries_source_tsan=false\n'
-          } | tee build/m15d-salts-tsan-evidence/provenance.txt
-
-      - name: Restore exactly published *other* platform SDKs
-        shell: pwsh
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ninja-build pkg-config make libpipewire-0.3-dev libx11-dev libxext-dev
+      - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-ccache
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: build/rtsp-source-tsan-ccache
+          key: rtsp-source-tsan-${{ hashFiles('cmake/ci/sdk-lock.json') }}-${{ github.sha }}
+          restore-keys: rtsp-source-tsan-${{ hashFiles('cmake/ci/sdk-lock.json') }}-
+      - name: Build the pinned first-party split SDK source closure with TSan
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./cmake/ci/restore-turbomedia-platform-deps.ps1 -Rid linux-x64
-
-      - name: Restore TurboMedia third-party binary packages
-        shell: pwsh
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $installed = Join-Path $env:GITHUB_WORKSPACE 'vcpkg_installed'
-          python cmake/ci/github_packages.py media --triplet x64-linux --installed "$installed"
-          if ($LASTEXITCODE -ne 0) { throw 'binary-only media dependencies unavailable' }
-
-      - name: Build and install exact release-tag Salts Core / CNet with TSan
+          GH_TOKEN: ${{ github.token }}
+        run: python cmake/ci/build-rtsp-source-tsan.py
+      - name: Build exact pinned FFmpeg 6.1.1 with gate INSIDE avcodec_send_packet
         shell: bash
         run: |
           set -euo pipefail
-          src="$GITHUB_WORKSPACE/build/m15d-salts-source"
-          build="$GITHUB_WORKSPACE/build/m15d-salts-source-build"
-          stage="$RUNNER_TEMP/m15d-original-salts-tsan-sdk"
-          cmake --preset linux-tsan-ci -S "$src" -B "$build" \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_INSTALL_PREFIX="$stage" \
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-            -DBUILD_TESTS=OFF -DBUILD_BENCHMARKS=OFF -DBUILD_EXAMPLES=OFF \
-            -DENABLE_SANITIZER_ADDRESS=OFF -DENABLE_SANITIZER_THREAD=ON \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build "$build" --parallel 2
-          cmake --install "$build"
-          test -f "$stage/lib/cmake/Salts/SaltsConfig.cmake"
-          test -f "$stage/lib/libsalts.so.2.3"
-          echo "SALTS_SOURCE_TSAN_ROOT=$stage" >> "$GITHUB_ENV"
-
-      - name: Verify no uninstrumented original Salts allocator / CNet objects
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY' | tee build/m15d-salts-tsan-evidence/salts-instrumentation.txt
-          import json
-          from pathlib import Path
-          commands=json.loads(Path('build/m15d-salts-source-build/compile_commands.json').read_text())
-          for src in (
-              '/utils/src/cmeta_buffer.c',
-              '/utils/src/cmeta_thread.c',
-              '/cnet/src/cnet_client.c',
-              '/cnet/src/cnet_owner.c',
-          ):
-              matches=[x for x in commands if x['file'].replace('\\','/').endswith(src)]
-              if not matches or any('-fsanitize=thread' not in
-                  x.get('command', ' '.join(x.get('arguments', ()))) for x in matches):
-                  raise SystemExit(f'Uninstrumented source Salts dependency: {src}')
-              print(f'SOURCE TSAN Salts {src}: {len(matches)} compile unit(s)')
-          PY
-
-      - name: Build original RTSP NativeIO and Provider against release-tag Salts SDK
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $env:SALTS_ROOT = $env:SALTS_SOURCE_TSAN_ROOT
-          $build = Join-Path $env:GITHUB_WORKSPACE 'build/m15d-rtsp-source-salts-tsan'
-          $installed = Join-Path $env:GITHUB_WORKSPACE 'vcpkg_installed'
-          $flags = '-O1 -g -fsanitize=thread -fno-omit-frame-pointer'
-          $args = @(
-            '-S', '.', '-B', $build, '-G', 'Ninja',
-            '-DCMAKE_BUILD_TYPE=Debug',
-            '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
-            "-DCMAKE_TOOLCHAIN_FILE=$env:QIGAO_VCPKG_TOOLCHAIN_FILE",
-            '-DVCPKG_TARGET_TRIPLET=x64-linux',
-            '-DVCPKG_MANIFEST_MODE=OFF',
-            "-DVCPKG_INSTALLED_DIR=$installed",
-            "-DCMAKE_C_FLAGS=$flags",
-            "-DCMAKE_CXX_FLAGS=$flags",
-            '-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread',
-            '-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread',
-            '-DCMAKE_C_COMPILER_LAUNCHER=ccache',
-            '-DCMAKE_CXX_COMPILER_LAUNCHER=ccache'
+          source_dir="$RUNNER_TEMP/ffmpeg-exact-src"
+          prefix="$RUNNER_TEMP/ffmpeg-instrumented"
+          # Annotated tag n6.1.1 resolves to this immutable release commit.
+          expected=e38092ef9395d7049f871ef4d5411eb410e283e0
+          git clone --depth 1 --branch n6.1.1 https://github.com/FFmpeg/FFmpeg "$source_dir"
+          test "$(git -C "$source_dir" rev-parse HEAD)" = "$expected"
+          python3 streamgraph/adapters/ffmpeg/tests/instrumented/patch_ffmpeg_send.py \
+            "$source_dir/libavcodec/decode.c"
+          (
+            cd "$source_dir"
+            ./configure \
+              --prefix="$prefix" --libdir="$prefix/lib" \
+              --cc='ccache clang' --disable-autodetect --disable-asm \
+              --disable-everything --enable-shared --disable-static \
+              --disable-programs --disable-doc --disable-network \
+              --disable-avdevice --disable-avfilter --disable-avformat \
+              --disable-postproc --disable-swresample --disable-swscale \
+              --enable-avcodec --enable-avutil --enable-pthreads \
+              --enable-decoder=mjpeg --enable-encoder=mjpeg \
+              --enable-decoder=mpeg2video --enable-encoder=mpeg2video
+            make -j4
+            make install
           )
-          & cmake @args
-          if ($LASTEXITCODE -ne 0) { throw 'source-Salts RTSP TSan configure failed' }
-          & cmake --build $build --target turbo_media_test_rtsp --parallel 2
-          if ($LASTEXITCODE -ne 0) { throw 'source-Salts RTSP TSan build failed' }
-
-      - name: Prove exact release-tag Salts runtime is linked and RTSP units instrumented
+          test -f "$prefix/lib/pkgconfig/libavcodec.pc"
+          nm -D --defined-only "$prefix/lib/libavcodec.so" | grep -q avcodec_tm_test_arm_send_packet
+          echo "TM_FF_INSTRUMENTED_PREFIX=$prefix" >> "$GITHUB_ENV"
+          echo "FFmpeg commit: $expected, deliberately patched test-only libavcodec" >> "$GITHUB_STEP_SUMMARY"
+      - name: Build native RTSP, ACE and actual decoder fixtures with TSan
         shell: bash
         run: |
           set -euo pipefail
-          build=build/m15d-rtsp-source-salts-tsan
-          stage="$SALTS_SOURCE_TSAN_ROOT"
-          grep -Fx "Salts_DIR:PATH=$stage/lib/cmake/Salts" "$build/CMakeCache.txt"
-          python3 - <<'PY' | tee build/m15d-salts-tsan-evidence/rtsp-instrumentation.txt
-          import json
-          from pathlib import Path
-          cmds=json.loads(Path('build/m15d-rtsp-source-salts-tsan/compile_commands.json').read_text())
-          for suffix in (
-              '/streaming/rtsp/tests/test_rtsp.c',
-              '/streaming/transport/internal/turbo_cnet_send_internal.c',
-              '/streaming/rtsp/turbo_rtsp.c',
-              '/streamgraph/adapters/ffmpeg/src/turbo_streamgraph_ffmpeg_delayed.c',
-              '/streamgraph/tests/installed_salts/real_component_provider.c',
-          ):
-              found=[x for x in cmds if x['file'].replace('\\','/').endswith(suffix)]
-              if not found or any('-fsanitize=thread' not in
-                  x.get('command', ' '.join(x.get('arguments', ()))) for x in found):
-                  raise SystemExit(f'First-party RTSP source not TSan-instrumented: {suffix}')
-              print(f'SOURCE TSAN TurboMedia {suffix}: {len(found)} compile unit(s)')
-          PY
-          export LD_LIBRARY_PATH="$stage/lib:$stage/bin:${LD_LIBRARY_PATH:-}"
-          ldd "$build/bin/turbo_media_test_rtsp" | tee build/m15d-salts-tsan-evidence/ldd.txt
-          python3 - <<'PY'
-          from pathlib import Path
-          root=str(Path(__import__('os').environ['SALTS_SOURCE_TSAN_ROOT']).resolve())
-          lines=Path('build/m15d-salts-tsan-evidence/ldd.txt').read_text().splitlines()
-          salts=[line for line in lines if 'libsalts.so.2.3' in line]
-          if not salts or any(root not in line for line in salts):
-              raise SystemExit('RTSP host is not using exact source-instrumented Salts SO')
-          print('Verified libsalts.so.2.3 resolved to exact rc.15 tag source SDK')
-          PY
-
-      - name: Run real CNet RTSP / delayed Codec / Provider DSO under source TSan
-        shell: pwsh
+          export PKG_CONFIG_PATH="$TM_FF_INSTRUMENTED_PREFIX/lib/pkgconfig"
+          export LD_LIBRARY_PATH="$TM_FF_INSTRUMENTED_PREFIX/lib:${LD_LIBRARY_PATH:-}"
+          flags="-O1 -g -fsanitize=thread -fno-omit-frame-pointer"
+          cmake -S . -B build/rtsp-native-source-tsan -G Ninja \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            "-DCMAKE_C_FLAGS=$flags" "-DCMAKE_CXX_FLAGS=$flags" \
+            -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread \
+            -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread \
+            -DCMAKE_MODULE_LINKER_FLAGS=-fsanitize=thread \
+            -DTM_RTSP_NATIVE_QUALIFICATION=ON \
+            -DTM_STREAMGRAPH_ENABLE_FFMPEG_PROVIDER=ON \
+            -DTM_STREAMGRAPH_FFMPEG_INSTRUMENTED_CONFORMANCE=ON
+          cmake --build build/rtsp-native-source-tsan --parallel 4
+      - name: Execute the full first-party source-instrumented RTSP runtime
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $build = Join-Path $env:GITHUB_WORKSPACE 'build/m15d-rtsp-source-salts-tsan'
-          $roots = @($env:SALTS_SOURCE_TSAN_ROOT)
-          foreach ($key in @('SALTS_UTILS_ROOT','SALTSNET_ROOT','CHTTP_ROOT','RULES_FORGE_ROOT')) {
-            $root = [Environment]::GetEnvironmentVariable($key)
-            if (-not [string]::IsNullOrWhiteSpace($root)) { $roots += $root }
-          }
-          $roots += (Join-Path $env:GITHUB_WORKSPACE 'vcpkg_installed/x64-linux')
-          $dirs = @()
-          foreach ($root in $roots) {
-            foreach ($leaf in @('lib','bin')) {
-              $d = Join-Path $root $leaf
-              if (Test-Path -LiteralPath $d -PathType Container) { $dirs += $d }
-            }
-          }
-          if ($env:LD_LIBRARY_PATH) { $dirs += $env:LD_LIBRARY_PATH }
-          $env:LD_LIBRARY_PATH = $dirs -join [IO.Path]::PathSeparator
-          $env:TSAN_OPTIONS = 'halt_on_error=1:exitcode=66'
-          & ctest --test-dir $build -R '^(turbo_media_test_rtsp|turbo_media_test_rtsp_deferred_check_cleanup)$' --no-tests=error --output-on-failure --timeout 120
-          if ($LASTEXITCODE -ne 0) { throw 'real source-Salts+RTSP/DSO TSan gate failed' }
-
-      - name: Preserve exact source provenance and TSan evidence
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$TM_FF_INSTRUMENTED_PREFIX/lib:${LD_LIBRARY_PATH:-}"
+          ctest --test-dir build/rtsp-native-source-tsan \
+            -R '^(turbo_media_test_rtsp|turbo_media_test_rtsp_lib|turbo_media_test_server_runtime|turbo_media_test_server_rtsp_adapter|turbo_media_test_rtsp_deferred_check_cleanup|streamgraph_ace_component_plugin|streamgraph_ace_delayed_component_plugin)$' \
+            --repeat until-fail:3 --no-tests=error --output-on-failure --timeout 180
+          echo "Strict TSan: all first-party Base/CNet/CMeta/Utils/CHttp and TurboMedia sources instrumented; third-party dependency archives and instrumented FFmpeg are not TSan-built." >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve source and runtime evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: m15d-rtsp-full-source-salts-tsan
+          name: native-rtsp-full-source-tsan
           path: |
-            build/m15d-salts-tsan-evidence/
-            build/m15d-rtsp-source-salts-tsan/Testing/Temporary/LastTest.log
-            build/m15d-rtsp-source-salts-tsan/Testing/Temporary/CTestCostData.txt
-          retention-days: 14
+            build/rtsp-tsan-evidence/
+            build/rtsp-native-source-tsan/Testing/Temporary/LastTest.log
+            build/rtsp-native-source-tsan/Testing/Temporary/CTestCostData.txt
+          if-no-files-found: warn

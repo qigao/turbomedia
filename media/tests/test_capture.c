@@ -97,19 +97,12 @@ suite("捕获设备枚举") {
             check_true(devices[i].name[0] != '\0');
             check_true(devices[i].id[0] != '\0');
             check_true(devices[i].index >= 0);
+            check_true(devices[i].is_default == 0 || devices[i].is_default == 1);
         }
-        
-        /* 应该至少有一个默认设备（如果有设备） */
-        if (count > 0) {
-            int has_default = 0;
-            for (int i = 0; i < count; i++) {
-                if (devices[i].is_default) {
-                    has_default = 1;
-                    break;
-                }
-            }
-            check_true(has_default || count == 0);
-        }
+
+        /* A device list does not imply a usable default input. Salts::Media
+         * reports the backend's isDefault flag, including headless hosts
+         * with only enumerated ALSA names. Never invent a default device. */
     }
     
     it("应该枚举可用的视频输入设备") {
@@ -437,10 +430,9 @@ suite("捕获设备错误处理") {
         /* 不存在的设备ID */
         capture_t *capture = audio_capture_create("non-existent-device-id", &config);
         
-        /* 应该失败或使用默认设备 */
-        if (capture) {
-            capture_destroy(capture);
-        }
+        /* Salts::Media requires an exact match for a non-empty device ID. */
+        check_null(capture);
+        if (capture) capture_destroy(capture);
     }
     
     it("应该支持并发创建多个捕获实例") {

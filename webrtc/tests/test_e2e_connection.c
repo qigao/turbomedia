@@ -17,6 +17,7 @@
 #include <threads/threads.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdatomic.h>
 
 #define TEST_TIMEOUT_MS 30000
 #define MESSAGE_COUNT 10
@@ -27,43 +28,37 @@ typedef struct {
     turbo_dc_context_t *ctx_a;
     turbo_dc_peer_t *peer_a;
     ice_integration_ctx_t *ice_a;
-    turbo_dc_channel_t *channel_a;
     turbo_media_context_t *media_a;
     
     /* Peer B (answerer) */
     turbo_dc_context_t *ctx_b;
     turbo_dc_peer_t *peer_b;
     ice_integration_ctx_t *ice_b;
-    turbo_dc_channel_t *channel_b;
     
     /* Credentials exchange */
     char ufrag_a[32], pwd_a[64];
     char ufrag_b[32], pwd_b[64];
     char candidates_a[ICE_MAX_CANDIDATES][TEST_CANDIDATE_CAPACITY];
     char candidates_b[ICE_MAX_CANDIDATES][TEST_CANDIDATE_CAPACITY];
-    int candidate_count_a;
-    int candidate_count_b;
-    
-    /* State */
-    int gathering_complete_a;
-    int gathering_complete_b;
-    int ice_connected_a;
-    int ice_connected_b;
-    int dtls_connected_a;
-    int dtls_connected_b;
-    int channel_open_a;
-    int channel_open_b;
-    
-    /* Messaging */
-    int messages_sent_a;
-    int messages_received_b;
-    int messages_sent_b;
-    int messages_received_a;
-    
-    /* Test result */
-    int test_complete;
-    int test_passed;
-    char error_message[256];
+    /* Each ICE owner publishes its candidate bytes before the count.
+     * The controller exchanges candidates only after gathering completes. */
+    atomic_int candidate_count_a;
+    atomic_int candidate_count_b;
+
+    /* DataChannel and ICE callbacks run on different native owners. */
+    atomic_int ice_connected_a;
+    atomic_int ice_connected_b;
+    atomic_int dtls_connected_a;
+    atomic_int dtls_connected_b;
+    atomic_int channel_open_a;
+    atomic_int channel_open_b;
+    atomic_int messages_sent_a;
+    atomic_int messages_received_b;
+    atomic_int messages_sent_b;
+    atomic_int messages_received_a;
+
+    /* First failure is sticky; callbacks never write shared string storage. */
+    _Atomic(const char *) error_reason;
 } e2e_test_ctx_t;
 
 static e2e_test_ctx_t g_ctx;
@@ -73,18 +68,30 @@ static e2e_test_ctx_t g_ctx;
  * ============================================================================ */
 
 static void fail_test(const char *reason) {
-    snprintf(g_ctx.error_message, sizeof(g_ctx.error_message), "%s", reason);
-    g_ctx.test_complete = 1;
-    g_ctx.test_passed = 0;
+    const char *expected = NULL;
+    atomic_compare_exchange_strong(&g_ctx.error_reason, &expected, reason);
 }
 
-static void check_test_completion(void) {
-    /* Test passes when both peers exchange messages */
-    if (g_ctx.messages_received_a >= MESSAGE_COUNT &&
-        g_ctx.messages_received_b >= MESSAGE_COUNT) {
-        g_ctx.test_complete = 1;
-        g_ctx.test_passed = 1;
+static int messages_complete(void) {
+    return atomic_load(&g_ctx.messages_sent_a) >= MESSAGE_COUNT &&
+           atomic_load(&g_ctx.messages_sent_b) >= MESSAGE_COUNT &&
+           atomic_load(&g_ctx.messages_received_a) >= MESSAGE_COUNT &&
+           atomic_load(&g_ctx.messages_received_b) >= MESSAGE_COUNT;
+}
+
+static void publish_candidate(char candidates[][TEST_CANDIDATE_CAPACITY],
+                              atomic_int *count, const char *sdp) {
+    const int i = atomic_load(count);
+    if (i >= ICE_MAX_CANDIDATES) {
+        fail_test("ICE candidate capacity exceeded");
+        return;
     }
+    const int n = snprintf(candidates[i], TEST_CANDIDATE_CAPACITY, "%s", sdp);
+    if (n < 0 || n >= TEST_CANDIDATE_CAPACITY) {
+        fail_test("ICE candidate exceeds fixture capacity");
+        return;
+    }
+    atomic_store(count, i + 1);
 }
 
 /* ============================================================================
@@ -100,26 +107,12 @@ static void on_message_b(turbo_dc_channel_t *channel, const void *data, size_t l
 
 static void on_candidate_a(const char *candidate_sdp, void *user_data) {
     (void)user_data;
-    
-    printf("Peer A candidate: %s\n", candidate_sdp);
-    
-    if (g_ctx.candidate_count_a < ICE_MAX_CANDIDATES) {
-        snprintf(g_ctx.candidates_a[g_ctx.candidate_count_a],
-                 TEST_CANDIDATE_CAPACITY, "%s", candidate_sdp);
-        g_ctx.candidate_count_a++;
-    }
+    publish_candidate(g_ctx.candidates_a, &g_ctx.candidate_count_a, candidate_sdp);
 }
 
 static void on_candidate_b(const char *candidate_sdp, void *user_data) {
     (void)user_data;
-    
-    printf("Peer B candidate: %s\n", candidate_sdp);
-    
-    if (g_ctx.candidate_count_b < ICE_MAX_CANDIDATES) {
-        snprintf(g_ctx.candidates_b[g_ctx.candidate_count_b],
-                 TEST_CANDIDATE_CAPACITY, "%s", candidate_sdp);
-        g_ctx.candidate_count_b++;
-    }
+    publish_candidate(g_ctx.candidates_b, &g_ctx.candidate_count_b, candidate_sdp);
 }
 
 static void on_ice_state_a(ice_state_t state, void *user_data) {
@@ -150,35 +143,8 @@ static void on_ice_state_b(ice_state_t state, void *user_data) {
     }
 }
 
-static void on_gathering_complete_a(salts_ice_agent_t *agent,
-                                     ice_gathering_state_t state, void *user_data) {
-    (void)agent;
-    (void)user_data;
-    
-    if (state == ICE_GATHERING_COMPLETE) {
-        g_ctx.gathering_complete_a = 1;
-        
-        /* Signal end of candidates to peer B */
-        if (g_ctx.ice_b) {
-            ice_integration_end_of_candidates(g_ctx.ice_b);
-        }
-    }
-}
-
-static void on_gathering_complete_b(salts_ice_agent_t *agent,
-                                     ice_gathering_state_t state, void *user_data) {
-    (void)agent;
-    (void)user_data;
-    
-    if (state == ICE_GATHERING_COMPLETE) {
-        g_ctx.gathering_complete_b = 1;
-        
-        /* Signal end of candidates to peer A */
-        if (g_ctx.ice_a) {
-            ice_integration_end_of_candidates(g_ctx.ice_a);
-        }
-    }
-}
+/* Candidate exchange is performed by the controller after both owner
+ * gathering operations complete, never synchronously from an ICE callback. */
 
 /* ============================================================================
  * DataChannel Callbacks
@@ -194,12 +160,15 @@ static void on_peer_state_a(turbo_dc_peer_t *peer, turbo_dc_state_t old_state,
         g_ctx.dtls_connected_a = 1;
         
         /* Create and open channel */
-        g_ctx.channel_a = turbo_dc_channel_create(g_ctx.peer_a, "test-channel", NULL);
-        if (g_ctx.channel_a) {
-            turbo_dc_channel_on_open(g_ctx.channel_a, on_channel_open_a);
-            turbo_dc_channel_on_message(g_ctx.channel_a, on_message_a);
-            turbo_dc_channel_open(g_ctx.channel_a);
+        turbo_dc_channel_t *channel = turbo_dc_channel_create(peer, "test-channel", NULL);
+        if (!channel) {
+            fail_test("DataChannel creation failed on peer A");
+            return;
         }
+        turbo_dc_channel_on_open(channel, on_channel_open_a);
+        turbo_dc_channel_on_message(channel, on_message_a);
+        if (turbo_dc_channel_open(channel) != 0)
+            fail_test("DataChannel open failed on peer A");
     } else if (new_state == TURBO_DC_STATE_FAILED) {
         fail_test("DTLS failed on peer A");
     }
@@ -227,8 +196,11 @@ static void on_channel_open_a(turbo_dc_channel_t *channel, void *user_data) {
     for (int i = 0; i < MESSAGE_COUNT; i++) {
         char msg[64];
         snprintf(msg, sizeof(msg), "Hello from A #%d", i);
-        turbo_dc_channel_send(channel, msg, strlen(msg), 0);
-        g_ctx.messages_sent_a++;
+        if (turbo_dc_channel_send(channel, msg, strlen(msg), 0) != 0) {
+            fail_test("DataChannel send failed on peer A");
+            return;
+        }
+        atomic_fetch_add(&g_ctx.messages_sent_a, 1);
     }
 }
 
@@ -241,8 +213,11 @@ static void on_channel_open_b(turbo_dc_channel_t *channel, void *user_data) {
     for (int i = 0; i < MESSAGE_COUNT; i++) {
         char msg[64];
         snprintf(msg, sizeof(msg), "Hello from B #%d", i);
-        turbo_dc_channel_send(channel, msg, strlen(msg), 0);
-        g_ctx.messages_sent_b++;
+        if (turbo_dc_channel_send(channel, msg, strlen(msg), 0) != 0) {
+            fail_test("DataChannel send failed on peer B");
+            return;
+        }
+        atomic_fetch_add(&g_ctx.messages_sent_b, 1);
     }
 }
 
@@ -252,17 +227,15 @@ static void on_message_a(turbo_dc_channel_t *channel, const void *data,
     (void)is_binary;
     (void)user_data;
     
-    g_ctx.messages_received_a++;
-    
-    /* Verify message format */
+    const int index = atomic_load(&g_ctx.messages_received_a);
     char expected[64];
-    snprintf(expected, sizeof(expected), "Hello from B #%d", g_ctx.messages_received_a - 1);
-    
-    if (len != strlen(expected) || memcmp(data, expected, len) != 0) {
+    snprintf(expected, sizeof(expected), "Hello from B #%d", index);
+    if (is_binary || index >= MESSAGE_COUNT ||
+        len != strlen(expected) || memcmp(data, expected, len) != 0) {
         fail_test("Message content mismatch on peer A");
+        return;
     }
-    
-    check_test_completion();
+    atomic_fetch_add(&g_ctx.messages_received_a, 1);
 }
 
 static void on_message_b(turbo_dc_channel_t *channel, const void *data,
@@ -271,17 +244,15 @@ static void on_message_b(turbo_dc_channel_t *channel, const void *data,
     (void)is_binary;
     (void)user_data;
     
-    g_ctx.messages_received_b++;
-    
-    /* Verify message format */
+    const int index = atomic_load(&g_ctx.messages_received_b);
     char expected[64];
-    snprintf(expected, sizeof(expected), "Hello from A #%d", g_ctx.messages_received_b - 1);
-    
-    if (len != strlen(expected) || memcmp(data, expected, len) != 0) {
+    snprintf(expected, sizeof(expected), "Hello from A #%d", index);
+    if (is_binary || index >= MESSAGE_COUNT ||
+        len != strlen(expected) || memcmp(data, expected, len) != 0) {
         fail_test("Message content mismatch on peer B");
+        return;
     }
-    
-    check_test_completion();
+    atomic_fetch_add(&g_ctx.messages_received_b, 1);
 }
 
 static void on_incoming_channel_b(turbo_dc_peer_t *peer, turbo_dc_channel_t *channel,
@@ -289,9 +260,7 @@ static void on_incoming_channel_b(turbo_dc_peer_t *peer, turbo_dc_channel_t *cha
     (void)peer;
     (void)user_data;
     
-    g_ctx.channel_b = channel;
-    
-    /* Set callbacks */
+    /* The peer owns the channel; this callback borrows it only on owner. */
     turbo_dc_channel_on_open(channel, on_channel_open_b);
     turbo_dc_channel_on_message(channel, on_message_b);
 }
@@ -302,19 +271,24 @@ static void on_incoming_channel_b(turbo_dc_peer_t *peer, turbo_dc_channel_t *cha
 
 void setUp(void) {
     memset(&g_ctx, 0, sizeof(g_ctx));
+    atomic_init(&g_ctx.candidate_count_a, 0);
+    atomic_init(&g_ctx.candidate_count_b, 0);
+    atomic_init(&g_ctx.ice_connected_a, 0);
+    atomic_init(&g_ctx.ice_connected_b, 0);
+    atomic_init(&g_ctx.dtls_connected_a, 0);
+    atomic_init(&g_ctx.dtls_connected_b, 0);
+    atomic_init(&g_ctx.channel_open_a, 0);
+    atomic_init(&g_ctx.channel_open_b, 0);
+    atomic_init(&g_ctx.messages_sent_a, 0);
+    atomic_init(&g_ctx.messages_sent_b, 0);
+    atomic_init(&g_ctx.messages_received_a, 0);
+    atomic_init(&g_ctx.messages_received_b, 0);
+    atomic_init(&g_ctx.error_reason, NULL);
 }
 
 void tearDown(void) {
-    /* Cleanup channels */
-    if (g_ctx.channel_a) {
-        turbo_dc_channel_close(g_ctx.channel_a);
-        g_ctx.channel_a = NULL;
-    }
-    if (g_ctx.channel_b) {
-        turbo_dc_channel_close(g_ctx.channel_b);
-        g_ctx.channel_b = NULL;
-    }
-
+    /* No borrowed channel pointer crosses the owner boundary. Peer close
+     * and destroy drain the actual channel/DTLS/SCTP resources. */
     if (g_ctx.media_a) {
         turbo_media_destroy(g_ctx.media_a);
         g_ctx.media_a = NULL;
@@ -393,9 +367,11 @@ void test_e2e_p2p_connection(void) {
     };
     g_ctx.ctx_a = turbo_dc_context_create(&config_a);
     check_not_null(g_ctx.ctx_a);
+    if (!g_ctx.ctx_a) return;
     
     g_ctx.peer_a = turbo_dc_peer_create(g_ctx.ctx_a, NULL, 0, NULL);
     check_not_null(g_ctx.peer_a);
+    if (!g_ctx.peer_a) return;
     
     turbo_dc_peer_on_state(g_ctx.peer_a, on_peer_state_a);
     
@@ -406,9 +382,11 @@ void test_e2e_p2p_connection(void) {
     };
     g_ctx.ctx_b = turbo_dc_context_create(&config_b);
     check_not_null(g_ctx.ctx_b);
+    if (!g_ctx.ctx_b) return;
     
     g_ctx.peer_b = turbo_dc_peer_create(g_ctx.ctx_b, NULL, 0, NULL);
     check_not_null(g_ctx.peer_b);
+    if (!g_ctx.peer_b) return;
     
     turbo_dc_peer_on_state(g_ctx.peer_b, on_peer_state_b);
     turbo_dc_peer_on_channel(g_ctx.peer_b, on_incoming_channel_b);
@@ -420,6 +398,7 @@ void test_e2e_p2p_connection(void) {
         NULL, NULL, NULL, 0
     );
     check_not_null(g_ctx.ice_a);
+    if (!g_ctx.ice_a) return;
     
     g_ctx.ice_b = ice_integration_create(
         g_ctx.peer_b, NULL,
@@ -427,6 +406,7 @@ void test_e2e_p2p_connection(void) {
         NULL, NULL, NULL, 0
     );
     check_not_null(g_ctx.ice_b);
+    if (!g_ctx.ice_b) return;
     
     /* Enable loopback candidates for local testing */
     ice_integration_set_allow_loopback(g_ctx.ice_a, 1);
@@ -438,60 +418,85 @@ void test_e2e_p2p_connection(void) {
     ice_integration_on_state_change(g_ctx.ice_a, on_ice_state_a, NULL);
     ice_integration_on_state_change(g_ctx.ice_b, on_ice_state_b, NULL);
     
-    /* Exchange credentials */
-    ice_integration_get_local_credentials(g_ctx.ice_a, g_ctx.ufrag_a, 
+    /* Exchange credentials and certificate fingerprints before admission. */
+    int rc = ice_integration_get_local_credentials(g_ctx.ice_a, g_ctx.ufrag_a,
                                           sizeof(g_ctx.ufrag_a), g_ctx.pwd_a, sizeof(g_ctx.pwd_a));
-    ice_integration_get_local_credentials(g_ctx.ice_b, g_ctx.ufrag_b,
+    check_equal(rc, 0);
+    if (rc != 0) return;
+    rc = ice_integration_get_local_credentials(g_ctx.ice_b, g_ctx.ufrag_b,
                                           sizeof(g_ctx.ufrag_b), g_ctx.pwd_b, sizeof(g_ctx.pwd_b));
-    
-    ice_integration_set_remote_credentials(g_ctx.ice_a, g_ctx.ufrag_b, g_ctx.pwd_b);
-    ice_integration_set_remote_credentials(g_ctx.ice_b, g_ctx.ufrag_a, g_ctx.pwd_a);
-    
-    /* Exchange fingerprints */
+    check_equal(rc, 0);
+    if (rc != 0) return;
+    rc = ice_integration_set_remote_credentials(g_ctx.ice_a, g_ctx.ufrag_b, g_ctx.pwd_b);
+    check_equal(rc, 0);
+    if (rc != 0) return;
+    rc = ice_integration_set_remote_credentials(g_ctx.ice_b, g_ctx.ufrag_a, g_ctx.pwd_a);
+    check_equal(rc, 0);
+    if (rc != 0) return;
+
     char fp_hash_a[32], fp_a[128];
     char fp_hash_b[32], fp_b[128];
-    turbo_dc_context_get_local_fingerprint(g_ctx.ctx_a, fp_hash_a, sizeof(fp_hash_a), 
+    rc = turbo_dc_context_get_local_fingerprint(g_ctx.ctx_a, fp_hash_a, sizeof(fp_hash_a),
                                            fp_a, sizeof(fp_a));
-    turbo_dc_context_get_local_fingerprint(g_ctx.ctx_b, fp_hash_b, sizeof(fp_hash_b),
+    check_equal(rc, 0);
+    if (rc != 0) return;
+    rc = turbo_dc_context_get_local_fingerprint(g_ctx.ctx_b, fp_hash_b, sizeof(fp_hash_b),
                                            fp_b, sizeof(fp_b));
-    
-    turbo_dc_peer_set_remote_fingerprint(g_ctx.peer_a, fp_hash_b, fp_b);
-    turbo_dc_peer_set_remote_fingerprint(g_ctx.peer_b, fp_hash_a, fp_a);
-    
+    check_equal(rc, 0);
+    if (rc != 0) return;
+    rc = turbo_dc_peer_set_remote_fingerprint(g_ctx.peer_a, fp_hash_b, fp_b);
+    check_equal(rc, 0);
+    if (rc != 0) return;
+    rc = turbo_dc_peer_set_remote_fingerprint(g_ctx.peer_b, fp_hash_a, fp_a);
+    check_equal(rc, 0);
+    if (rc != 0) return;
+
     /* Gather sequentially so synchronous candidate callbacks never create a
      * cross-owner AB/BA wait in this single-process test harness. */
-    check_equal(ice_integration_start_gathering(g_ctx.ice_a), 0);
+    fprintf(stderr, "WebRTC E2E: gather peer A\n");
+    rc = ice_integration_start_gathering(g_ctx.ice_a);
+    check_equal(rc, 0);
+    if (rc != 0) return;
     while (!ice_integration_is_gathering_complete(g_ctx.ice_a) &&
-           monotonic_ms() < deadline) {
+           !atomic_load(&g_ctx.error_reason) && monotonic_ms() < deadline) {
         sleep_ms(1);
     }
     check_true(ice_integration_is_gathering_complete(g_ctx.ice_a));
+    if (!ice_integration_is_gathering_complete(g_ctx.ice_a)) return;
 
-    check_equal(ice_integration_start_gathering(g_ctx.ice_b), 0);
+    fprintf(stderr, "WebRTC E2E: gather peer B\n");
+    rc = ice_integration_start_gathering(g_ctx.ice_b);
+    check_equal(rc, 0);
+    if (rc != 0) return;
     while (!ice_integration_is_gathering_complete(g_ctx.ice_b) &&
-           monotonic_ms() < deadline) {
+           !atomic_load(&g_ctx.error_reason) && monotonic_ms() < deadline) {
         sleep_ms(1);
     }
     check_true(ice_integration_is_gathering_complete(g_ctx.ice_b));
+    if (!ice_integration_is_gathering_complete(g_ctx.ice_b)) return;
 
-    for (int i = 0; i < g_ctx.candidate_count_a; ++i) {
-        check_equal(
-            ice_integration_add_remote_candidate(
-                g_ctx.ice_b, g_ctx.candidates_a[i]),
-            0);
+    const int count_a = atomic_load(&g_ctx.candidate_count_a);
+    const int count_b = atomic_load(&g_ctx.candidate_count_b);
+    check_true(count_a > 0 && count_b > 0);
+    if (count_a <= 0 || count_b <= 0) return;
+    fprintf(stderr, "WebRTC E2E: exchange candidates (%d, %d)\n", count_a, count_b);
+    for (int i = 0; i < count_a; ++i) {
+        rc = ice_integration_add_remote_candidate(g_ctx.ice_b, g_ctx.candidates_a[i]);
+        check_equal(rc, 0);
+        if (rc != 0) return;
     }
-    for (int i = 0; i < g_ctx.candidate_count_b; ++i) {
-        check_equal(
-            ice_integration_add_remote_candidate(
-                g_ctx.ice_a, g_ctx.candidates_b[i]),
-            0);
+    for (int i = 0; i < count_b; ++i) {
+        rc = ice_integration_add_remote_candidate(g_ctx.ice_a, g_ctx.candidates_b[i]);
+        check_equal(rc, 0);
+        if (rc != 0) return;
     }
     ice_integration_end_of_candidates(g_ctx.ice_a);
     ice_integration_end_of_candidates(g_ctx.ice_b);
     
-    /* Set channel callbacks */
-    /* Run event loop until test completes */
-    while (!g_ctx.test_complete) {
+    fprintf(stderr, "WebRTC E2E: ICE checks / DTLS / SCTP / messages\n");
+    /* Completion is observed by the controller only after both directions'
+     * successful sends and verified receives have been published. */
+    while (!atomic_load(&g_ctx.error_reason) && !messages_complete()) {
         turbo_dc_peer_poll(g_ctx.peer_a);
         turbo_dc_peer_poll(g_ctx.peer_b);
         ice_integration_poll(g_ctx.ice_a);
@@ -504,21 +509,24 @@ void test_e2e_p2p_connection(void) {
         sleep_ms(10);
     }
     
-    /* Verify test passed */
-    if (!g_ctx.test_passed) {
-        check(0, "%s", (g_ctx.error_message));
+    const char *reason = atomic_load(&g_ctx.error_reason);
+    if (reason) {
+        check(0, "%s", reason);
+        return;
     }
+    check_true(messages_complete());
+    if (!messages_complete()) return;
     
-    check_true(g_ctx.ice_connected_a);
-    check_true(g_ctx.ice_connected_b);
-    check_true(g_ctx.dtls_connected_a);
-    check_true(g_ctx.dtls_connected_b);
-    check_true(g_ctx.channel_open_a);
-    check_true(g_ctx.channel_open_b);
-    check_equal(g_ctx.messages_sent_a, MESSAGE_COUNT);
-    check_equal(g_ctx.messages_sent_b, MESSAGE_COUNT);
-    check_equal(g_ctx.messages_received_a, MESSAGE_COUNT);
-    check_equal(g_ctx.messages_received_b, MESSAGE_COUNT);
+    check_true(atomic_load(&g_ctx.ice_connected_a));
+    check_true(atomic_load(&g_ctx.ice_connected_b));
+    check_true(atomic_load(&g_ctx.dtls_connected_a));
+    check_true(atomic_load(&g_ctx.dtls_connected_b));
+    check_true(atomic_load(&g_ctx.channel_open_a));
+    check_true(atomic_load(&g_ctx.channel_open_b));
+    check_equal(atomic_load(&g_ctx.messages_sent_a), MESSAGE_COUNT);
+    check_equal(atomic_load(&g_ctx.messages_sent_b), MESSAGE_COUNT);
+    check_equal(atomic_load(&g_ctx.messages_received_a), MESSAGE_COUNT);
+    check_equal(atomic_load(&g_ctx.messages_received_b), MESSAGE_COUNT);
 
     {
         turbo_media_track_config_t track_config = {
@@ -540,10 +548,16 @@ void test_e2e_p2p_connection(void) {
 
         g_ctx.media_a = turbo_media_create(g_ctx.peer_a, NULL);
         check_not_null(g_ctx.media_a);
-        check_equal((int)(turbo_media_setup_srtp(g_ctx.media_a)), (int)(0));
+        if (!g_ctx.media_a) return;
+        rc = turbo_media_setup_srtp(g_ctx.media_a);
+        check_equal(rc, 0);
+        if (rc != 0) return;
         track = turbo_media_add_track(g_ctx.media_a, &track_config);
         check_not_null(track);
-        check_equal((int)(turbo_media_track_start(track)), (int)(0));
+        if (!track) return;
+        rc = turbo_media_track_start(track);
+        check_equal(rc, 0);
+        if (rc != 0) return;
         check_equal((int)(turbo_media_track_send_rtp_packet(track, rtp_packet, sizeof(rtp_packet))), (int)(0));
     }
 }

@@ -9,37 +9,37 @@
  * Linux-only opt-in test fixture. Provider ABI is test-owned and not yet a
  * production RTSP Codec Provider API.
  */
-#include <salts/component_plugin.h>
+#include <cmeta/service_host.h>
 #include <cnet/cnet.h>
 #include <pthread.h>
 #include "provider_contract.h"
 
 typedef struct rtsp_mpv_gen_fixture {
-    salts_component_plugin_generation generation;
-    salts_component_deployment deployments[1];
-    salts_component_instance instances[1];
-    salts_component_dependency dependencies[1];
+    salts_service_host_generation generation;
+    salts_configurator_deployment deployments[1];
+    salts_configurator_instance instances[1];
+    salts_configurator_dependency dependencies[1];
     size_t order[1];
-    salts_component_plugin_module modules[1];
+    salts_service_host_module modules[1];
 } rtsp_mpv_gen_fixture;
 
-static salts_component_plugin_status rtsp_mpv_build_generation(
+static salts_service_host_status rtsp_mpv_build_generation(
     rtsp_mpv_gen_fixture *f,uint64_t id,cmeta_plugin_registry *r,
     cmeta_plugin_ref ref) {
-    const salts_component_plugin_generation_storage storage={
+    const salts_service_host_generation_storage storage={
         f->deployments,1u,f->instances,1u,f->dependencies,1u,
         f->order,1u,f->modules,1u};
-    const salts_component_plugin_source src={
+    const salts_service_host_source src={
         ref,TM_TEST_PROVIDER_EXPORT_ID,NULL,NULL};
-    return salts_component_plugin_generation_build(
+    return salts_service_host_generation_build(
         &f->generation,id,r,&storage,NULL,0u,&src,1u,NULL,0u);
 }
 static tm_test_provider rtsp_mpv_find_dso_service(
-    salts_component_plugin_scope *scope) {
-    salts_component_service s;
+    salts_service_host_scope *scope) {
+    salts_configurator_service s;
     tm_test_provider service=tm_test_provider_bind(NULL,NULL);
-    check_equal(salts_component_plugin_scope_find_service(
-        scope,tm_test_provider_interface(),&s),SALTS_COMPONENT_PLUGIN_OK);
+    check_equal(salts_service_host_scope_find_service(
+        scope,tm_test_provider_interface(),&s),SALTS_SERVICE_HOST_OK);
     check_equal(tm_test_provider_borrow_from_object(
         s.object,s.interfaces,&service),CMETA_OK);
     return service;
@@ -204,10 +204,10 @@ static void rtsp_test_mpeg2_real_rtp_to_salts_generation(void) {
     cmeta_plugin_registry registry={0};
     cmeta_plugin_ref ref101={0},ref102={0};
     rtsp_mpv_gen_fixture gen101={0},gen102={0};
-    salts_component_plugin_runtime runtime=SALTS_COMPONENT_PLUGIN_RUNTIME_INIT;
-    salts_component_plugin_generation *prior=NULL;
-    salts_component_plugin_scope scope101=SALTS_COMPONENT_PLUGIN_SCOPE_INIT;
-    salts_component_plugin_scope scope102=SALTS_COMPONENT_PLUGIN_SCOPE_INIT;
+    salts_service_host_runtime runtime=SALTS_SERVICE_HOST_RUNTIME_INIT;
+    salts_service_host_generation *prior=NULL;
+    salts_service_host_scope scope101=SALTS_SERVICE_HOST_SCOPE_INIT;
+    salts_service_host_scope scope102=SALTS_SERVICE_HOST_SCOPE_INIT;
     tm_test_provider service101,service102;
     tm_test_instance_request first={sizeof(first),19501u,101u};
     tm_test_instance_request second={sizeof(second),19502u,102u};
@@ -248,15 +248,15 @@ static void rtsp_test_mpeg2_real_rtp_to_salts_generation(void) {
     check_equal(cmeta_plugin_registry_load(&registry,path102,&ref102),CMETA_PLUGIN_OK);
     check_equal(cmeta_plugin_registry_start(&registry,ref102),CMETA_PLUGIN_OK);
     check_equal(rtsp_mpv_build_generation(&gen101,101u,&registry,ref101),
-                SALTS_COMPONENT_PLUGIN_OK);
+                SALTS_SERVICE_HOST_OK);
     check_equal(rtsp_mpv_build_generation(&gen102,102u,&registry,ref102),
-                SALTS_COMPONENT_PLUGIN_OK);
-    check_equal(salts_component_plugin_runtime_init(&runtime),SALTS_COMPONENT_PLUGIN_OK);
-    check_equal(salts_component_plugin_runtime_publish(
-                &runtime,&gen101.generation,&prior),SALTS_COMPONENT_PLUGIN_OK);
+                SALTS_SERVICE_HOST_OK);
+    check_equal(salts_service_host_runtime_init(&runtime),SALTS_SERVICE_HOST_OK);
+    check_equal(salts_service_host_runtime_publish(
+                &runtime,&gen101.generation,&prior),SALTS_SERVICE_HOST_OK);
     check_null(prior);
-    check_equal(salts_component_plugin_scope_acquire(
-                &runtime,&scope101),SALTS_COMPONENT_PLUGIN_OK);
+    check_equal(salts_service_host_scope_acquire(
+                &runtime,&scope101),SALTS_SERVICE_HOST_OK);
     service101=rtsp_mpv_find_dso_service(&scope101);
     check_equal(tm_test_provider_create_delayed(&service101,&first),0);
     p101=rtsp_mpv_portal(101u);
@@ -292,15 +292,15 @@ static void rtsp_test_mpeg2_real_rtp_to_salts_generation(void) {
         rtsp_mpv_step_dso(&service101,first,&wake,p101,
                           20000u+round,&f,&eof);
         if(f.display_frames>=3u && !published) {
-            check_equal(salts_component_plugin_runtime_publish(
-                        &runtime,&gen102.generation,&prior),SALTS_COMPONENT_PLUGIN_OK);
+            check_equal(salts_service_host_runtime_publish(
+                        &runtime,&gen102.generation,&prior),SALTS_SERVICE_HOST_OK);
             check_true(prior==&gen101.generation);
-            check_equal(salts_component_plugin_generation_drain(
-                        &runtime,&gen101.generation),SALTS_COMPONENT_PLUGIN_BUSY);
+            check_equal(salts_service_host_generation_drain(
+                        &runtime,&gen101.generation),SALTS_SERVICE_HOST_BUSY);
             check_equal(cmeta_plugin_registry_unload(
                         &registry,ref101),CMETA_PLUGIN_BUSY);
-            check_equal(salts_component_plugin_scope_acquire(
-                        &runtime,&scope102),SALTS_COMPONENT_PLUGIN_OK);
+            check_equal(salts_service_host_scope_acquire(
+                        &runtime,&scope102),SALTS_SERVICE_HOST_OK);
             service102=rtsp_mpv_find_dso_service(&scope102);
             check_equal(tm_test_provider_create_delayed(&service102,&second),0);
             published=1u;
@@ -321,10 +321,10 @@ static void rtsp_test_mpeg2_real_rtp_to_salts_generation(void) {
     check_equal(tm_test_provider_destroy_delayed(&service101,&first),0);
     check_equal(tm_pc_seal(p101),TM_PC_OK);
     check_equal(tm_pc_destroy(p101),TM_PC_OK);p101=NULL;
-    check_equal(salts_component_plugin_scope_release(&scope101),
-                SALTS_COMPONENT_PLUGIN_OK);
-    check_equal(salts_component_plugin_generation_drain(
-                &runtime,&gen101.generation),SALTS_COMPONENT_PLUGIN_OK);
+    check_equal(salts_service_host_scope_release(&scope101),
+                SALTS_SERVICE_HOST_OK);
+    check_equal(salts_service_host_generation_drain(
+                &runtime,&gen101.generation),SALTS_SERVICE_HOST_OK);
     rtsp_mpv_dso_stop(&registry,ref101);
 
     /* Abort a NEW transport Session and N+1 Decoder Generation after two
@@ -438,11 +438,11 @@ static void rtsp_test_mpeg2_real_rtp_to_salts_generation(void) {
              * Retire N+1 publication while its canonical DSO Scope
              * and original cancellation Ticket are still live.
              * Early drain and DSO unload MUST observe BUSY. */
-            RTSP_MPV_LIVE_EQ(salts_component_plugin_runtime_close(
-                        &runtime,&prior),SALTS_COMPONENT_PLUGIN_OK);
+            RTSP_MPV_LIVE_EQ(salts_service_host_runtime_close(
+                        &runtime,&prior),SALTS_SERVICE_HOST_OK);
             RTSP_MPV_LIVE_TRUE(prior==&gen102.generation);
-            RTSP_MPV_LIVE_EQ(salts_component_plugin_generation_drain(
-                        &runtime,&gen102.generation),SALTS_COMPONENT_PLUGIN_BUSY);
+            RTSP_MPV_LIVE_EQ(salts_service_host_generation_drain(
+                        &runtime,&gen102.generation),SALTS_SERVICE_HOST_BUSY);
             RTSP_MPV_LIVE_EQ(cmeta_plugin_registry_unload(
                         &registry,ref102),CMETA_PLUGIN_BUSY);
             RTSP_MPV_LIVE_EQ(tm_pc_request_cancel(p102,ticket),TM_PC_OK);
@@ -470,8 +470,8 @@ static void rtsp_test_mpeg2_real_rtp_to_salts_generation(void) {
             RTSP_MPV_LIVE_CREDITS(p102,0u,1u,0u,0u);
             /* Portal still owns the cancelled original Ticket until
              * its one authoritative DSO completion is settled. */
-            RTSP_MPV_LIVE_EQ(salts_component_plugin_generation_drain(
-                        &runtime,&gen102.generation),SALTS_COMPONENT_PLUGIN_BUSY);
+            RTSP_MPV_LIVE_EQ(salts_service_host_generation_drain(
+                        &runtime,&gen102.generation),SALTS_SERVICE_HOST_BUSY);
             RTSP_MPV_LIVE_EQ(cmeta_plugin_registry_unload(
                         &registry,ref102),CMETA_PLUGIN_BUSY);
         }
@@ -554,16 +554,16 @@ overlap_release:
      * still in flight; after Portal settlement the old Scope still
      * prevents premature unload until its final explicit release. */
     check_true(prior==&gen102.generation);
-    check_equal(salts_component_plugin_generation_drain(
-                &runtime,&gen102.generation),SALTS_COMPONENT_PLUGIN_BUSY);
+    check_equal(salts_service_host_generation_drain(
+                &runtime,&gen102.generation),SALTS_SERVICE_HOST_BUSY);
     check_equal(cmeta_plugin_registry_unload(
                 &registry,ref102),CMETA_PLUGIN_BUSY);
-    check_equal(salts_component_plugin_scope_release(&scope102),
-                SALTS_COMPONENT_PLUGIN_OK);
-    check_equal(salts_component_plugin_generation_drain(
-                &runtime,&gen102.generation),SALTS_COMPONENT_PLUGIN_OK);
-    check_equal(salts_component_plugin_runtime_destroy(
-                &runtime),SALTS_COMPONENT_PLUGIN_OK);
+    check_equal(salts_service_host_scope_release(&scope102),
+                SALTS_SERVICE_HOST_OK);
+    check_equal(salts_service_host_generation_drain(
+                &runtime,&gen102.generation),SALTS_SERVICE_HOST_OK);
+    check_equal(salts_service_host_runtime_destroy(
+                &runtime),SALTS_SERVICE_HOST_OK);
     rtsp_mpv_dso_stop(&registry,ref102);
     check_equal(cmeta_plugin_registry_destroy(&registry),CMETA_PLUGIN_OK);
     check_equal(cnet_client_stop(&wake,1000u),SALTS_OK);

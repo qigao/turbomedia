@@ -694,6 +694,20 @@ static const dc_transport_ops_t g_direct_ops = {
     .destroy = direct_destroy
 };
 
+/* Direct TCP and UDP must use the same platform-native CNet backend.
+ * Backend selection is a platform property, not an address-family policy. */
+static native_io_backend_kind dc_native_backend(void) {
+#if defined(_WIN32)
+    return NATIVE_IO_BACKEND_IOCP;
+#elif defined(__APPLE__)
+    return NATIVE_IO_BACKEND_KQUEUE;
+#elif defined(__linux__)
+    return NATIVE_IO_BACKEND_EPOLL;
+#else
+#error Unsupported DataChannel direct transport platform
+#endif
+}
+
 static void dc_start_transport_task(void *arg1, void *arg2) {
     turbo_dc_peer_t *peer = (turbo_dc_peer_t *)arg1;
     int *status = (int *)arg2;
@@ -705,12 +719,7 @@ static void dc_start_transport_task(void *arg1, void *arg2) {
         case TURBO_DC_TRANSPORT_TCP:
         {
             cnet_client_config client_config = {
-                .backend = dc_is_ipv6_host(peer->remote_host)
-#if defined(_WIN32)
-                               ? NATIVE_IO_BACKEND_IOCP : NATIVE_IO_BACKEND_IOCP,
-#else
-                               ? NATIVE_IO_BACKEND_EPOLL : NATIVE_IO_BACKEND_EPOLL,
-#endif
+                .backend = dc_native_backend(),
                 .connection_capacity = DC_CNET_CONNECTION_CAPACITY,
                 .command_capacity = DC_CNET_QUEUE_CAPACITY,
                 .request_capacity = DC_CNET_QUEUE_CAPACITY,
@@ -787,12 +796,7 @@ static void dc_start_transport_task(void *arg1, void *arg2) {
             cnet_datagram_config config = CNET_DATAGRAM_CONFIG_INIT;
             const char *bind_host = dc_is_ipv6_host(peer->remote_host) ? "::" : "0.0.0.0";
             int rc;
-            config.backend =
-#if defined(_WIN32)
-                NATIVE_IO_BACKEND_IOCP;
-#else
-                NATIVE_IO_BACKEND_EPOLL;
-#endif
+            config.backend = dc_native_backend();
             config.host = peer->ctx->is_server && peer->remote_host && peer->remote_host[0]
                             ? peer->remote_host : bind_host;
             config.port = peer->ctx->is_server ? peer->remote_port : 0;

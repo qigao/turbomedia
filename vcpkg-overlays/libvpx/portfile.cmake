@@ -214,8 +214,17 @@ else()
     if(VCPKG_TARGET_IS_MINGW)
         if(LIBVPX_TARGET_ARCH STREQUAL "x86")
             set(LIBVPX_TARGET "x86-win32-gcc")
-        else()
+        elseif(LIBVPX_TARGET_ARCH STREQUAL "x86_64")
             set(LIBVPX_TARGET "x86_64-win64-gcc")
+        elseif(LIBVPX_TARGET_ARCH STREQUAL "arm64")
+            # libvpx v1.16.0 explicitly supports this native Windows target.
+            # Its ARM64 intrinsics use the selected LLVM-MinGW compiler;
+            # NASM is only a host assembler for x86-family builds.
+            set(LIBVPX_TARGET "arm64-win64-gcc")
+            unset(AS_NASM)
+            set(ENV{AS} ${VCPKG_DETECTED_CMAKE_C_COMPILER})
+        else()
+            message(FATAL_ERROR "Unsupported MinGW libvpx architecture: ${LIBVPX_TARGET_ARCH}")
         endif()
     elseif(VCPKG_TARGET_IS_LINUX)
         # RISCV64 use target generic-gnu
