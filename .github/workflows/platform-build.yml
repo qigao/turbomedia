@@ -91,6 +91,43 @@ jobs:
         id: product_tests
         if: matrix.tests
         run: ctest --preset "$CI_PRESET" --no-tests=error --output-on-failure --output-junit "$GITHUB_WORKSPACE/build/$CI_PRESET/ctest-results.xml"
+      # Preserve the original failed CTest result. A single bounded debugger
+      # replay is diagnostic only, never a retry-to-pass or a new CI gate.
+      - name: Capture WebRTC E2E fault signature on Linux failure
+        if: failure() && steps.product_tests.outcome == 'failure' && startsWith(matrix.profile, 'linux-')
+        run: |
+          set -euo pipefail
+          if grep -qE '^[0-9]+:turbo_media_test_webrtc_e2e
+        uses: actions/upload-artifact@v4
+        with:
+          name: turbomedia-test-results-${{ matrix.profile }}-${{ github.sha }}
+          path: |
+            build/${{ matrix.preset }}/ctest-results.xml
+            build/${{ matrix.preset }}/Testing/Temporary/LastTest.log
+          if-no-files-found: error
+      - name: Stage the product SDK
+        run: cmake --install "build/$CI_PRESET"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: turbomedia-sdk-${{ matrix.profile }}-${{ github.sha }}
+          path: build/${{ matrix.preset }}/stage
+          if-no-files-found: error
+ "build/$CI_PRESET/Testing/Temporary/LastTestsFailed.log"; then
+            sudo apt-get install -y --no-install-recommends gdb
+            cd "build/$CI_PRESET/bin"
+            # No core dump, locals, frame arguments, or inferior output.
+            if timeout 45s gdb -nx -batch --return-child-result \
+                -iex 'set auto-load off' \
+                -ex 'set print frame-arguments none' \
+                -ex 'set pagination off' \
+                -ex 'run >/dev/null 2>&1' \
+                -ex 'thread apply all bt 12' \
+                --args ./turbo_media_test_webrtc_e2e; then
+              echo 'Diagnostic replay completed; original CTest failure remains.'
+            else
+              echo 'Diagnostic replay failed or timed out; original CTest failure remains.'
+            fi
+          fi
       - name: Retain native test results
         if: always() && (steps.product_tests.outcome == 'success' || steps.product_tests.outcome == 'failure')
         uses: actions/upload-artifact@v4
