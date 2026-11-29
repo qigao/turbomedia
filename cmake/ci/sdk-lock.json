@@ -299,7 +299,7 @@
   "release_packages": [
     {
       "repo": "salts-cnet",
-      "version": "0.1.21",
+      "version": "0.1.22",
       "root": "SALTS_CNET_ROOT",
       "pkg": "SaltsCNet",
       "profile_map": {
@@ -322,54 +322,68 @@
   "ace_codec_qualification": {
     "package": {
       "repo": "salts-cnet",
-      "version": "0.1.20",
+      "version": "0.1.22",
       "root": "SALTS_CNET_ROOT",
       "pkg": "SaltsCNet",
-      "producer": "45231871026",
+      "producer": "46210069245",
       "manifest": {
-        "name": "salts-cnet-0.1.20-manifest.json",
-        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.20/salts-cnet-0.1.20-manifest.json",
-        "sha256": "3bde78725d04e8a22ebd3204bdd9cd8729a809a37ce1bfb102dd0d4ac91e7d89",
-        "size": 9522
+        "name": "salts-cnet-0.1.22-manifest.json",
+        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.22/salts-cnet-0.1.22-manifest.json",
+        "sha256": "3d723f22ee7cc4f929371386ef97d7982760a1be4ccf95b13247870f151655b1",
+        "size": 4481
       },
-      "source": "03c03df92688ac2dbef7ece1e2999ad7d119b63c",
-      "release_id": 455799561
+      "source": "2fe2ba29803d874dd5106998b537d3acd55338fe",
+      "release_id": 461989377
     },
     "assets": {
       "linux-clang-x64": {
-        "name": "salts-cnet-0.1.20-linux-x64.tar",
-        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.20/salts-cnet-0.1.20-linux-x64.tar",
-        "sha256": "73f405aa1db5e8e74954f067353998771b2be7c82d25af247f107f812790f1a3",
-        "size": 3594240,
+        "name": "salts-cnet-0.1.22-linux-x64.tar",
+        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.22/salts-cnet-0.1.22-linux-x64.tar",
+        "sha256": "ad258f9c1ab32cdf5c6a4bef7df420aab4a3fac7705bec8824560e5567e92572",
+        "size": 3604480,
         "profile": "linux-x64"
       },
       "linux-clang-arm64": {
-        "name": "salts-cnet-0.1.20-linux-arm64.tar",
-        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.20/salts-cnet-0.1.20-linux-arm64.tar",
-        "sha256": "9cc02b76a71b7a9247ed65d00a5ed7bc963824963f17b32c687a78ccb4d3c829",
-        "size": 3543040,
+        "name": "salts-cnet-0.1.22-linux-arm64.tar",
+        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.22/salts-cnet-0.1.22-linux-arm64.tar",
+        "sha256": "7938f33303428d4cdf1d02e21bf96b2b73583c08d0eae8a1cb57b39a9b17e2c3",
+        "size": 3614720,
         "profile": "linux-arm64"
       },
       "macos-clang-arm64": {
-        "name": "salts-cnet-0.1.20-macos-arm64.tar",
-        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.20/salts-cnet-0.1.20-macos-arm64.tar",
-        "sha256": "43106c7f034150db8e6a70306ceb5eb4eef267d39d03c236e0fdf69f2d1da4fe",
-        "size": 3103744,
+        "name": "salts-cnet-0.1.22-macos-arm64.tar",
+        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.22/salts-cnet-0.1.22-macos-arm64.tar",
+        "sha256": "2390bc32b964a28cbedde2fdeb4d5d3c8642c23de87bc5f0c5f8451f0fe25062",
+        "size": 3123200,
         "profile": "macos-arm64"
       },
       "windows-llvm-mingw-x64": {
-        "name": "salts-cnet-0.1.20-windows-x64.tar",
-        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.20/salts-cnet-0.1.20-windows-x64.tar",
-        "sha256": "23022655de29abdcaed14f4397f078c2adc946ec88ba7123a3d17baa3f51b875",
-        "size": 3652608,
+        "name": "salts-cnet-0.1.22-windows-x64.tar",
+        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.22/salts-cnet-0.1.22-windows-x64.tar",
+        "sha256": "3376536aec57705d50756bc6332a6b20f1d9d5ca7f6dc1478cc242d41fc0978d",
+        "size": 3659776,
         "profile": "windows-x64"
       },
       "windows-llvm-mingw-arm64": {
-        "name": "salts-cnet-0.1.20-windows-arm64.tar",
-        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.20/salts-cnet-0.1.20-windows-arm64.tar",
-        "sha256": "751919ac04fc70231842fd86f3584d9fa1f33dcc6d30a1645bbba1ee608c75e5",
-        "size": 3331072,
+        "name": "salts-cnet-0.1.22-windows-arm64.tar",
+        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.22/salts-cnet-0.1.22-windows-arm64.tar",
+        "sha256": "1b733c06a7c878542f125972befd79954cc8a4e6890881cb3f35d76da53558bc",
+        "size": 3340800,
         "profile": "windows-arm64"
+      },
+      "android-x64": {
+        "name": "salts-cnet-0.1.22-android-x64.tar",
+        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.22/salts-cnet-0.1.22-android-x64.tar",
+        "sha256": "f2058017cec3b6fe990c43ae2776d61a5664a9023c86dc5c9fc09486912d6c60",
+        "size": 8058880,
+        "profile": "android-x64"
+      },
+      "android-arm64": {
+        "name": "salts-cnet-0.1.22-android-arm64.tar",
+        "url": "https://github.com/qigao/salts-cnet/releases/download/v0.1.22/salts-cnet-0.1.22-android-arm64.tar",
+        "sha256": "63563920d657c3fa6e9e25be69895784323706333b257bd43b774a789bfef4de",
+        "size": 8120320,
+        "profile": "android-arm64"
       }
     }
   },
@@ -401,8 +415,8 @@
       },
       {
         "repo": "salts-cnet",
-        "version": "0.1.20",
-        "source": "03c03df92688ac2dbef7ece1e2999ad7d119b63c",
+        "version": "0.1.22",
+        "source": "2fe2ba29803d874dd5106998b537d3acd55338fe",
         "root": "SALTS_CNET_ROOT"
       },
       {

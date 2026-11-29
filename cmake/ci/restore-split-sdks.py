@@ -17,7 +17,7 @@ scope = parser.add_mutually_exclusive_group()
 scope.add_argument("--foundation-only", action="store_true",
                    help="Restore only Base and CMeta for the standalone native DSO gate")
 scope.add_argument("--ace-codec-qualification", action="store_true",
-                   help="Use the explicitly pinned published CNet 0.1.20 for the isolated ACE/codec gate")
+                   help="Use the explicitly pinned published CNet 0.1.22 for the isolated ACE/codec gate")
 scope.add_argument("--rtsp-qualification", action="store_true",
                    help="Restore Base/CMeta/Utils/CHttp and the explicit released CNet for native RTSP qualification")
 args = parser.parse_args()
@@ -97,6 +97,11 @@ for package in RELEASE_PACKAGES:
         raise RuntimeError(f"Required split SDK release unavailable: qigao/{repo} v{version}") from error
     if release["draft"] or release["prerelease"] or release["tag_name"] != f"v{version}":
         raise ValueError(f"Required stable release not available: {repo} {version}")
+    if repo == "salts-cnet":
+        pin = LOCK["ace_codec_qualification"]["package"]
+        if (version != pin["version"] or release["id"] != pin["release_id"]
+                or release["target_commitish"] != pin["source"]):
+            raise ValueError("CNet release identity changed")
     releases[repo] = release
 
 for package in FIXED_PACKAGES:
@@ -113,10 +118,16 @@ for package in RELEASE_PACKAGES:
     repo, version = package["repo"], package["version"]
     assets = {item["name"]: item for item in releases[repo]["assets"]}
     manifest_asset = asset_from_release(package, assets[f"{repo}-{version}-manifest.json"])
+    if repo == "salts-cnet" and manifest_asset != LOCK["ace_codec_qualification"]["package"]["manifest"]:
+        raise ValueError("CNet manifest differs from the exact release lock")
     manifest = json.loads(acquire(manifest_asset).read_text(encoding="utf-8-sig"))
     if (manifest["repository"] != f"qigao/{repo}" or manifest["version"] != version
             or manifest["tag"] != f"v{version}"):
         raise ValueError(f"Release manifest identity mismatch: {repo}")
+    if repo == "salts-cnet":
+        pin = LOCK["ace_codec_qualification"]["package"]
+        if manifest["commit"] != pin["source"] or str(manifest["ci"]["runId"]) != pin["producer"]:
+            raise ValueError("CNet manifest differs from the locked producer")
     producer = api(f"repos/qigao/{repo}/actions/runs/{manifest['ci']['runId']}")
     if producer["conclusion"] != "success" or producer["head_sha"] != manifest["commit"]:
         raise ValueError(f"Release is not qualified at exact source: {repo}")
@@ -125,6 +136,10 @@ for package in RELEASE_PACKAGES:
     asset = asset_from_release(package, assets[row["file"]])
     if asset["sha256"] != row["sha256"] or asset["size"] != row["sizeBytes"]:
         raise ValueError(f"Release manifest asset mismatch: {repo}")
+    if repo == "salts-cnet":
+        expected = LOCK["ace_codec_qualification"]["assets"][PROFILE]
+        if asset != {key: expected[key] for key in ("name", "url", "sha256", "size")}:
+            raise ValueError("CNet profile archive differs from the exact release lock")
     detail = row["sdk_manifest"]
     if detail["triplet"] != TRIPLET:
         raise ValueError(f"Release SDK triplet mismatch: {repo}")

@@ -145,3 +145,13 @@ real RTSP observer test. TSan remains strict. Exact multi-protocol ownership
 and borrowed source lifetimes still require separate architecture work.
 Media producer #4 fixed FFmpeg ARM64 but exposed the libvpx ARM64 target
 selection bug; use upstream arm64-win64-gcc, not x86 assembly.
+
+## CNet 0.1.22 synchronization
+
+Stable CNet v0.1.22 fixes reciprocal TLS shutdown deadline isolation from
+application reads, including retained final sends. Published by successful
+CI #526 (46210069245) at 2fe2ba29803d874dd5106998b537d3acd55338fe. Production, standalone ACE/RTSP
+qualification and source TSan now use the same CNet release/source. All
+seven archive bytes, manifest, release identity and producer are pinned.
+SaltsNetUtils must be built against these exact CNet bytes; 0.1.21-based
+qualification is not interchangeable. Native media recipe objects are unchanged.
