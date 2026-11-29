@@ -82,8 +82,10 @@ typedef struct turbo_media_webrtc_session_config_s {
  * The creating thread owns the session and must call
  * turbo_media_webrtc_session_pump() regularly to deliver queued RTP packets.
  * Publisher success means admission into the player queue; a later network
- * send failure is reported on the player pump. Destroy the result with
- * turbo_media_webrtc_session_destroy().
+ * send failure is reported on the player pump. Source end cancels queued
+ * RTP and the next pump settles the peer as CLOSED with
+ * TURBO_MEDIA_ERR_SOURCE_ENDED. A delivery failure settles it as FAILED.
+ * The owner must destroy the remaining session handle in either case.
  */
 TURBO_MEDIA_API int turbo_media_webrtc_session_create(
     const turbo_media_webrtc_session_config_t *config,

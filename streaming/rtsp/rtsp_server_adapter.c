@@ -338,9 +338,11 @@ static int turbo_media_rtsp_adapter_frame_to_rtsp(
     return TURBO_MEDIA_OK;
 }
 
-static void turbo_media_rtsp_adapter_delivery_failed(int error, void *context) {
+static void turbo_media_rtsp_adapter_delivery_terminal(int status_code, void *context) {
     turbo_media_rtsp_adapter_session_t *binding = context;
-    (void)error; /* Runtime has already accounted for this delivery failure. */
+    /* Both live source end and delivery rejection retire this wire
+     * generation. A live stream has no resumable EOF/replay contract. */
+    (void)status_code;
     const int status = turbo_rtsp_session_abort(&binding->identity);
     /* A transport retirement or server stop may have already won. All other
      * failures violate the captured-live-identity contract of this void
@@ -635,7 +637,7 @@ static int turbo_media_rtsp_adapter_on_play(
         binding->delivery_admitted = 0;
         const turbo_media_delivery_endpoint_t endpoint = {
             .enqueue = turbo_media_rtsp_adapter_frame_to_rtsp,
-            .failed = turbo_media_rtsp_adapter_delivery_failed,
+            .terminal = turbo_media_rtsp_adapter_delivery_terminal,
             .context = binding
         };
         rc = turbo_media_server_rtsp_open_play(
@@ -651,7 +653,7 @@ static int turbo_media_rtsp_adapter_on_play(
              * error; no live failure callback runs. A partial replay may have
              * admitted copied records that must not survive a failed PLAY. */
             if (binding->delivery_admitted)
-                turbo_media_rtsp_adapter_delivery_failed(rc, binding);
+                turbo_media_rtsp_adapter_delivery_terminal(rc, binding);
             return turbo_rtsp_response_status(
                 response,
                 turbo_media_rtsp_adapter_status_from_result(rc),

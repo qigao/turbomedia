@@ -367,11 +367,12 @@ static void rtc_cancel_pending_packets(turbo_media_webrtc_session_t *session) {
     }
 }
 
-static void rtc_player_delivery_failed(int error, void *context) {
+static void rtc_player_delivery_terminal(int status, void *context) {
     turbo_media_webrtc_session_t *session = context;
     sync_mutex_lock(&session->send_mutex);
     if (session->send_error == TURBO_MEDIA_OK)
-        session->send_error = error;
+        session->send_error = status == TURBO_MEDIA_OK
+            ? TURBO_MEDIA_ERR_SOURCE_ENDED : status;
     rtc_cancel_pending_packets(session);
     sync_mutex_unlock(&session->send_mutex);
 }
@@ -441,7 +442,7 @@ static int rtc_open_player(turbo_media_webrtc_session_t *session) {
     config.source_generation = session->source_generation;
     config.delivery = (turbo_media_delivery_endpoint_t){
         .enqueue = rtc_enqueue_player_packet,
-        .failed = rtc_player_delivery_failed,
+        .terminal = rtc_player_delivery_terminal,
         .context = session
     };
     config.replay_cached = session->replay_cached;
@@ -727,11 +728,38 @@ int turbo_media_webrtc_session_add_ice_candidate(
     return TURBO_MEDIA_OK;
 }
 
+static int rtc_finish_player(turbo_media_webrtc_session_t *session, int status) {
+    /* The Runtime callback only seals the queue. This owner settles the
+     * subscription and transport, and no callback can reopen the old peer. */
+    turbo_media_server_protocol_session_close(session->protocol_session);
+    session->protocol_session = NULL;
+    session->last_error = status;
+    session->state = status == TURBO_MEDIA_ERR_SOURCE_ENDED
+        ? TURBO_MEDIA_WEBRTC_PEER_CLOSED : TURBO_MEDIA_WEBRTC_PEER_FAILED;
+    session->closing = 1;
+    session->backend->destroy(session->peer);
+    session->peer = NULL;
+    session->closing = 0;
+    if (session->on_state)
+        session->on_state(session, session->state, session->user_data);
+    return status;
+}
+
+static int rtc_player_send_status(turbo_media_webrtc_session_t *session) {
+    sync_mutex_lock(&session->send_mutex);
+    const int status = session->send_error;
+    sync_mutex_unlock(&session->send_mutex);
+    return status;
+}
+
 int turbo_media_webrtc_session_pump(turbo_media_webrtc_session_t *session) {
-    if (!session || session->closing || !session->peer) {
-        return TURBO_MEDIA_ERR_INVALID;
-    }
+    if (!session || session->closing) return TURBO_MEDIA_ERR_INVALID;
     if (session->last_error != TURBO_MEDIA_OK) return session->last_error;
+    if (!session->peer) return TURBO_MEDIA_ERR_INVALID;
+    if (session->role == TURBO_MEDIA_WEBRTC_ROLE_PLAYER && session->protocol_session) {
+        const int status = rtc_player_send_status(session);
+        if (status != TURBO_MEDIA_OK) return rtc_finish_player(session, status);
+    }
     if (session->backend->pump(session->peer) != 0) {
         if (session->last_error == TURBO_MEDIA_OK) {
             session->last_error = TURBO_MEDIA_ERR_STATE;
@@ -739,20 +767,10 @@ int turbo_media_webrtc_session_pump(turbo_media_webrtc_session_t *session) {
         return session->last_error;
     }
     if (session->last_error != TURBO_MEDIA_OK) return session->last_error;
-    if (session->role == TURBO_MEDIA_WEBRTC_ROLE_PLAYER &&
-        session->state == TURBO_MEDIA_WEBRTC_PEER_CONNECTED) {
-        const int rc = rtc_drain_player_packets(session);
-        if (rc != TURBO_MEDIA_OK) {
-            /* Local send errors and live admission failures both settle the
-             * player handle on its own owner, never on the publisher. */
-            turbo_media_server_protocol_session_close(session->protocol_session);
-            session->protocol_session = NULL;
-            session->last_error = rc;
-            session->state = TURBO_MEDIA_WEBRTC_PEER_FAILED;
-            if (session->on_state)
-                session->on_state(session, session->state, session->user_data);
-            return rc;
-        }
+    if (session->role == TURBO_MEDIA_WEBRTC_ROLE_PLAYER && session->protocol_session) {
+        const int status = session->state == TURBO_MEDIA_WEBRTC_PEER_CONNECTED
+            ? rtc_drain_player_packets(session) : rtc_player_send_status(session);
+        if (status != TURBO_MEDIA_OK) return rtc_finish_player(session, status);
     }
     return TURBO_MEDIA_OK;
 }

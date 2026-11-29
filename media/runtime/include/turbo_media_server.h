@@ -51,6 +51,7 @@ typedef struct {
     uint64_t subscriptions_created;
     uint64_t subscriptions_removed;
     uint64_t subscriptions_failed;
+    uint64_t subscriptions_ended;
     uint64_t sources_removed;
 } turbo_media_server_stats_t;
 
@@ -131,17 +132,19 @@ TURBO_MEDIA_API int turbo_media_server_runtime_get_stats(
 /* Synchronous admission on the media owner. One publisher owns a complete
  * source; a player attaches to the exact described generation. The player
  * delivery endpoint and its context remain valid until close returns.
- * Both functions are required. Live delivery failure retires the subscription
- * and notifies its endpoint exactly once, without closing the caller's handle. */
+ * Both callbacks are required. Source end or live delivery rejection
+ * retires the subscription and invokes its terminal callback exactly once,
+ * without consuming the caller's handle. Source end is not delivery failure. */
 TURBO_MEDIA_API int turbo_media_server_protocol_session_open(
     turbo_media_server_runtime_t *runtime,
     const turbo_media_protocol_session_config_t *config,
     turbo_media_protocol_session_t **session);
 
 /* Consume one live session. Close waits for command capacity and all
- * earlier admitted commands. When it returns, no further enqueue calls can
- * use the closed player's context. Closing a stale player cannot affect a
- * replacement generation. */
+ * earlier admitted commands. Publisher close removes its generation and
+ * notifies admitted players before returning. Explicit player close is
+ * silent; no further endpoint callback may use its context after return.
+ * Closing an already retired player cannot affect a replacement generation. */
 TURBO_MEDIA_API void turbo_media_server_protocol_session_close(
     turbo_media_protocol_session_t *session);
 
