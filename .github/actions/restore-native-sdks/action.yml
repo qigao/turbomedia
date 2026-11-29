@@ -1,0 +1,41 @@
+name: Restore qualified native SDKs
+description: Restore exact split SDKs using the shared vcpkg-cache transport.
+inputs:
+  profile:
+    description: Architecture-matched SDK profile
+    required: true
+  triplet:
+    description: Target vcpkg triplet
+    required: true
+  scope:
+    description: full, foundation, ace-codec or rtsp
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        repository: qigao/vcpkg-cache
+        ref: ec58174a83d92c8423feeb9d4aac05219bb03424
+        path: build/ci-infrastructure/vcpkg-cache
+        persist-credentials: false
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Restore exact released split SDKs
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SDK_PROFILE: ${{ inputs.profile }}
+        SDK_TRIPLET: ${{ inputs.triplet }}
+        SDK_SCOPE: ${{ inputs.scope }}
+      run: |
+        set -euo pipefail
+        case "$SDK_SCOPE" in
+          full) flags=() ;;
+          foundation) flags=(--foundation-only) ;;
+          ace-codec) flags=(--ace-codec-qualification) ;;
+          rtsp) flags=(--rtsp-qualification) ;;
+          *) echo "Unsupported native SDK scope: $SDK_SCOPE" >&2; exit 2 ;;
+        esac
+        python cmake/ci/restore-split-sdks.py "$SDK_PROFILE" "$SDK_TRIPLET" "${flags[@]}"

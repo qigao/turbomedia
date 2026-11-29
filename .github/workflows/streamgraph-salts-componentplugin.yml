@@ -6,6 +6,7 @@ on:
       - 'streamgraph/**'
       - 'cmake/ci/sdk-lock.json'
       - 'cmake/ci/restore-split-sdks.py'
+      - '.github/actions/restore-native-sdks/**'
       - '.github/workflows/streamgraph-salts-componentplugin.yml'
   push:
     branches: [master]
@@ -13,6 +14,7 @@ on:
       - 'streamgraph/**'
       - 'cmake/ci/sdk-lock.json'
       - 'cmake/ci/restore-split-sdks.py'
+      - '.github/actions/restore-native-sdks/**'
       - '.github/workflows/streamgraph-salts-componentplugin.yml'
   workflow_dispatch:
 
@@ -37,18 +39,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: ./.github/actions/restore-native-sdks
         with:
-          repository: qigao/vcpkg-cache
-          ref: ec58174a83d92c8423feeb9d4aac05219bb03424
-          path: build/ci-infrastructure/vcpkg-cache
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Restore exact current Base and CMeta
-        shell: bash
-        run: python cmake/ci/restore-split-sdks.py ${{ matrix.profile }} ${{ matrix.triplet }} --foundation-only
+          profile: ${{ matrix.profile }}
+          triplet: ${{ matrix.triplet }}
+          scope: foundation
       - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-llvm-mingw
         id: mingw
         if: runner.os == 'Windows'

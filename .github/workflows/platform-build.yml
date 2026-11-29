@@ -47,19 +47,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: ./.github/actions/restore-native-sdks
         with:
-          repository: qigao/vcpkg-cache
-          ref: ec58174a83d92c8423feeb9d4aac05219bb03424
-          path: build/ci-infrastructure/vcpkg-cache
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Restore architecture-matched released SDKs
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python cmake/ci/restore-split-sdks.py "$CI_PROFILE" "$VCPKG_TARGET_TRIPLET"
+          profile: ${{ matrix.profile }}
+          triplet: ${{ matrix.triplet }}
+          scope: full
       - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-llvm-mingw
         if: runner.os == 'Windows'
         with:
@@ -80,24 +72,7 @@ jobs:
           if [[ "$CI_PROFILE" == linux-* ]]; then
             sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev libx11-dev libxext-dev
           fi
-      - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-re2c-tools
-      - name: Select Lemon host payload
-        id: lemon
-        run: |
-          host="$(printf '%s-%s' "$RUNNER_OS" "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')"
-          executable=lemon
-          if [ "$RUNNER_OS" = Windows ]; then executable=lemon.exe; fi
-          printf 'payload=tools/%s\nexecutable=bin/%s\n' "$host" "$executable" >> "$GITHUB_OUTPUT"
-      - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-native-dependency
-        with:
-          package-id: Qigao.Lemon.Binary
-          version: 1.0.0
-          sha256: 92539e4d99c38657fa69f0bdaea73be2b35f6572cb6a9264731ae58a6da073cd
-          destination: ${{ runner.temp }}/turbomedia-lemon
-          payload: ${{ steps.lemon.outputs.payload }}
-          required-files: share/lemon/lempar.c
-          executables: ${{ steps.lemon.outputs.executable }}
-          env-prefix: LEMON
+      - uses: ./.github/actions/setup-native-generators
       - name: Restore exact published media dependency closure
         env:
           GH_TOKEN: ${{ github.token }}
@@ -113,8 +88,18 @@ jobs:
       - name: Build
         run: cmake --build --preset "$CI_PRESET"
       - name: Run native product tests
+        id: product_tests
         if: matrix.tests
-        run: ctest --preset "$CI_PRESET" --no-tests=error --output-on-failure
+        run: ctest --preset "$CI_PRESET" --no-tests=error --output-on-failure --output-junit "$GITHUB_WORKSPACE/build/$CI_PRESET/ctest-results.xml"
+      - name: Retain native test results
+        if: always() && (steps.product_tests.outcome == 'success' || steps.product_tests.outcome == 'failure')
+        uses: actions/upload-artifact@v4
+        with:
+          name: turbomedia-test-results-${{ matrix.profile }}-${{ github.sha }}
+          path: |
+            build/${{ matrix.preset }}/ctest-results.xml
+            build/${{ matrix.preset }}/Testing/Temporary/LastTest.log
+          if-no-files-found: error
       - name: Stage the product SDK
         run: cmake --install "build/$CI_PRESET"
       - uses: actions/upload-artifact@v4

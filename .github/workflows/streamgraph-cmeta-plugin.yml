@@ -6,6 +6,7 @@ on:
       - 'streamgraph/**'
       - 'cmake/ci/sdk-lock.json'
       - 'cmake/ci/restore-split-sdks.py'
+      - '.github/actions/restore-native-sdks/**'
       - '.github/workflows/streamgraph-cmeta-plugin.yml'
   push:
     branches: [master]
@@ -13,6 +14,7 @@ on:
       - 'streamgraph/**'
       - 'cmake/ci/sdk-lock.json'
       - 'cmake/ci/restore-split-sdks.py'
+      - '.github/actions/restore-native-sdks/**'
       - '.github/workflows/streamgraph-cmeta-plugin.yml'
   workflow_dispatch:
 
@@ -27,17 +29,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: ./.github/actions/restore-native-sdks
         with:
-          repository: qigao/vcpkg-cache
-          ref: ec58174a83d92c8423feeb9d4aac05219bb03424
-          path: build/ci-infrastructure/vcpkg-cache
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Restore exact released Base and CMeta
-        run: python cmake/ci/restore-split-sdks.py linux-clang-x64 x64-linux --foundation-only
+          profile: linux-clang-x64
+          triplet: x64-linux
+          scope: foundation
       - name: Install native codec test dependencies
         run: |
           sudo apt-get update -qq

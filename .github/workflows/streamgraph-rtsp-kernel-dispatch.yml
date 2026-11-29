@@ -7,6 +7,8 @@ on:
       - 'streaming/transport/**'
       - 'CMakeLists.txt'
       - 'cmake/**'
+      - '.github/actions/restore-native-sdks/**'
+      - '.github/actions/setup-native-generators/**'
       - '.github/workflows/streamgraph-rtsp-kernel-dispatch.yml'
   push:
     branches: [master]
@@ -15,6 +17,8 @@ on:
       - 'streaming/transport/**'
       - 'CMakeLists.txt'
       - 'cmake/**'
+      - '.github/actions/restore-native-sdks/**'
+      - '.github/actions/setup-native-generators/**'
       - '.github/workflows/streamgraph-rtsp-kernel-dispatch.yml'
   workflow_dispatch:
 
@@ -53,45 +57,22 @@ jobs:
           ref: ${{ env.NATIVE_IO_TEST_SOURCE }}
           path: build/nativeio-test-source
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: qigao/vcpkg-cache
-          ref: ec58174a83d92c8423feeb9d4aac05219bb03424
-          path: build/ci-infrastructure/vcpkg-cache
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Verify the exact private NativeIO test source and restore published RTSP SDKs
+      - name: Verify the exact private NativeIO test source
         shell: bash
         run: |
           set -euo pipefail
           test "$(git -C build/nativeio-test-source rev-parse HEAD)" = "$NATIVE_IO_TEST_SOURCE"
-          python cmake/ci/restore-split-sdks.py ${{ matrix.profile }} ${{ matrix.triplet }} --rtsp-qualification
+      - uses: ./.github/actions/restore-native-sdks
+        with:
+          profile: ${{ matrix.profile }}
+          triplet: ${{ matrix.triplet }}
+          scope: rtsp
       - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-llvm-mingw
         id: mingw
         if: runner.os == 'Windows'
         with:
           target: ${{ matrix.target }}
-      - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-re2c-tools
-      - name: Select Lemon host package payload
-        id: lemon
-        shell: bash
-        run: |
-          host="$(printf '%s-%s' "$RUNNER_OS" "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')"
-          executable=lemon
-          if [[ "$RUNNER_OS" == Windows ]]; then executable=lemon.exe; fi
-          printf 'payload=tools/%s\nexecutable=bin/%s\n' "$host" "$executable" >> "$GITHUB_OUTPUT"
-      - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-native-dependency
-        with:
-          package-id: Qigao.Lemon.Binary
-          version: 1.0.0
-          sha256: 92539e4d99c38657fa69f0bdaea73be2b35f6572cb6a9264731ae58a6da073cd
-          destination: ${{ runner.temp }}/turbomedia-lemon
-          payload: ${{ steps.lemon.outputs.payload }}
-          required-files: share/lemon/lempar.c
-          executables: ${{ steps.lemon.outputs.executable }}
-          env-prefix: LEMON
+      - uses: ./.github/actions/setup-native-generators
       - name: Build original RTSP and actual private kernel backend
         shell: bash
         env:

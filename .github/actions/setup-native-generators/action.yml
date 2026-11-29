@@ -1,0 +1,25 @@
+name: Restore native host generators
+description: Use the pinned vcpkg-cache re2c and Lemon host payloads.
+runs:
+  using: composite
+  steps:
+    - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-re2c-tools
+    - name: Select Lemon host package payload
+      id: lemon
+      shell: bash
+      run: |
+        set -euo pipefail
+        host="$(printf '%s-%s' "$RUNNER_OS" "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')"
+        executable=lemon
+        if [[ "$RUNNER_OS" == Windows ]]; then executable=lemon.exe; fi
+        printf 'payload=tools/%s\nexecutable=bin/%s\n' "$host" "$executable" >> "$GITHUB_OUTPUT"
+    - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-native-dependency
+      with:
+        package-id: Qigao.Lemon.Binary
+        version: 1.0.0
+        sha256: 92539e4d99c38657fa69f0bdaea73be2b35f6572cb6a9264731ae58a6da073cd
+        destination: ${{ runner.temp }}/turbomedia-lemon
+        payload: ${{ steps.lemon.outputs.payload }}
+        required-files: share/lemon/lempar.c
+        executables: ${{ steps.lemon.outputs.executable }}
+        env-prefix: LEMON

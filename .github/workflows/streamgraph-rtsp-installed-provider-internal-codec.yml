@@ -9,6 +9,8 @@ on:
       - 'media/runtime/**'
       - 'cmake/**'
       - 'CMakeLists.txt'
+      - '.github/actions/restore-native-sdks/**'
+      - '.github/actions/setup-native-generators/**'
       - '.github/workflows/streamgraph-rtsp-installed-provider-internal-codec.yml'
   push:
     branches: [master]
@@ -19,6 +21,8 @@ on:
       - 'media/runtime/**'
       - 'cmake/**'
       - 'CMakeLists.txt'
+      - '.github/actions/restore-native-sdks/**'
+      - '.github/actions/setup-native-generators/**'
       - '.github/workflows/streamgraph-rtsp-installed-provider-internal-codec.yml'
   workflow_dispatch:
 
@@ -43,28 +47,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: ./.github/actions/restore-native-sdks
         with:
-          repository: qigao/vcpkg-cache
-          ref: ec58174a83d92c8423feeb9d4aac05219bb03424
-          path: build/ci-infrastructure/vcpkg-cache
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Restore architecture-matched published RTSP qualification SDKs
-        run: python cmake/ci/restore-split-sdks.py linux-clang-x64 x64-linux --rtsp-qualification
-      - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-re2c-tools
-      - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-native-dependency
-        with:
-          package-id: Qigao.Lemon.Binary
-          version: 1.0.0
-          sha256: 92539e4d99c38657fa69f0bdaea73be2b35f6572cb6a9264731ae58a6da073cd
-          destination: ${{ runner.temp }}/turbomedia-lemon
-          payload: tools/linux-x64
-          required-files: share/lemon/lempar.c
-          executables: bin/lemon
-          env-prefix: LEMON
+          profile: linux-clang-x64
+          triplet: x64-linux
+          scope: rtsp
+      - uses: ./.github/actions/setup-native-generators
       - name: Install native codec build tools
         run: |
           sudo apt-get update -qq
