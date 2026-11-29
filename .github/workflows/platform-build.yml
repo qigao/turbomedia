@@ -91,28 +91,12 @@ jobs:
         id: product_tests
         if: matrix.tests
         run: ctest --preset "$CI_PRESET" --no-tests=error --output-on-failure --output-junit "$GITHUB_WORKSPACE/build/$CI_PRESET/ctest-results.xml"
-      # Preserve the original failed CTest result. A single bounded debugger
-      # replay is diagnostic only, never a retry-to-pass or a new CI gate.
+      # A bounded diagnostic replay cannot override the original CTest result.
       - name: Capture WebRTC E2E fault signature on Linux failure
         if: failure() && steps.product_tests.outcome == 'failure' && startsWith(matrix.profile, 'linux-')
         run: |
           set -euo pipefail
-          if grep -qE '^[0-9]+:turbo_media_test_webrtc_e2e
-        uses: actions/upload-artifact@v4
-        with:
-          name: turbomedia-test-results-${{ matrix.profile }}-${{ github.sha }}
-          path: |
-            build/${{ matrix.preset }}/ctest-results.xml
-            build/${{ matrix.preset }}/Testing/Temporary/LastTest.log
-          if-no-files-found: error
-      - name: Stage the product SDK
-        run: cmake --install "build/$CI_PRESET"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: turbomedia-sdk-${{ matrix.profile }}-${{ github.sha }}
-          path: build/${{ matrix.preset }}/stage
-          if-no-files-found: error
- "build/$CI_PRESET/Testing/Temporary/LastTestsFailed.log"; then
+          if grep -qE '^[0-9]+:turbo_media_test_webrtc_e2e$' "build/$CI_PRESET/Testing/Temporary/LastTestsFailed.log"; then
             sudo apt-get install -y --no-install-recommends gdb
             cd "build/$CI_PRESET/bin"
             # No core dump, locals, frame arguments, or inferior output.
