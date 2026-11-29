@@ -108,7 +108,7 @@ int main(int argc, char **argv) {
         .connection_capacity = CAMERAS * 3, .send_queue_capacity = 64, .send_queue_bytes = 512 * 1024
     };
     const turbo_media_rtsp_server_adapter_config_t bridge = {
-        .vhost = "default", .session_id = "monitor-fixture", .default_rtp_channel_count = 2
+        .vhost = "default", .session_id = "monitor-fixture"
     };
     memset(pixels, 128, sizeof(pixels));
     memset(pixels, 80, WIDTH * HEIGHT);

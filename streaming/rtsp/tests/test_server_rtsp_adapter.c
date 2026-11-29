@@ -45,8 +45,6 @@ static turbo_media_rtsp_server_adapter_config_t adapter_config(const char *sessi
     memset(&config, 0, sizeof(config));
     config.vhost = "default";
     config.session_id = session_id;
-    config.default_rtp_channel_count = 2u;
-    config.remove_source_on_close = 1;
     config.replay_cached = 0;
     return config;
 }

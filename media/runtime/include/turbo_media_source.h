@@ -88,8 +88,9 @@ typedef struct {
 typedef struct turbo_media_source_s turbo_media_source_t;
 typedef struct turbo_media_registry_s turbo_media_registry_t;
 
-typedef int (*turbo_media_frame_cb)(turbo_media_source_t *source,
-                                    const turbo_media_frame_t *frame,
+/* Frame/data are borrowed only during the callback. A subscription already
+ * identifies its source; no mutable source pointer crosses the callback. */
+typedef int (*turbo_media_frame_cb)(const turbo_media_frame_t *frame,
                                     void *user_data);
 
 TURBO_MEDIA_API int turbo_media_source_key_init(turbo_media_source_key_t *key,
@@ -149,11 +150,9 @@ TURBO_MEDIA_API turbo_media_source_t *turbo_media_registry_find(
     const turbo_media_registry_t *registry,
     const turbo_media_source_key_t *key);
 
-TURBO_MEDIA_API int turbo_media_registry_get_or_create(
-    turbo_media_registry_t *registry,
-    const turbo_media_source_key_t *key,
-    const turbo_media_source_config_t *config,
-    turbo_media_source_t **source);
+/* Transfer a fully constructed source on success. Reject duplicate keys. */
+TURBO_MEDIA_API int turbo_media_registry_insert(
+    turbo_media_registry_t *registry, turbo_media_source_t *source);
 
 TURBO_MEDIA_API int turbo_media_registry_remove(turbo_media_registry_t *registry,
                                           const turbo_media_source_key_t *key);
