@@ -2961,7 +2961,8 @@ suite("turbo_media_pipeline") {
             turbo_media_protocol_session_t *replacement = NULL;
             unsigned delivered = 0, output_delivered = 0;
             turbo_media_track_metadata_t input_tracks[8], output_tracks[8];
-            turbo_media_source_description_t input_description, output_description, replacement_description;
+            turbo_media_source_description_t input_description = {0}, output_description = {0};
+            turbo_media_source_description_t replacement_description = {0};
             turbo_media_server_stats_t source_stats;
             pipeline_run_result_t run_result = {0};
             sync_thread_t thread = NULL;
@@ -3005,6 +3006,7 @@ suite("turbo_media_pipeline") {
             check_equal(pipeline_test_open_player(runtime, &output_key,
                 output_description.generation, count_runtime_packets, &output_delivered,
                 &output_player), TURBO_MEDIA_OK);
+            if (!observer || !output_player) goto backpressure_cleanup;
             packet_size = make_rtp_packet(
                 packet, sizeof(packet), 111, 1, 48000, 0x11223344u, 1,
                 opus_payload, sizeof(opus_payload));
