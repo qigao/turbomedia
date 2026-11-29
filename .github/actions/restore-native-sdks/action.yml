@@ -31,11 +31,14 @@ runs:
         SDK_SCOPE: ${{ inputs.scope }}
       run: |
         set -euo pipefail
+        # Use positional parameters, not an empty array: macOS ships Bash 3.2,
+        # which rejects empty array expansion under nounset.
+        set --
         case "$SDK_SCOPE" in
-          full) flags=() ;;
-          foundation) flags=(--foundation-only) ;;
-          ace-codec) flags=(--ace-codec-qualification) ;;
-          rtsp) flags=(--rtsp-qualification) ;;
+          full) ;;
+          foundation) set -- --foundation-only ;;
+          ace-codec) set -- --ace-codec-qualification ;;
+          rtsp) set -- --rtsp-qualification ;;
           *) echo "Unsupported native SDK scope: $SDK_SCOPE" >&2; exit 2 ;;
         esac
-        python cmake/ci/restore-split-sdks.py "$SDK_PROFILE" "$SDK_TRIPLET" "${flags[@]}"
+        python cmake/ci/restore-split-sdks.py "$SDK_PROFILE" "$SDK_TRIPLET" "$@"
