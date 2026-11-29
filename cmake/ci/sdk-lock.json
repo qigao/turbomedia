@@ -316,7 +316,60 @@
       "repo": "salts-netutils",
       "version": "0.1.1",
       "root": "SALTSNET_ROOT",
-      "pkg": "SaltsNet"
+      "pkg": "SaltsNet",
+      "release_id": 462008672,
+      "source": "88c899ebc81564844595a154744177e3650d7544",
+      "producer": "46214237362",
+      "manifest": {
+        "name": "salts-netutils-0.1.1-manifest.json",
+        "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.1/salts-netutils-0.1.1-manifest.json",
+        "sha256": "6a8ca9a9b74ad2fa37cc73f93148efa69e8645017243dabfeff21f52af9ab84a",
+        "size": 13782
+      },
+      "assets": {
+        "linux-clang-x64": {
+          "name": "salts-netutils-0.1.1-linux-clang-x64.tar",
+          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.1/salts-netutils-0.1.1-linux-clang-x64.tar",
+          "sha256": "583f8b89a1851406e125ab54c65e960ac14d2866152d07665967b896ecb19bef",
+          "size": 1177600
+        },
+        "linux-clang-arm64": {
+          "name": "salts-netutils-0.1.1-linux-clang-arm64.tar",
+          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.1/salts-netutils-0.1.1-linux-clang-arm64.tar",
+          "sha256": "09e31486a6f7f32b8fcd8d3308ad343c4bebecf294d087333ce15828fafb38b5",
+          "size": 1382400
+        },
+        "macos-clang-arm64": {
+          "name": "salts-netutils-0.1.1-macos-clang-arm64.tar",
+          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.1/salts-netutils-0.1.1-macos-clang-arm64.tar",
+          "sha256": "15750fa337f41c0dee1bdcd5044cbcaabfb1600074b76a54f316e96e430564b4",
+          "size": 1072640
+        },
+        "windows-llvm-mingw-x64": {
+          "name": "salts-netutils-0.1.1-windows-llvm-mingw-x64.tar",
+          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.1/salts-netutils-0.1.1-windows-llvm-mingw-x64.tar",
+          "sha256": "f12dd177fd2b01479ecc6dc2aedb4942a80046a7de37b90c5274124c33cb29e2",
+          "size": 1260032
+        },
+        "windows-llvm-mingw-arm64": {
+          "name": "salts-netutils-0.1.1-windows-llvm-mingw-arm64.tar",
+          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.1/salts-netutils-0.1.1-windows-llvm-mingw-arm64.tar",
+          "sha256": "bbfa755d66afa431db18cca9566047bbca1f7d0eb2b4c6f6eca2b61bc4ac2b08",
+          "size": 1173504
+        },
+        "android-x64": {
+          "name": "salts-netutils-0.1.1-android-x64.tar",
+          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.1/salts-netutils-0.1.1-android-x64.tar",
+          "sha256": "e4d99e1611a1d72c42d27cc57e2abf371ec417edf2c908871e7cbaa532ce02a6",
+          "size": 1126400
+        },
+        "android-arm64": {
+          "name": "salts-netutils-0.1.1-android-arm64.tar",
+          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.1/salts-netutils-0.1.1-android-arm64.tar",
+          "sha256": "d31c454e768acab455939a6ff53b4b79f454f7d3e31db8baefb21abfce49a6d7",
+          "size": 1095680
+        }
+      }
     }
   ],
   "ace_codec_qualification": {
@@ -397,6 +450,76 @@
       "configuration": "d4f42db178613edfd78d5c126a46df1db7dbfe27",
       "overlays": "eec8cd975112558a1a6c075ce5db2013fff2cff0",
       "triplets": "f19971829656cb17edb56746e23b87b20fc8052e"
+    },
+    "release_id": 462027567,
+    "source": "e0a64900e831897842c794c36d33fda8f036dea2",
+    "producer": "46214529130",
+    "product_source": "51a433acee8e9d7f601af666eaa04c85dbc7c16c",
+    "assets": {
+      "cache-arm64-android.json": {
+        "sha256": "7280b0a9c638b1ce1adca548dd0a9e45d2bdd69b26c91346fc4c0ba6b1fe639a",
+        "size": 10707
+      },
+      "cache-arm64-linux.json": {
+        "sha256": "6e3fd68b5c5201a8efbd026976f49288d56758a4b72470411d77c575935f91e9",
+        "size": 10684
+      },
+      "cache-arm64-osx.json": {
+        "sha256": "7ea90e7b88c16fa3e52160a6614915d2fb5954a19b02124a96bbccc99571593f",
+        "size": 10633
+      },
+      "cache-qigao-arm64-windows-llvm-mingw.json": {
+        "sha256": "4c92230d0254e9261ee724fabd37028ecee6dc3283d839e3683368124505c6f0",
+        "size": 11388
+      },
+      "cache-qigao-x64-windows-llvm-mingw.json": {
+        "sha256": "809be04ce1730bb990ab213fa6521e10348db24d0b97f28e8feec06e7db31b52",
+        "size": 11336
+      },
+      "cache-x64-android.json": {
+        "sha256": "9b691e4eb50c9918733f587b9d8f1dd7c936d142250c6fb885f02b5c52f42f28",
+        "size": 10671
+      },
+      "cache-x64-linux.json": {
+        "sha256": "df99d0ec4e9857f164308d064369ffc75473989075f662f0ebf82a75581172af",
+        "size": 10632
+      },
+      "installed-arm64-android.tar.xz": {
+        "sha256": "6d4d11ee75114ab2a45a3ab0960ed3aa5b7047a4551260e53dea40831d6e45cd",
+        "size": 80706644
+      },
+      "installed-arm64-linux.tar.xz": {
+        "sha256": "69be721fd601668d4e85e613b765efbf9ec4353c06d580285cdd20d2069bf1e4",
+        "size": 67090744
+      },
+      "installed-arm64-osx.tar.xz": {
+        "sha256": "81bb710773aa02f2c3985157d8949179c3899c9943ced5aefbcb07b8260cfb3b",
+        "size": 70576028
+      },
+      "installed-qigao-arm64-windows-llvm-mingw.tar.xz": {
+        "sha256": "9a62109d86a6271675ced01d7c29e485560dfe47e6a85d601435c8180ec417e5",
+        "size": 35882240
+      },
+      "installed-qigao-x64-windows-llvm-mingw.tar.xz": {
+        "sha256": "a417772d3743cd946b53717db5fed548f6c58300fa0e51d2d33e2c920255fdaa",
+        "size": 39111720
+      },
+      "installed-x64-android.tar.xz": {
+        "sha256": "b9c674fdf0de79853d33ff5a5abed1225c84becec876a6d036a703620f5fd4b5",
+        "size": 82162404
+      },
+      "installed-x64-linux.tar.xz": {
+        "sha256": "314781e44c80802da4d31f6cddbe9c1bf28c17ab51b3915bb583c702e6abbbdf",
+        "size": 66449740
+      },
+      "media-cache-manifest.json": {
+        "sha256": "65960ec545f0e7a1a08f6036a06fa73403fdcaf6f88349174dba9495b3bfae24",
+        "size": 4869
+      },
+      "SHA256SUMS": {
+        "sha256": "8d0de8f87385dfcf679b80eb4a4752f9bf238000e18861c12b15589fab7e1dd6",
+        "size": 1448
+      }
     }
   },
   "rtsp_kernel_test": {

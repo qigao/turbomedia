@@ -38,6 +38,8 @@ def download(name, expected=None):
         raise ValueError(f"Noncanonical media release asset: {name}")
     size = asset["size"]
     sha = asset["digest"].removeprefix("sha256:")
+    if {"size": size, "sha256": sha} != LOCK["assets"][name]:
+        raise ValueError(f"Media asset differs from the exact release lock: {name}")
     if expected is not None and (size != expected["size"] or sha != expected["sha256"]):
         raise ValueError(f"Media asset metadata differs from the producer manifest: {name}")
     path = INPUTS / name
@@ -58,15 +60,21 @@ try:
     release = api(f"repos/{REPO}/releases/tags/{TAG}")
 except subprocess.CalledProcessError as error:
     raise RuntimeError(f"Required media supplement unavailable: {REPO} {TAG}") from error
-if release["draft"] or release["prerelease"] or release["tag_name"] != TAG:
-    raise ValueError("Expected an explicitly published stable media supplement")
+if (release["draft"] or release["prerelease"] or release["tag_name"] != TAG
+        or release["id"] != LOCK["release_id"] or release["target_commitish"] != LOCK["source"]):
+    raise ValueError("Expected the exact published stable media supplement")
 assets = {item["name"]: item for item in release["assets"]}
+if {name: {"sha256": item["digest"].removeprefix("sha256:"), "size": item["size"]}
+        for name, item in assets.items()} != LOCK["assets"]:
+    raise ValueError("Media release asset set differs from the exact release lock")
 manifest = json.loads(download("media-cache-manifest.json").read_text(encoding="utf-8-sig"))
 if (manifest["schema"] != 1 or manifest["repository"] != REPO or manifest["tag"] != TAG
         or manifest["recipe"] != recipe
         or manifest["infrastructure_source"] != LOCK["infrastructure_source"]
         or manifest["foundation_cache_version"] != LOCK["foundation_cache_version"]
-        or manifest["source_sha"] != release["target_commitish"]):
+        or manifest["source_sha"] != LOCK["source"]
+        or manifest["product_source"] != LOCK["product_source"]
+        or str(manifest["ci"]["runId"]) != LOCK["producer"]):
     raise ValueError("Media supplement was not produced from the selected infrastructure and recipes")
 producer = api(f"repos/{REPO}/actions/runs/{manifest['ci']['runId']}")
 if producer["head_sha"] != manifest["source_sha"] or producer["conclusion"] != "success":

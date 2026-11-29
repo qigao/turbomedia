@@ -86,8 +86,8 @@ def install(package, asset, source, producer):
     return root
 
 
-# These two release contracts are explicit prerequisites. Do not select older
-# releases, unpublished source snapshots, or fake future SHA-256 values.
+# These two release contracts pin the published producer and exact archive bytes.
+# Never select older releases or unpublished source snapshots.
 releases = {}
 for package in RELEASE_PACKAGES:
     repo, version = package["repo"], package["version"]
@@ -97,11 +97,10 @@ for package in RELEASE_PACKAGES:
         raise RuntimeError(f"Required split SDK release unavailable: qigao/{repo} v{version}") from error
     if release["draft"] or release["prerelease"] or release["tag_name"] != f"v{version}":
         raise ValueError(f"Required stable release not available: {repo} {version}")
-    if repo == "salts-cnet":
-        pin = LOCK["ace_codec_qualification"]["package"]
-        if (version != pin["version"] or release["id"] != pin["release_id"]
-                or release["target_commitish"] != pin["source"]):
-            raise ValueError("CNet release identity changed")
+    pin = LOCK["ace_codec_qualification"]["package"] if repo == "salts-cnet" else package
+    if (version != pin["version"] or release["id"] != pin["release_id"]
+            or release["target_commitish"] != pin["source"]):
+        raise ValueError(f"SDK release identity changed: {repo}")
     releases[repo] = release
 
 for package in FIXED_PACKAGES:
@@ -118,16 +117,15 @@ for package in RELEASE_PACKAGES:
     repo, version = package["repo"], package["version"]
     assets = {item["name"]: item for item in releases[repo]["assets"]}
     manifest_asset = asset_from_release(package, assets[f"{repo}-{version}-manifest.json"])
-    if repo == "salts-cnet" and manifest_asset != LOCK["ace_codec_qualification"]["package"]["manifest"]:
-        raise ValueError("CNet manifest differs from the exact release lock")
+    pin = LOCK["ace_codec_qualification"]["package"] if repo == "salts-cnet" else package
+    if manifest_asset != pin["manifest"]:
+        raise ValueError(f"SDK manifest differs from the exact release lock: {repo}")
     manifest = json.loads(acquire(manifest_asset).read_text(encoding="utf-8-sig"))
     if (manifest["repository"] != f"qigao/{repo}" or manifest["version"] != version
             or manifest["tag"] != f"v{version}"):
         raise ValueError(f"Release manifest identity mismatch: {repo}")
-    if repo == "salts-cnet":
-        pin = LOCK["ace_codec_qualification"]["package"]
-        if manifest["commit"] != pin["source"] or str(manifest["ci"]["runId"]) != pin["producer"]:
-            raise ValueError("CNet manifest differs from the locked producer")
+    if manifest["commit"] != pin["source"] or str(manifest["ci"]["runId"]) != pin["producer"]:
+        raise ValueError(f"SDK manifest differs from the locked producer: {repo}")
     producer = api(f"repos/qigao/{repo}/actions/runs/{manifest['ci']['runId']}")
     if producer["conclusion"] != "success" or producer["head_sha"] != manifest["commit"]:
         raise ValueError(f"Release is not qualified at exact source: {repo}")
@@ -136,10 +134,10 @@ for package in RELEASE_PACKAGES:
     asset = asset_from_release(package, assets[row["file"]])
     if asset["sha256"] != row["sha256"] or asset["size"] != row["sizeBytes"]:
         raise ValueError(f"Release manifest asset mismatch: {repo}")
-    if repo == "salts-cnet":
-        expected = LOCK["ace_codec_qualification"]["assets"][PROFILE]
-        if asset != {key: expected[key] for key in ("name", "url", "sha256", "size")}:
-            raise ValueError("CNet profile archive differs from the exact release lock")
+    expected = (LOCK["ace_codec_qualification"]["assets"] if repo == "salts-cnet"
+                else package["assets"])[PROFILE]
+    if asset != {key: expected[key] for key in ("name", "url", "sha256", "size")}:
+        raise ValueError(f"SDK profile archive differs from the exact release lock: {repo}")
     detail = row["sdk_manifest"]
     if detail["triplet"] != TRIPLET:
         raise ValueError(f"Release SDK triplet mismatch: {repo}")
