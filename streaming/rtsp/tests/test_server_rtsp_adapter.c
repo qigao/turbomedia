@@ -287,7 +287,7 @@ suite("turbo_media_server_rtsp_adapter") {
             turbo_media_server_rtsp_adapter_destroy(adapter);
             turbo_media_server_runtime_destroy(runtime);
         }
-        it("retires an unrepresentable RTSP frame without losing another subscriber") {
+        it("aborts failed RTSP delivery and partial replay without losing healthy subscribers") {
             /* The source can admit a larger frame than the 16-bit RTSP
              * interleaved wire length. This is deterministic real adapter
              * rejection, not a fabricated server queue below its minimum. */
@@ -302,9 +302,13 @@ suite("turbo_media_server_rtsp_adapter") {
             turbo_media_server_runtime_t *runtime = turbo_media_server_runtime_create(&config);
             turbo_rtsp_server_config_t rtsp = adapter_rtsp_config(RTSP_ADAPTER_OWNER_A_PORT);
             rtsp.client_timeout_ms = 15000u;
-            const turbo_media_rtsp_server_adapter_config_t bridge = adapter_config("isolation");
+            /* One native session slot: the next successful connection proves
+             * actual retirement, not merely a rejected RTSP request. */
+            rtsp.connection_capacity = 1u;
+            turbo_media_rtsp_server_adapter_config_t bridge = adapter_config("isolation");
+            bridge.replay_cached = 1;
             turbo_media_rtsp_server_adapter_t *server = NULL;
-            turbo_rtsp_client_t *rejected = NULL, *healthy = NULL;
+            turbo_rtsp_client_t *rejected = NULL, *healthy = NULL, *partial = NULL, *replacement = NULL;
             turbo_media_protocol_session_t *publisher = NULL, *observer = NULL;
             turbo_media_source_key_t key;
             turbo_media_track_metadata_t metadata[1];
@@ -357,8 +361,13 @@ suite("turbo_media_server_rtsp_adapter") {
             check_equal(stats.subscriptions_failed, 1u);
             check_equal(stats.subscriptions_removed, 1u);
             check_equal(stats.source_count, 1u);
-            check_equal(turbo_rtsp_client_get_parameter(rejected, NULL, NULL, 0), -1);
-            check_equal(turbo_rtsp_client_get_last_response(rejected)->status_code, 453);
+            /* No historical GET_PARAMETER error response and no client-side
+             * close to release the server's only slot. */
+            uint8_t channel = 0, received[64];
+            size_t received_size = 0;
+            check_not_equal(turbo_rtsp_client_recv_interleaved_frame(
+                rejected, &channel, received, sizeof(received), &received_size), 0);
+            check_equal(turbo_rtsp_client_teardown(rejected), -1);
             healthy = adapter_prepare_player(RTSP_ADAPTER_OWNER_A_PORT, RTSP_OWNER_A_PUBLISH);
             check_not_null(healthy);
             if (!healthy) goto delivery_cleanup;
@@ -367,24 +376,65 @@ suite("turbo_media_server_rtsp_adapter") {
             if (rc) goto delivery_cleanup;
             frame.data = small;
             frame.size = sizeof(small);
+            frame.is_keyframe = 1;
             check_equal(turbo_media_server_protocol_session_publish(publisher, &frame), TURBO_MEDIA_OK);
             check_equal(adapter_receive_packet(healthy, small, sizeof(small)), 0);
             check_equal(capture.count, 2u);
             check_equal(capture.size, sizeof(small));
             check_equal(capture.last, 0xa2);
-            check_equal(turbo_rtsp_client_teardown(rejected), 0);
             check_equal(turbo_rtsp_client_teardown(healthy), 0);
+            turbo_rtsp_client_destroy(healthy);
+            healthy = NULL;
+
+            /* Cache contains a representable keyframe followed by an
+             * unrepresentable frame. PLAY admits the first record, then
+             * fails before the subscription is created. Its owner is still
+             * waiting for the Runtime open result, so nothing may drain. */
+            frame.data = large;
+            frame.size = sizeof(large);
+            frame.is_keyframe = 0;
+            check_equal(turbo_media_server_protocol_session_publish(publisher, &frame), TURBO_MEDIA_OK);
+            check_equal(capture.count, 3u);
+            partial = adapter_prepare_player(RTSP_ADAPTER_OWNER_A_PORT, RTSP_OWNER_A_PUBLISH);
+            check_not_null(partial);
+            if (!partial) goto delivery_cleanup;
+            check_equal(turbo_rtsp_client_play(partial, "npt=0-"), -1);
+            check_not_equal(turbo_rtsp_client_recv_interleaved_frame(
+                partial, &channel, received, sizeof(received), &received_size), 0);
+            check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
+            check_equal(stats.subscriptions_created, 3u);
+            check_equal(stats.subscriptions_removed, 2u);
+            check_equal(stats.subscriptions_failed, 1u);
+
+            /* Replace the GOP, reuse the sole RTSP slot without destroying
+             * the failed replay client, and receive only the fresh cache. */
+            frame.data = small;
+            frame.size = sizeof(small);
+            frame.is_keyframe = 1;
+            check_equal(turbo_media_server_protocol_session_publish(publisher, &frame), TURBO_MEDIA_OK);
+            check_equal(capture.count, 4u);
+            check_equal(capture.error, TURBO_MEDIA_OK);
+            replacement = adapter_prepare_player(RTSP_ADAPTER_OWNER_A_PORT, RTSP_OWNER_A_PUBLISH);
+            check_not_null(replacement);
+            if (!replacement) goto delivery_cleanup;
+            rc = turbo_rtsp_client_play(replacement, "npt=0-");
+            check_equal(rc, 0);
+            if (rc) goto delivery_cleanup;
+            check_equal(adapter_receive_packet(replacement, small, sizeof(small)), 0);
+            check_equal(turbo_rtsp_client_teardown(replacement), 0);
             turbo_media_server_protocol_session_close(observer);
             observer = NULL;
             turbo_media_server_protocol_session_close(publisher);
             publisher = NULL;
             check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
             check_equal(stats.source_count, 0u);
-            check_equal(stats.frames_published, 2u);
-            check_equal(stats.subscriptions_created, 3u);
-            check_equal(stats.subscriptions_removed, 3u);
+            check_equal(stats.frames_published, 4u);
+            check_equal(stats.subscriptions_created, 4u);
+            check_equal(stats.subscriptions_removed, 4u);
             check_equal(stats.subscriptions_failed, 1u);
         delivery_cleanup:
+            turbo_rtsp_client_destroy(replacement);
+            turbo_rtsp_client_destroy(partial);
             turbo_rtsp_client_destroy(healthy);
             turbo_rtsp_client_destroy(rejected);
             turbo_media_server_rtsp_adapter_destroy(server);
