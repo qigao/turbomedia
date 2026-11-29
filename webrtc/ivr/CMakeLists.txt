@@ -29,6 +29,7 @@ target_link_libraries(
   PUBLIC Salts::DataBind Salts::Core TurboMedia::Speech
          CHttp::Client CHttp::Server
   PRIVATE Salts::JsonParser Threads::Threads)
+target_compile_definitions(turbo_media_ivr PRIVATE $<$<PLATFORM_ID:Linux>:_GNU_SOURCE>)
 set_target_properties(turbo_media_ivr PROPERTIES FOLDER "turbomedia/components")
 
 # Real WebRTC media adapters are kept separate from the provider-neutral IVR
@@ -120,17 +121,8 @@ endfunction()
 
 turbo_media_ivr_configure_test(test_ivr_frame tests/test_ivr_frame.c)
 turbo_media_ivr_configure_test(test_ivr_protocol tests/test_ivr_protocol.c)
-cmake_add_test(
-  test_ivr_control_ws
-  SOURCES tests/test_ivr_control_ws.c src/ivr_control_ws.c src/ivr_thread.c
-  LIBS CHttp::Client CHttp::App Salts::CNet Salts::Core Salts::TinyTest
-       Threads::Threads $<$<PLATFORM_ID:Windows>:ws2_32>
-  INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src
-           ${CMAKE_CURRENT_SOURCE_DIR}/include
-  FOLDER "turbomedia/tests/ivr")
-set_target_properties(
-  test_ivr_control_ws
-  PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+# Test the same production objects and platform definitions as the IVR worker.
+turbo_media_ivr_configure_test(test_ivr_control_ws tests/test_ivr_control_ws.c)
 turbo_media_ivr_configure_test(test_ivr_schema tests/test_ivr_schema.c)
 turbo_media_ivr_configure_test(test_ivr_acl tests/test_ivr_acl.c)
 turbo_media_ivr_configure_test(test_ivr_dtmf_rtp tests/test_ivr_dtmf_rtp.c)

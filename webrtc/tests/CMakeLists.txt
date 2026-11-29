@@ -1,5 +1,6 @@
 function(turbo_media_add_webrtc_base_test name)
-  add_executable(${name} ${ARGN})
+  cmake_parse_arguments(PARSE_ARGV 1 ARG "NO_REGISTER" "" "")
+  add_executable(${name} ${ARG_UNPARSED_ARGUMENTS})
   target_include_directories(
     ${name}
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include
@@ -10,7 +11,7 @@ function(turbo_media_add_webrtc_base_test name)
     PRIVATE Salts::TinyTest
             Salts::Core
             CMeta::CSTL)
-  if(NOT ANDROID)
+  if(NOT ANDROID AND NOT ARG_NO_REGISTER)
     add_test(NAME ${name} COMMAND ${name})
   endif()
   set_target_properties(
@@ -201,11 +202,21 @@ foreach(_dc_source IN LISTS TURBO_MEDIA_DATACHANNEL_SOURCES)
 endforeach()
 turbo_media_add_webrtc_base_test(
   turbo_media_test_datachannel_peer_destroy_drain
+  NO_REGISTER
   test_datachannel_peer_destroy_drain.c
   ${_dc_peer_drain_sources})
 if(NOT ANDROID)
-  set_tests_properties(turbo_media_test_datachannel_peer_destroy_drain
-                       PROPERTIES TIMEOUT 30)
+  add_test(NAME turbo_media_test_datachannel_peer_destroy_drain
+           COMMAND turbo_media_test_datachannel_peer_destroy_drain lifecycle)
+  add_test(NAME turbo_media_test_datachannel_peer_destroy_drain_dtls_udp
+           COMMAND turbo_media_test_datachannel_peer_destroy_drain dtls-udp)
+  add_test(NAME turbo_media_test_datachannel_peer_destroy_drain_dtls_tcp
+           COMMAND turbo_media_test_datachannel_peer_destroy_drain dtls-tcp)
+  set_tests_properties(
+    turbo_media_test_datachannel_peer_destroy_drain
+    turbo_media_test_datachannel_peer_destroy_drain_dtls_udp
+    turbo_media_test_datachannel_peer_destroy_drain_dtls_tcp
+    PROPERTIES TIMEOUT 30 LABELS "webrtc;datachannel;native")
 endif()
 target_compile_definitions(
   turbo_media_test_datachannel_peer_destroy_drain
@@ -501,6 +512,11 @@ if(DEFINED SALTS_SCTP_SOURCE_DIR)
         PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1:exitcode=66"
                    TIMEOUT 30)
     endforeach()
+    set_tests_properties(
+      turbo_media_test_datachannel_peer_destroy_drain_dtls_udp
+      turbo_media_test_datachannel_peer_destroy_drain_dtls_tcp
+      PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1:exitcode=66"
+                 TIMEOUT 30)
   endif()
   else()
     message(FATAL_ERROR
