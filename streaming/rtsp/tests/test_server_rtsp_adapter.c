@@ -147,6 +147,26 @@ static int adapter_receive_packet(turbo_rtsp_client_t *player,
         ? 0 : -1;
 }
 
+typedef struct {
+    unsigned count;
+    size_t size;
+    uint8_t last;
+    int error;
+} adapter_delivery_capture_t;
+
+static int adapter_capture_delivery(const turbo_media_frame_t *frame, void *context) {
+    adapter_delivery_capture_t *capture = context;
+    ++capture->count;
+    capture->size = frame->size;
+    capture->last = frame->data[frame->size - 1u];
+    return TURBO_MEDIA_OK;
+}
+
+static void adapter_capture_failure(int error, void *context) {
+    adapter_delivery_capture_t *capture = context;
+    capture->error = error;
+}
+
 suite("turbo_media_server_rtsp_adapter") {
     group("lifecycle") {
         it("creates, starts, and idempotently stops the Salts RTSP adapter") {
@@ -267,6 +287,112 @@ suite("turbo_media_server_rtsp_adapter") {
             turbo_media_server_rtsp_adapter_destroy(adapter);
             turbo_media_server_runtime_destroy(runtime);
         }
+        it("retires an unrepresentable RTSP frame without losing another subscriber") {
+            /* The source can admit a larger frame than the 16-bit RTSP
+             * interleaved wire length. This is deterministic real adapter
+             * rejection, not a fabricated server queue below its minimum. */
+            static const uint8_t large[UINT16_MAX + 1u] = {
+                0x80, 0xe0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0xa1, 0x65,
+                [UINT16_MAX] = 0xa1
+            };
+            static const uint8_t small[] = {
+                0x80, 0xe0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 0xa1, 0x65, 0xa2
+            };
+            turbo_media_server_config_t config = adapter_server_config();
+            turbo_media_server_runtime_t *runtime = turbo_media_server_runtime_create(&config);
+            turbo_rtsp_server_config_t rtsp = adapter_rtsp_config(RTSP_ADAPTER_OWNER_A_PORT);
+            rtsp.client_timeout_ms = 15000u;
+            const turbo_media_rtsp_server_adapter_config_t bridge = adapter_config("isolation");
+            turbo_media_rtsp_server_adapter_t *server = NULL;
+            turbo_rtsp_client_t *rejected = NULL, *healthy = NULL;
+            turbo_media_protocol_session_t *publisher = NULL, *observer = NULL;
+            turbo_media_source_key_t key;
+            turbo_media_track_metadata_t metadata[1];
+            turbo_media_source_description_t description = {0};
+            turbo_media_server_stats_t stats = {0};
+            adapter_delivery_capture_t capture = {0};
+            const turbo_media_track_info_t track = {
+                .track_id = 0, .type = TURBO_MEDIA_TRACK_VIDEO, .codec_name = "H264",
+                .payload_type = 96, .clock_rate = 90000
+            };
+            check_not_null(runtime);
+            if (!runtime) goto delivery_cleanup;
+            check_equal(turbo_media_source_key_init(&key, "default", "live", "a"), TURBO_MEDIA_OK);
+            const turbo_media_protocol_session_config_t publish = {
+                .protocol = TURBO_MEDIA_PROTOCOL_PIPELINE, .role = TURBO_MEDIA_PROTOCOL_ROLE_PUBLISHER,
+                .key = key, .tracks = &track, .track_count = 1
+            };
+            int rc = turbo_media_server_protocol_session_open(runtime, &publish, &publisher);
+            check_equal(rc, TURBO_MEDIA_OK);
+            if (rc) goto delivery_cleanup;
+            server = turbo_media_server_rtsp_adapter_create(runtime, &rtsp, &bridge);
+            check_not_null(server);
+            if (!server) goto delivery_cleanup;
+            rc = turbo_media_server_rtsp_adapter_start(server);
+            check_equal(rc, TURBO_MEDIA_OK);
+            if (rc) goto delivery_cleanup;
+            rejected = adapter_prepare_player(RTSP_ADAPTER_OWNER_A_PORT, RTSP_OWNER_A_PUBLISH);
+            check_not_null(rejected);
+            if (!rejected) goto delivery_cleanup;
+            rc = turbo_rtsp_client_play(rejected, "npt=0-");
+            check_equal(rc, 0);
+            if (rc) goto delivery_cleanup;
+            check_equal(turbo_rtsp_client_get_parameter(rejected, NULL, NULL, 0), 0);
+            check_equal(turbo_media_server_runtime_describe_source(runtime, &key, metadata, 1, &description), TURBO_MEDIA_OK);
+            const turbo_media_protocol_session_config_t observe = {
+                .protocol = TURBO_MEDIA_PROTOCOL_PIPELINE, .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER,
+                .key = key, .source_generation = description.generation,
+                .delivery = {adapter_capture_delivery, adapter_capture_failure, &capture}
+            };
+            rc = turbo_media_server_protocol_session_open(runtime, &observe, &observer);
+            check_equal(rc, TURBO_MEDIA_OK);
+            if (rc) goto delivery_cleanup;
+            turbo_media_frame_t frame = {.track_id = 0, .data = large, .size = sizeof(large)};
+            check_equal(turbo_media_server_protocol_session_publish(publisher, &frame), TURBO_MEDIA_OK);
+            check_equal(capture.count, 1u);
+            check_equal(capture.size, sizeof(large));
+            check_equal(capture.last, 0xa1);
+            check_equal(capture.error, TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
+            check_equal(stats.subscriptions_failed, 1u);
+            check_equal(stats.subscriptions_removed, 1u);
+            check_equal(stats.source_count, 1u);
+            check_equal(turbo_rtsp_client_get_parameter(rejected, NULL, NULL, 0), -1);
+            check_equal(turbo_rtsp_client_get_last_response(rejected)->status_code, 455);
+            healthy = adapter_prepare_player(RTSP_ADAPTER_OWNER_A_PORT, RTSP_OWNER_A_PUBLISH);
+            check_not_null(healthy);
+            if (!healthy) goto delivery_cleanup;
+            rc = turbo_rtsp_client_play(healthy, "npt=0-");
+            check_equal(rc, 0);
+            if (rc) goto delivery_cleanup;
+            frame.data = small;
+            frame.size = sizeof(small);
+            check_equal(turbo_media_server_protocol_session_publish(publisher, &frame), TURBO_MEDIA_OK);
+            check_equal(adapter_receive_packet(healthy, small, sizeof(small)), 0);
+            check_equal(capture.count, 2u);
+            check_equal(capture.size, sizeof(small));
+            check_equal(capture.last, 0xa2);
+            check_equal(turbo_rtsp_client_teardown(rejected), 0);
+            check_equal(turbo_rtsp_client_teardown(healthy), 0);
+            turbo_media_server_protocol_session_close(observer);
+            observer = NULL;
+            turbo_media_server_protocol_session_close(publisher);
+            publisher = NULL;
+            check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
+            check_equal(stats.source_count, 0u);
+            check_equal(stats.frames_published, 2u);
+            check_equal(stats.subscriptions_created, 3u);
+            check_equal(stats.subscriptions_removed, 3u);
+            check_equal(stats.subscriptions_failed, 1u);
+        delivery_cleanup:
+            turbo_rtsp_client_destroy(healthy);
+            turbo_rtsp_client_destroy(rejected);
+            turbo_media_server_rtsp_adapter_destroy(server);
+            if (observer) turbo_media_server_protocol_session_close(observer);
+            if (publisher) turbo_media_server_protocol_session_close(publisher);
+            turbo_media_server_runtime_destroy(runtime);
+        }
+
         it("shares a runtime across independent TCP owners and rejects stale PLAY") {
             static const uint8_t a_first[] = {
                 0x80, 0xe0, 0x00, 0x01, 0, 0, 0, 1, 0, 0, 0, 0xa1, 0x65, 0xa1
@@ -300,17 +426,17 @@ suite("turbo_media_server_rtsp_adapter") {
             turbo_media_server_stats_t stats = {0};
 
             check_not_null(runtime);
-            if (!runtime) goto cleanup;
+            if (!runtime) goto generation_cleanup;
             server_a = turbo_media_server_rtsp_adapter_create(runtime, &config_a, &bridge_a);
             server_b = turbo_media_server_rtsp_adapter_create(runtime, &config_b, &bridge_b);
             check_not_null(server_a);
             check_not_null(server_b);
-            if (!server_a || !server_b) goto cleanup;
+            if (!server_a || !server_b) goto generation_cleanup;
             int rc_a = turbo_media_server_rtsp_adapter_start(server_a);
             int rc_b = turbo_media_server_rtsp_adapter_start(server_b);
             check_equal(rc_a, TURBO_MEDIA_OK);
             check_equal(rc_b, TURBO_MEDIA_OK);
-            if (rc_a != TURBO_MEDIA_OK || rc_b != TURBO_MEDIA_OK) goto cleanup;
+            if (rc_a != TURBO_MEDIA_OK || rc_b != TURBO_MEDIA_OK) goto generation_cleanup;
 
             pub_a = adapter_open_recorder(RTSP_ADAPTER_OWNER_A_PORT,
                 RTSP_OWNER_A_PUBLISH, RTSP_OWNER_A_PUBLISH "/trackID=0");
@@ -318,7 +444,7 @@ suite("turbo_media_server_rtsp_adapter") {
                 RTSP_OWNER_B_PUBLISH, RTSP_OWNER_B_PUBLISH "/trackID=0");
             check_not_null(pub_a);
             check_not_null(pub_b);
-            if (!pub_a || !pub_b) goto cleanup;
+            if (!pub_a || !pub_b) goto generation_cleanup;
 
             /* Each listener consumes media published through the other. */
             play_a = adapter_prepare_player(RTSP_ADAPTER_OWNER_B_PORT, RTSP_OWNER_B_PLAY_A);
@@ -327,12 +453,12 @@ suite("turbo_media_server_rtsp_adapter") {
             check_not_null(play_a);
             check_not_null(play_b);
             check_not_null(stale);
-            if (!play_a || !play_b || !stale) goto cleanup;
+            if (!play_a || !play_b || !stale) goto generation_cleanup;
             rc_a = turbo_rtsp_client_play(play_a, "npt=0-");
             rc_b = turbo_rtsp_client_play(play_b, "npt=0-");
             check_equal(rc_a, 0);
             check_equal(rc_b, 0);
-            if (rc_a || rc_b) goto cleanup;
+            if (rc_a || rc_b) goto generation_cleanup;
 
             /* Submit on both wire connections before waiting on either
              * player. Both actual server workers share the media owner. */
@@ -358,7 +484,7 @@ suite("turbo_media_server_rtsp_adapter") {
             replacement = adapter_open_recorder(RTSP_ADAPTER_OWNER_A_PORT,
                 RTSP_OWNER_A_PUBLISH, RTSP_OWNER_A_PUBLISH "/trackID=0");
             check_not_null(replacement);
-            if (!replacement) goto cleanup;
+            if (!replacement) goto generation_cleanup;
             check_equal(turbo_media_server_runtime_describe_source(
                 runtime, &key_a, metadata, 1u, &after), TURBO_MEDIA_OK);
             check_true(before.generation != after.generation);
@@ -369,10 +495,10 @@ suite("turbo_media_server_rtsp_adapter") {
             check_equal(turbo_rtsp_client_get_last_response(stale)->status_code, 404);
             new_player = adapter_prepare_player(RTSP_ADAPTER_OWNER_B_PORT, RTSP_OWNER_B_PLAY_A);
             check_not_null(new_player);
-            if (!new_player) goto cleanup;
+            if (!new_player) goto generation_cleanup;
             rc_a = turbo_rtsp_client_play(new_player, "npt=0-");
             check_equal(rc_a, 0);
-            if (rc_a) goto cleanup;
+            if (rc_a) goto generation_cleanup;
 
             /* Close the old active session only after its replacement has
              * a new subscriber. It must not touch the new generation. */
@@ -401,7 +527,7 @@ suite("turbo_media_server_rtsp_adapter") {
             check_equal(stats.subscriptions_removed, 3u);
             check_equal(stats.sources_removed, 3u);
 
-        cleanup:
+        generation_cleanup:
             turbo_rtsp_client_destroy(new_player);
             turbo_rtsp_client_destroy(stale);
             turbo_rtsp_client_destroy(play_a);

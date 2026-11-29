@@ -354,14 +354,37 @@ static int rtc_enqueue_player_packet(const turbo_media_frame_t *frame, void *use
     return TURBO_MEDIA_OK;
 }
 
+/* Caller holds send_mutex, or has settled unsubscription and owns the
+ * entire queue. The active send is not in the ring; its bytes settle on
+ * the player owner after send_rtp returns. */
+static void rtc_cancel_pending_packets(turbo_media_webrtc_session_t *session) {
+    while (session->send_count) {
+        rtc_send_packet_t *packet = &session->send_queue[session->send_head];
+        session->send_bytes -= packet->size;
+        free(packet->data);
+        session->send_head = (session->send_head + 1) % session->send_capacity;
+        --session->send_count;
+    }
+}
+
+static void rtc_player_delivery_failed(int error, void *context) {
+    turbo_media_webrtc_session_t *session = context;
+    sync_mutex_lock(&session->send_mutex);
+    if (session->send_error == TURBO_MEDIA_OK)
+        session->send_error = error;
+    rtc_cancel_pending_packets(session);
+    sync_mutex_unlock(&session->send_mutex);
+}
+
 /* Execute sends on the WebRTC owner only. A failed send is terminal, not a
  * retry or an ambiguous failure retroactively attributed to the publisher. */
 static int rtc_drain_player_packets(turbo_media_webrtc_session_t *session) {
     for (size_t i = 0; i < session->send_capacity; ++i) {
         sync_mutex_lock(&session->send_mutex);
-        if (!session->send_count) {
+        if (session->send_error != TURBO_MEDIA_OK || !session->send_count) {
+            const int error = session->send_error;
             sync_mutex_unlock(&session->send_mutex);
-            return TURBO_MEDIA_OK;
+            return error;
         }
         rtc_send_packet_t packet = session->send_queue[session->send_head];
         session->send_head = (session->send_head + 1) % session->send_capacity;
@@ -372,9 +395,13 @@ static int rtc_drain_player_packets(turbo_media_webrtc_session_t *session) {
         free(packet.data);
         sync_mutex_lock(&session->send_mutex);
         session->send_bytes -= packet.size;
-        if (rc != 0) session->send_error = TURBO_MEDIA_ERR_STATE;
+        if (rc != 0 && session->send_error == TURBO_MEDIA_OK) {
+            session->send_error = TURBO_MEDIA_ERR_STATE;
+            rtc_cancel_pending_packets(session);
+        }
+        const int error = session->send_error;
         sync_mutex_unlock(&session->send_mutex);
-        if (rc != 0) return TURBO_MEDIA_ERR_STATE;
+        if (error != TURBO_MEDIA_OK) return error;
     }
     return TURBO_MEDIA_OK;
 }
@@ -398,10 +425,7 @@ static int rtc_initialize_send_queue(turbo_media_webrtc_session_t *session,
 static void rtc_release_send_queue(turbo_media_webrtc_session_t *session) {
     /* Unsubscription has settled before this runs, so no producer can
      * reference the queue. Cancel any unsent admissions; never replay them. */
-    for (size_t i = 0; i < session->send_count; ++i) {
-        const size_t index = (session->send_head + i) % session->send_capacity;
-        free(session->send_queue[index].data);
-    }
+    rtc_cancel_pending_packets(session);
     free(session->send_queue);
     sync_mutex_destroy(&session->send_mutex);
 }
@@ -415,8 +439,11 @@ static int rtc_open_player(turbo_media_webrtc_session_t *session) {
     config.role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER;
     config.key = session->key;
     config.source_generation = session->source_generation;
-    config.enqueue = rtc_enqueue_player_packet;
-    config.enqueue_context = session;
+    config.delivery = (turbo_media_delivery_endpoint_t){
+        .enqueue = rtc_enqueue_player_packet,
+        .failed = rtc_player_delivery_failed,
+        .context = session
+    };
     config.replay_cached = session->replay_cached;
     return turbo_media_server_protocol_session_open(
         session->runtime, &config, &session->protocol_session);
@@ -716,6 +743,10 @@ int turbo_media_webrtc_session_pump(turbo_media_webrtc_session_t *session) {
         session->state == TURBO_MEDIA_WEBRTC_PEER_CONNECTED) {
         const int rc = rtc_drain_player_packets(session);
         if (rc != TURBO_MEDIA_OK) {
+            /* Local send errors and live admission failures both settle the
+             * player handle on its own owner, never on the publisher. */
+            turbo_media_server_protocol_session_close(session->protocol_session);
+            session->protocol_session = NULL;
             session->last_error = rc;
             session->state = TURBO_MEDIA_WEBRTC_PEER_FAILED;
             if (session->on_state)

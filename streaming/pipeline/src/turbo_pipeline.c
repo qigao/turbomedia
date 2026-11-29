@@ -1664,11 +1664,6 @@ static int pipeline_runtime_on_frame(const turbo_media_frame_t *frame,
     }
     if (frame->size == 0 || frame->size > runtime->max_packet_bytes ||
         runtime->count == runtime->queue_capacity) {
-        runtime->accepting = 0;
-        atomic_store_explicit(&runtime->async_status,
-                              TURBO_PIPELINE_EBACKPRESSURE,
-                              memory_order_release);
-        sync_cond_signal(&runtime->available);
         sync_mutex_unlock(&runtime->mutex);
         return TURBO_MEDIA_ERR_FULL;
     }
@@ -1683,6 +1678,19 @@ static int pipeline_runtime_on_frame(const turbo_media_frame_t *frame,
     sync_cond_signal(&runtime->available);
     sync_mutex_unlock(&runtime->mutex);
     return TURBO_MEDIA_OK;
+}
+
+static void pipeline_runtime_delivery_failed(int error, void *context) {
+    turbo_pipeline_t *pipeline = context;
+    pipeline_runtime_rtp_t *runtime = &pipeline->runtime_rtp;
+    const turbo_pipeline_status_t status = error == TURBO_MEDIA_ERR_FULL
+        ? TURBO_PIPELINE_EBACKPRESSURE
+        : error == TURBO_MEDIA_ERR_NOMEM ? TURBO_PIPELINE_ENOMEM : TURBO_PIPELINE_EIO;
+    sync_mutex_lock(&runtime->mutex);
+    runtime->accepting = 0;
+    atomic_store_explicit(&runtime->async_status, status, memory_order_release);
+    sync_cond_signal(&runtime->available);
+    sync_mutex_unlock(&runtime->mutex);
 }
 
 static int pipeline_runtime_track_prepare(turbo_pipeline_t *pipeline,
@@ -1932,7 +1940,11 @@ static int pipeline_runtime_prepare(turbo_pipeline_t *pipeline,
         .protocol = TURBO_MEDIA_PROTOCOL_PIPELINE,
         .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER, .key = runtime->input_key,
         .source_generation = description.generation,
-        .enqueue = pipeline_runtime_on_frame, .enqueue_context = pipeline,
+        .delivery = {
+            .enqueue = pipeline_runtime_on_frame,
+            .failed = pipeline_runtime_delivery_failed,
+            .context = pipeline
+        },
         .replay_cached = runtime->replay_cached
     };
     runtime->accepting = 1;

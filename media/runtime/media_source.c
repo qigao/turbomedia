@@ -20,8 +20,7 @@ typedef struct {
 
 typedef struct {
     uint64_t id;
-    turbo_media_frame_cb callback;
-    void *user_data;
+    turbo_media_delivery_endpoint_t endpoint;
 } turbo_media_subscription_t;
 
 struct turbo_media_source_s {
@@ -212,7 +211,7 @@ static int turbo_media_deliver_frame(turbo_media_source_t *source,
                                      turbo_media_subscription_t *subscriber) {
     int rc;
 
-    rc = subscriber->callback(frame, subscriber->user_data);
+    rc = subscriber->endpoint.enqueue(frame, subscriber->endpoint.context);
     if (rc == TURBO_MEDIA_OK) {
         source->stats.frames_delivered++;
     }
@@ -374,6 +373,15 @@ size_t turbo_media_source_track_count(const turbo_media_source_t *source) {
     return source ? source->track_count : 0;
 }
 
+static void remove_subscription_at(turbo_media_source_t *source, size_t index) {
+    --source->subscriber_count;
+    if (index < source->subscriber_count) {
+        memmove(&source->subscribers[index], &source->subscribers[index + 1],
+                (source->subscriber_count - index) * sizeof(source->subscribers[0]));
+    }
+    source->stats.subscriber_count = source->subscriber_count;
+}
+
 int turbo_media_source_publish(turbo_media_source_t *source,
                                const turbo_media_frame_t *frame) {
     int track_index;
@@ -395,24 +403,34 @@ int turbo_media_source_publish(turbo_media_source_t *source,
     source->stats.frames_published++;
     source->stats.bytes_published += frame->size;
 
-    for (i = 0; i < source->subscriber_count; ++i) {
+    i = 0;
+    while (i < source->subscriber_count) {
+        const turbo_media_subscription_t subscriber = source->subscribers[i];
         rc = turbo_media_deliver_frame(source, frame, &source->subscribers[i]);
-        if (rc != TURBO_MEDIA_OK) return rc;
+        if (rc == TURBO_MEDIA_OK) {
+            ++i;
+            continue;
+        }
+        /* Remove the failed endpoint before notification. Compaction moves
+         * the next subscriber to i, so no healthy endpoint is skipped. */
+        remove_subscription_at(source, i);
+        ++source->stats.subscriptions_failed;
+        subscriber.endpoint.failed(rc, subscriber.endpoint.context);
     }
 
     return TURBO_MEDIA_OK;
 }
 
 int turbo_media_source_subscribe(turbo_media_source_t *source,
-                                 turbo_media_frame_cb callback,
-                                 void *user_data,
+                                 const turbo_media_delivery_endpoint_t *endpoint,
                                  int replay_cached,
                                  uint64_t *subscription_id) {
     turbo_media_subscription_t subscriber;
     size_t i;
     int rc;
 
-    if (!source || !callback) return TURBO_MEDIA_ERR_INVALID;
+    if (!source || !endpoint || !endpoint->enqueue || !endpoint->failed)
+        return TURBO_MEDIA_ERR_INVALID;
     if (source->state == TURBO_MEDIA_SOURCE_CLOSED) return TURBO_MEDIA_ERR_STATE;
     if (source->subscriber_count >= source->config.max_subscribers) {
         return TURBO_MEDIA_ERR_FULL;
@@ -425,12 +443,9 @@ int turbo_media_source_subscribe(turbo_media_source_t *source,
         ((uint64_t)source->subscription_namespace <<
          TURBO_MEDIA_SUBSCRIPTION_NAMESPACE_SHIFT) |
         source->next_subscription_id++;
-    subscriber.callback = callback;
-    subscriber.user_data = user_data;
+    subscriber.endpoint = *endpoint;
     source->subscribers[source->subscriber_count++] = subscriber;
     source->stats.subscriber_count = source->subscriber_count;
-
-    if (subscription_id) *subscription_id = subscriber.id;
 
     if (replay_cached) {
         for (i = 0; i < source->gop_count; ++i) {
@@ -438,13 +453,13 @@ int turbo_media_source_subscribe(turbo_media_source_t *source,
             rc = turbo_media_deliver_frame(source, &source->gop_frames[index].frame,
                                            &source->subscribers[source->subscriber_count - 1]);
             if (rc != TURBO_MEDIA_OK) {
-                source->subscriber_count--;
-                source->stats.subscriber_count = source->subscriber_count;
+                remove_subscription_at(source, source->subscriber_count - 1u);
                 return rc;
             }
         }
     }
 
+    if (subscription_id) *subscription_id = subscriber.id;
     return TURBO_MEDIA_OK;
 }
 
@@ -456,13 +471,7 @@ int turbo_media_source_unsubscribe(turbo_media_source_t *source,
 
     for (i = 0; i < source->subscriber_count; ++i) {
         if (source->subscribers[i].id == subscription_id) {
-            if (i + 1 < source->subscriber_count) {
-                memmove(&source->subscribers[i],
-                        &source->subscribers[i + 1],
-                        (source->subscriber_count - i - 1) * sizeof(source->subscribers[0]));
-            }
-            source->subscriber_count--;
-            source->stats.subscriber_count = source->subscriber_count;
+            remove_subscription_at(source, i);
             return TURBO_MEDIA_OK;
         }
     }

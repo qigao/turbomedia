@@ -5,6 +5,7 @@
 #include "turbo_rtsp_sdp.h"
 #include "core/uuid.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +45,7 @@ typedef struct {
     size_t track_count;
     size_t setup_count;
     uint32_t source_generation;
+    atomic_int delivery_error; /* Media owner publishes; RTSP owner observes. */
     turbo_media_protocol_session_t *publisher;
     turbo_media_protocol_session_t *player;
 } turbo_media_rtsp_adapter_session_t;
@@ -130,6 +132,7 @@ static turbo_media_rtsp_adapter_session_t *turbo_media_rtsp_adapter_get_binding(
         binding = &adapter->sessions[i];
         if (!binding->active) {
             memset(binding, 0, sizeof(*binding));
+            atomic_init(&binding->delivery_error, TURBO_MEDIA_OK);
             binding->active = 1;
             binding->rtsp_session = session;
             if (uri && uri[0]) {
@@ -323,6 +326,11 @@ static int turbo_media_rtsp_adapter_frame_to_rtsp(
         }
     }
     return TURBO_MEDIA_OK;
+}
+
+static void turbo_media_rtsp_adapter_delivery_failed(int error, void *context) {
+    turbo_media_rtsp_adapter_session_t *binding = context;
+    atomic_store_explicit(&binding->delivery_error, error, memory_order_release);
 }
 
 static int turbo_media_rtsp_adapter_write_sdp(
@@ -607,13 +615,17 @@ static int turbo_media_rtsp_adapter_on_play(
     }
 
     if (!binding->player) {
+        const turbo_media_delivery_endpoint_t endpoint = {
+            .enqueue = turbo_media_rtsp_adapter_frame_to_rtsp,
+            .failed = turbo_media_rtsp_adapter_delivery_failed,
+            .context = binding
+        };
         rc = turbo_media_server_rtsp_open_play(
             adapter->runtime,
             turbo_media_rtsp_adapter_vhost(adapter),
             binding->presentation_uri,
             binding->source_generation,
-            turbo_media_rtsp_adapter_frame_to_rtsp,
-            binding,
+            &endpoint,
             adapter->config.replay_cached,
             &binding->player);
         if (rc != TURBO_MEDIA_OK) {
@@ -626,6 +638,29 @@ static int turbo_media_rtsp_adapter_on_play(
     binding->state = TURBO_MEDIA_RTSP_SESSION_PLAYING;
 
     return turbo_rtsp_response_play(response, request->range[0] ? request->range : NULL, NULL);
+}
+
+/* The subscription has already been retired by MediaRuntime. Report the
+ * terminal reason on the connection's session-control channel. TEARDOWN
+ * remains legal. Non-droppable transport abort/pending-send cancellation
+ * is the next transport-owner gate, not a cross-owner close retry. */
+static int turbo_media_rtsp_adapter_on_get_parameter(
+    turbo_rtsp_session_t *session,
+    const turbo_rtsp_request_t *request,
+    turbo_rtsp_response_t *response,
+    void *user_data) {
+    turbo_media_rtsp_server_adapter_t *adapter = user_data;
+    turbo_media_rtsp_adapter_session_t *binding =
+        turbo_media_rtsp_adapter_find_binding(adapter, session);
+    if (!binding || !turbo_media_rtsp_adapter_session_matches(binding, request))
+        return turbo_rtsp_response_status(response, 454, "Session Not Found");
+    const int error = atomic_load_explicit(&binding->delivery_error, memory_order_acquire);
+    if (error != TURBO_MEDIA_OK)
+        return turbo_rtsp_response_status(response,
+            turbo_media_rtsp_adapter_status_from_result(error), NULL);
+    if (turbo_rtsp_session_get_last_message(session)->body_len)
+        return turbo_rtsp_response_status(response, 451, "Parameter Not Understood");
+    return turbo_rtsp_response_get_parameter(response, NULL, NULL, 0);
 }
 
 static int turbo_media_rtsp_adapter_on_teardown(
@@ -712,6 +747,7 @@ turbo_media_rtsp_server_adapter_t *turbo_media_server_rtsp_adapter_create(
     adapter->handlers.on_describe = turbo_media_rtsp_adapter_on_describe;
     adapter->handlers.on_setup = turbo_media_rtsp_adapter_on_setup;
     adapter->handlers.on_play = turbo_media_rtsp_adapter_on_play;
+    adapter->handlers.on_get_parameter = turbo_media_rtsp_adapter_on_get_parameter;
     adapter->handlers.on_teardown = turbo_media_rtsp_adapter_on_teardown;
     adapter->handlers.on_announce = turbo_media_rtsp_adapter_on_announce;
     adapter->handlers.on_record = turbo_media_rtsp_adapter_on_record;

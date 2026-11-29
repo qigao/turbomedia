@@ -212,6 +212,7 @@ static int rtc_fake_emit_rtp(const uint8_t *packet, size_t packet_len) {
 
 typedef struct {
     int count;
+    int error;
     int track_id;
     int64_t pts;
     int is_keyframe;
@@ -226,6 +227,11 @@ static int rtc_capture_frame(const turbo_media_frame_t *frame,
     capture->pts = frame->pts;
     capture->is_keyframe = frame->is_keyframe;
     return TURBO_MEDIA_OK;
+}
+
+static void rtc_capture_failure(int error, void *context) {
+    rtc_capture_t *capture = context;
+    capture->error = error;
 }
 
 typedef struct {
@@ -397,8 +403,9 @@ suite("turbo_media_webrtc") {
             player_config.role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER;
             player_config.key = key;
             player_config.source_generation = description.generation;
-            player_config.enqueue = rtc_capture_frame;
-            player_config.enqueue_context = &capture;
+            player_config.delivery = (turbo_media_delivery_endpoint_t){
+                rtc_capture_frame, rtc_capture_failure, &capture
+            };
             check_equal(turbo_media_server_protocol_session_open(
                              runtime, &player_config, &player),
                          TURBO_MEDIA_OK);
@@ -406,6 +413,7 @@ suite("turbo_media_webrtc") {
             check_equal(rtc_fake_emit_rtp(idr_packet, sizeof(idr_packet)),
                          TURBO_MEDIA_OK);
             check_equal(capture.count, 1);
+            check_equal(capture.error, TURBO_MEDIA_OK);
             check_equal(capture.track_id, 0);
             check_equal(capture.pts, 90000);
             check_true(capture.is_keyframe);
@@ -695,14 +703,19 @@ suite("turbo_media_webrtc") {
             check_equal(turbo_media_webrtc_session_last_error(session),
                          TURBO_MEDIA_ERR_STATE);
             check_equal(turbo_media_server_protocol_session_publish(publisher, &frame),
-                         TURBO_MEDIA_ERR_STATE);
+                         TURBO_MEDIA_OK);
+            turbo_media_server_stats_t stats;
+            check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
+            check_equal(stats.subscriptions_removed, 1u);
+            check_equal(stats.frames_published, 2u);
+            check_equal(rtc_fake.send_count, 0);
 
             turbo_media_webrtc_session_destroy(session);
             turbo_media_server_protocol_session_close(publisher);
             turbo_media_server_runtime_destroy(runtime);
         }
 
-        it("bounds player queue admission and drains only on pump") {
+        it("retires a full player queue and cancels pending RTP without harming the publisher") {
             turbo_media_server_runtime_t *runtime = rtc_test_runtime_create();
             turbo_media_protocol_session_t *publisher = NULL;
             turbo_media_webrtc_session_t *player = NULL;
@@ -735,16 +748,20 @@ suite("turbo_media_webrtc") {
                         TURBO_MEDIA_OK);
             packet[13] = 0xBB;
             check_equal(turbo_media_server_protocol_session_publish(publisher, &frame),
-                        TURBO_MEDIA_ERR_FULL);
+                        TURBO_MEDIA_OK);
             check_equal(rtc_fake.send_count, 0);
-            check_equal(turbo_media_webrtc_session_pump(player), TURBO_MEDIA_OK);
-            check_equal(rtc_fake.send_count, 1);
-            check_equal(rtc_fake.last_sent_byte, 0xAA);
+            check_equal(turbo_media_webrtc_session_pump(player), TURBO_MEDIA_ERR_FULL);
+            check_equal(turbo_media_webrtc_session_last_error(player), TURBO_MEDIA_ERR_FULL);
+            check_equal(turbo_media_webrtc_session_state(player), TURBO_MEDIA_WEBRTC_PEER_FAILED);
+            check_equal(rtc_fake.send_count, 0);
             check_equal(turbo_media_server_protocol_session_publish(publisher, &frame),
                         TURBO_MEDIA_OK);
-            check_equal(turbo_media_webrtc_session_pump(player), TURBO_MEDIA_OK);
-            check_equal(rtc_fake.send_count, 2);
-            check_equal(rtc_fake.last_sent_byte, 0xBB);
+            turbo_media_server_stats_t stats;
+            check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
+            check_equal(stats.frames_published, 3u);
+            check_equal(stats.subscriptions_failed, 1u);
+            check_equal(stats.subscriptions_removed, 1u);
+            check_equal(rtc_fake.send_count, 0);
             turbo_media_webrtc_session_destroy(player);
             turbo_media_server_protocol_session_close(publisher);
             turbo_media_server_runtime_destroy(runtime);
