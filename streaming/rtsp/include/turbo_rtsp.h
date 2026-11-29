@@ -168,8 +168,14 @@ typedef struct {
     const char *public_methods;     /* NULL uses every built-in RTSP method handler name */
     turbo_rtsp_control_transport_t control_transport; /* 0 defaults to TCP */
     size_t connection_capacity;     /* 0 defaults to 128 live control sessions */
-    size_t send_queue_capacity;     /* 0 defaults to 256 copied control messages */
-    size_t send_queue_bytes;        /* 0 defaults to 8 MiB retained control data */
+    size_t send_queue_capacity;     /* TCP/KCP aggregate: 0 defaults to 256 records */
+    size_t send_queue_bytes;        /* TCP/KCP aggregate: 0 defaults to 8 MiB */
+    /* Per-peer hard limits within the shared pool. Zero selects half the
+     * aggregate (at least one record, and one maximum-sized wire record
+     * for bytes), or the full aggregate for a single-connection server.
+     * WebSocket uses CHttp's admission limits. */
+    size_t peer_send_queue_capacity;
+    size_t peer_send_queue_bytes;
     const char *ws_path;            /* NULL defaults to "/" for WS/WSS */
     const char *ws_subprotocol;     /* Optional required WebSocket subprotocol */
     /** Required for WSS. All referenced strings are copied during create. */
@@ -433,6 +439,10 @@ TURBO_MEDIA_API const turbo_rtsp_request_t *turbo_rtsp_session_get_last_request(
 TURBO_MEDIA_API const turbo_rtsp_message_t *turbo_rtsp_session_get_last_message(
     const turbo_rtsp_session_t *session);
 
+/* Submit a copied interleaved record. Returns Salts status, including
+ * SALTS_ENOBUFS, SALTS_EMSGSIZE, SALTS_ENOMEM and SALTS_ESHUTDOWN.
+ * The session must remain borrowed through admission. Success does not
+ * mean network completion. TCP/KCP admission is bounded per peer/server. */
 TURBO_MEDIA_API int turbo_rtsp_session_send_interleaved_frame(
     turbo_rtsp_session_t *session,
     uint8_t channel,

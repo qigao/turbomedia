@@ -358,7 +358,7 @@ suite("turbo_media_server_rtsp_adapter") {
             check_equal(stats.subscriptions_removed, 1u);
             check_equal(stats.source_count, 1u);
             check_equal(turbo_rtsp_client_get_parameter(rejected, NULL, NULL, 0), -1);
-            check_equal(turbo_rtsp_client_get_last_response(rejected)->status_code, 455);
+            check_equal(turbo_rtsp_client_get_last_response(rejected)->status_code, 453);
             healthy = adapter_prepare_player(RTSP_ADAPTER_OWNER_A_PORT, RTSP_OWNER_A_PUBLISH);
             check_not_null(healthy);
             if (!healthy) goto delivery_cleanup;

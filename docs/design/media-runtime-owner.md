@@ -51,9 +51,19 @@ WebRTC cancels pending RTP on the first terminal delivery error and reports it f
 
 Native acceptance extends existing Source/Runtime, RTSP, WebRTC and Pipeline tests. An actual RTSP player rejects a frame above the 16-bit interleaved wire limit, a subsequent in-process endpoint receives that frame, and a fresh RTSP player receives the next representable packet. Pipeline and WebRTC tests exercise real bounded queue overflow. Deterministic saturation of an actual RTSP transport queue is still R2b.2. Failed and healthy subscription counts settle exactly. No new workflow or compatibility API.
 
+## R2b.1 acceptance
+
+PR #288 merged at `53b7eb0d`; exact HEAD `9b1f3494` passed native platform #675 (7/7), RTSP kernel #157 (6/6), ASan/UBSan #168 and source TSan #195.
+
+## R2b.2a — native RTSP queue isolation
+
+Replace the shared head-of-line FIFO with one fixed aggregate slot pool and one FIFO per active TCP/KCP session. Admission enforces both aggregate and per-peer byte/record limits before retained allocation. Default peer quota is half of aggregate for multi-connection listeners (at least one record and one maximum-sized record in bytes); a single-connection listener uses the aggregate. The connection owns its FIFO, and owner-side release returns all local slots before reuse. The worker visits peers once per rotating sweep, leaves a busy peer's head queued, advances other peers, and drives native progress between sweeps. Remove recursive drain from send callbacks. Native admission returns Salts status rather than collapsing all errors to -1. The media adapter maps capacity/size rejection to ERR_FULL (RTSP 453 on session GET_PARAMETER), allocation failure to ERR_NOMEM, invalid input to ERR_INVALID and terminal/state failure to ERR_STATE.
+
+Existing real TCP tests fill one peer's record quota and then its byte quota within a live owner callback, verify another peer accepts and receives data in both cases, and prove FIFO and slot reuse without fake transport or sleeps. This validates local queue admission and FIFO behavior, not deterministic kernel-level EBUSY on a slow peer or complete cancellation of already admitted transport records. Existing actual TCP, KCP, WebSocket, RTSP adapter and sanitizer gates remain.
+
 ## Remaining R2/R3 gates
 
-- R2b.2: non-droppable terminal transport control and cancellation of already admitted RTSP packets, per-player send queue isolation (including head-of-line blocking), precise transport error mapping, and replay failure cleanup. CHttp WebSocket CLOSE currently competes for ordinary bounded command slots; a close submitted after a full queue can fail. Do not hide that with a retry or a silent fallback.
+- R2b.2b: generation-bound terminal transport control independent of ordinary send capacity, cancellation of pending media records on subscription failure, partial replay cleanup, and deterministic actual transport saturation qualification. Released CNet TCP close may return a bounded queue error; CHttp WebSocket CLOSE competes for ordinary bounded command slots (qigao/chttp#312). Do not claim non-droppable termination or retry/fallback around upstream admission. WebSocket admission remains in its canonical CHttp owner, not a second RTSP transport queue.
 - Actual heterogeneous protocol network owners and end-to-end packet/codec ownership.
 - Source-end notification, bounded shutdown/cancel settlement across all protocol delivery queues, including stale pending-packet disposal and full source sanitizer evidence. Extend existing native integration tests rather than create probes.
 - Measure media throughput/latency and memory with real multi-source traffic; do not equate correct synchronous admission with an optimized zero-copy data plane.
