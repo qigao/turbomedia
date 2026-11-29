@@ -4,6 +4,15 @@ if(POLICY CMP0144)
   cmake_policy(SET CMP0144 NEW)
 endif()
 
+# LLVM-MinGW preset paths may contain the native Windows separators supplied
+# by the compiler setup action. Normalize the resource compiler before CMake
+# writes its compiler-state file (which interprets backslashes as escapes).
+if(CMAKE_HOST_WIN32 AND DEFINED CMAKE_RC_COMPILER)
+  file(TO_CMAKE_PATH "${CMAKE_RC_COMPILER}" _tm_rc_compiler)
+  set(CMAKE_RC_COMPILER "${_tm_rc_compiler}" CACHE FILEPATH "Resource compiler" FORCE)
+  unset(_tm_rc_compiler)
+endif()
+
 project(
   TurboMedia
   VERSION 2.0.0

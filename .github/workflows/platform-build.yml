@@ -26,7 +26,7 @@ jobs:
         include:
           - {profile: linux-clang-x64, runner: ubuntu-24.04, triplet: x64-linux, host: x64-linux, preset: llvm-native-release-user, tests: true}
           - {profile: linux-clang-arm64, runner: ubuntu-24.04-arm, triplet: arm64-linux, host: arm64-linux, preset: llvm-native-release-user, tests: true}
-          - {profile: windows-llvm-mingw-x64, runner: windows-2025, triplet: qigao-x64-windows-llvm-mingw, host: qigao-x64-windows-llvm-mingw, preset: llvm-mingw-x64-release-user, target: x64, tests: true}
+          - {profile: windows-llvm-mingw-x64, runner: windows-2025, triplet: qigao-x64-windows-llvm-mingw, host: qigao-x64-windows-llvm-mingw, preset: native-release-user, target: x64, tests: true}
           - {profile: windows-llvm-mingw-arm64, runner: windows-11-arm, triplet: qigao-arm64-windows-llvm-mingw, host: qigao-arm64-windows-llvm-mingw, preset: llvm-mingw-native-arm64-release-user, target: arm64, tests: true}
           - {profile: macos-clang-arm64, runner: macos-15, triplet: arm64-osx, host: arm64-osx, preset: llvm-native-release-user, tests: true}
           - {profile: android-x64, runner: ubuntu-24.04, triplet: x64-android, host: x64-linux, preset: android-x64-release-user, tests: false}
