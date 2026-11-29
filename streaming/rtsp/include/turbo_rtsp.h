@@ -176,6 +176,8 @@ typedef struct {
      * WebSocket uses CHttp's admission limits. */
     size_t peer_send_queue_capacity;
     size_t peer_send_queue_bytes;
+    /* TCP additionally permits at most two retained native sends per peer.
+     * Remaining records stay in the RTSP FIFO until CNet makes progress. */
     const char *ws_path;            /* NULL defaults to "/" for WS/WSS */
     const char *ws_subprotocol;     /* Optional required WebSocket subprotocol */
     /** Required for WSS. All referenced strings are copied during create. */
@@ -459,6 +461,21 @@ TURBO_MEDIA_API turbo_rtsp_session_identity_t turbo_rtsp_session_capture(
  * by this identity, and normal TEARDOWN is a distinct protocol operation. */
 TURBO_MEDIA_API int turbo_rtsp_session_abort(
     const turbo_rtsp_session_identity_t *identity);
+
+/* Snapshot of the live TCP/KCP generation's local queue and actual
+ * native admission pressure. Counts are cumulative for this generation;
+ * they are admission rejections, not kernel completion errors. WebSocket
+ * uses CHttp-owned accounting and returns SALTS_ENOTSUP. */
+typedef struct {
+    size_t queued_records;
+    size_t queued_bytes;
+    uint64_t native_full;
+    uint64_t native_busy;
+} turbo_rtsp_session_send_stats_t;
+
+TURBO_MEDIA_API int turbo_rtsp_session_get_send_stats(
+    const turbo_rtsp_session_identity_t *identity,
+    turbo_rtsp_session_send_stats_t *out);
 
 /* Submit a copied interleaved record. Returns Salts status, including
  * SALTS_ENOBUFS, SALTS_EMSGSIZE, SALTS_ENOMEM and SALTS_ESHUTDOWN.
