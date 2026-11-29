@@ -305,11 +305,19 @@ static void rtc_run_pipeline(void *parameter) {
 /* SDP is exchanged directly; actual media uses native ICE/DTLS/SRTP. */
 enum { RTC_RTSP_PORT = 20619, RTC_NATIVE_TIMEOUT_MS = 10000 };
 typedef struct {
-    atomic_int state;
-    atomic_uint packets;
-    unsigned bad_packet;
+    const uint8_t *payload;
+    size_t payload_len;
     uint32_t timestamp;
-    uint8_t payload[2];
+    uint8_t payload_type;
+    uint8_t marker;
+    atomic_uint packets;
+    atomic_uint mismatches;
+} rtc_native_track_capture_t;
+
+typedef struct {
+    atomic_int state;
+    rtc_native_track_capture_t video;
+    rtc_native_track_capture_t audio;
 } rtc_native_capture_t;
 
 static void rtc_native_state(turbo_peer_connection_t *peer,
@@ -322,18 +330,17 @@ static void rtc_native_state(turbo_peer_connection_t *peer,
 static void rtc_native_rtp(turbo_media_track_t *track, const uint8_t *packet,
     size_t bytes, void *context) {
     (void)track;
-    rtc_native_capture_t *capture = context;
-    if (atomic_load_explicit(&capture->packets, memory_order_relaxed)) return;
+    rtc_native_track_capture_t *capture = context;
     rtp_packet_t parsed;
     if (rtp_packet_parse(&parsed, packet, bytes) != 0 ||
-        parsed.header.payload_type != 102u || parsed.header.marker != 1u ||
-        parsed.payload_len != sizeof(capture->payload)) {
-        capture->bad_packet = 1;
-    } else {
-        capture->timestamp = parsed.header.timestamp;
-        memcpy(capture->payload, parsed.payload, parsed.payload_len);
+        parsed.header.payload_type != capture->payload_type ||
+        parsed.header.marker != capture->marker ||
+        parsed.header.timestamp != capture->timestamp ||
+        parsed.payload_len != capture->payload_len ||
+        memcmp(parsed.payload, capture->payload, capture->payload_len) != 0) {
+        atomic_fetch_add_explicit(&capture->mismatches, 1u, memory_order_relaxed);
     }
-    atomic_store_explicit(&capture->packets, 1u, memory_order_release);
+    atomic_fetch_add_explicit(&capture->packets, 1u, memory_order_release);
 }
 
 static int rtc_native_wait(turbo_media_webrtc_session_t *session,
@@ -350,7 +357,9 @@ static int rtc_native_wait(turbo_media_webrtc_session_t *session,
             return TURBO_MEDIA_ERR_STATE;
         if (state == TURBO_PEER_STATE_CONNECTED &&
             server_state == TURBO_MEDIA_WEBRTC_PEER_CONNECTED &&
-            (!media || atomic_load_explicit(&capture->packets, memory_order_acquire)))
+            (!media ||
+             (atomic_load_explicit(&capture->video.packets, memory_order_acquire) &&
+              atomic_load_explicit(&capture->audio.packets, memory_order_acquire))))
             return TURBO_MEDIA_OK;
         sleep_ms(1);
     } while (monotonic_ms() - start < RTC_NATIVE_TIMEOUT_MS);
@@ -901,22 +910,34 @@ suite("turbo_media_webrtc") {
             free(offer);
         }
 
-        it("relays real RTSP PT 96 through native WHEP ICE DTLS SRTP as negotiated PT 102") {
+        it("relays real RTSP H264 and Opus through native WHEP ICE DTLS SRTP on negotiated tracks") {
             static const char uri[] = "rtsp://127.0.0.1:20619/live/whep-production";
             static const char sdp[] =
                 "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=rtsp-source\r\nt=0 0\r\n"
-                "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:trackID=0\r\n";
-            static const uint8_t rtp[] = {
+                "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:trackID=0\r\n"
+                "m=audio 0 RTP/AVP 97\r\na=rtpmap:97 opus/48000/2\r\na=control:trackID=1\r\n";
+            static const uint8_t video_rtp[] = {
                 0x80, 0xe0, 0, 1, 0, 1, 0x5f, 0x90, 1, 2, 3, 4, 0x65, 0x99
+            };
+            static const uint8_t audio_rtp[] = {
+                0x80, 0x61, 0, 2, 0, 0, 0xbb, 0x80, 5, 6, 7, 8, 0xf8, 0xff, 0xfe
             };
             turbo_media_server_runtime_t *runtime = rtc_test_runtime_create();
             turbo_media_rtsp_server_adapter_t *server = NULL;
             turbo_rtsp_client_t *publisher = NULL;
             turbo_peer_connection_t *remote = NULL;
             turbo_media_webrtc_session_t *session = NULL;
-            rtc_native_capture_t capture = {0};
+            rtc_native_capture_t capture = {
+                .video = {.payload = video_rtp + 12u, .payload_len = sizeof(video_rtp) - 12u,
+                          .timestamp = 90000u, .payload_type = 102u, .marker = 1u},
+                .audio = {.payload = audio_rtp + 12u, .payload_len = sizeof(audio_rtp) - 12u,
+                          .timestamp = 48000u, .payload_type = 111u, .marker = 0u}
+            };
             atomic_init(&capture.state, TURBO_PEER_STATE_NEW);
-            atomic_init(&capture.packets, 0u);
+            atomic_init(&capture.video.packets, 0u);
+            atomic_init(&capture.video.mismatches, 0u);
+            atomic_init(&capture.audio.packets, 0u);
+            atomic_init(&capture.audio.mismatches, 0u);
             const turbo_rtsp_server_config_t rtsp_config = {
                 .bind_host = "127.0.0.1", .port = RTC_RTSP_PORT,
                 .control_transport = TURBO_RTSP_CONTROL_TRANSPORT_TCP,
@@ -935,15 +956,24 @@ suite("turbo_media_webrtc") {
             const turbo_rtsp_push_announce_t announce = {
                 .uri = uri, .sdp = sdp, .sdp_len = sizeof(sdp) - 1u
             };
-            const turbo_rtsp_push_track_t push = {
+            const turbo_rtsp_push_track_t video_push = {
                 .control_uri = "rtsp://127.0.0.1:20619/live/whep-production/trackID=0",
                 .rtp_channel = 0u, .rtcp_channel = 1u
+            };
+            const turbo_rtsp_push_track_t audio_push = {
+                .control_uri = "rtsp://127.0.0.1:20619/live/whep-production/trackID=1",
+                .rtp_channel = 2u, .rtcp_channel = 3u
             };
             const turbo_peer_config_t remote_config = {
                 .allow_loopback = 1, .disable_datachannel = 1, .user_data = &capture
             };
             const turbo_peer_callbacks_t remote_callbacks = {.on_state_change = rtc_native_state};
-            const turbo_media_track_config_t receive_config = {
+            const turbo_media_track_config_t audio_config = {
+                .type = TURBO_RTC_MEDIA_TRACK_AUDIO, .direction = TURBO_MEDIA_DIRECTION_RECVONLY,
+                .codec = TURBO_CODEC_OPUS,
+                .audio = {.sample_rate = 48000, .channels = 2, .bitrate = 64000, .frame_size_ms = 20}
+            };
+            const turbo_media_track_config_t video_config = {
                 .type = TURBO_RTC_MEDIA_TRACK_VIDEO, .direction = TURBO_MEDIA_DIRECTION_RECVONLY,
                 .codec = TURBO_CODEC_H264,
                 .video = {.width = 16, .height = 16, .framerate = 30, .bitrate = 100000,
@@ -964,21 +994,33 @@ suite("turbo_media_webrtc") {
             publisher = turbo_rtsp_client_create(&publisher_config);
             if (!publisher || turbo_rtsp_client_connect(publisher) != 0 ||
                 turbo_rtsp_client_announce(publisher, &announce) != 0 ||
-                turbo_rtsp_client_setup_interleaved(publisher, &push) != 0 ||
+                turbo_rtsp_client_setup_interleaved(publisher, &video_push) != 0 ||
+                turbo_rtsp_client_setup_interleaved(publisher, &audio_push) != 0 ||
                 turbo_rtsp_client_record(publisher) != 0) goto native_whep_cleanup;
             if (turbo_media_source_key_init(&key, "default", "live", "whep-production") != TURBO_MEDIA_OK ||
                 turbo_media_server_runtime_describe_source(runtime, &key, metadata, 8u, &source) != TURBO_MEDIA_OK)
                 goto native_whep_cleanup;
-            check_equal(source.track_count, 1u);
+            check_equal(source.track_count, 2u);
+            check_equal(metadata[0].track_id, 0);
             check_equal(metadata[0].payload_type, 96);
             check_equal(metadata[0].clock_rate, 90000);
+            check_equal(metadata[0].codec_name, "H264");
+            check_equal(metadata[1].track_id, 1);
+            check_equal(metadata[1].payload_type, 97);
+            check_equal(metadata[1].clock_rate, 48000);
+            check_equal(metadata[1].channels, 2);
+            check_equal(metadata[1].codec_name, "opus");
 
             remote = turbo_peer_connection_create(&remote_config, &remote_callbacks);
             if (!remote) goto native_whep_cleanup;
-            turbo_media_track_t *receive = turbo_peer_connection_add_track_ex(remote, &receive_config);
-            if (!receive) goto native_whep_cleanup;
-            turbo_media_track_set_user_data(receive, &capture);
-            turbo_media_track_on_rtp_packet(receive, rtc_native_rtp);
+            /* Offer audio before video, opposite to RTSP source order. */
+            turbo_media_track_t *audio_receive = turbo_peer_connection_add_track_ex(remote, &audio_config);
+            turbo_media_track_t *video_receive = turbo_peer_connection_add_track_ex(remote, &video_config);
+            if (!audio_receive || !video_receive) goto native_whep_cleanup;
+            turbo_media_track_set_user_data(audio_receive, &capture.audio);
+            turbo_media_track_on_rtp_packet(audio_receive, rtc_native_rtp);
+            turbo_media_track_set_user_data(video_receive, &capture.video);
+            turbo_media_track_on_rtp_packet(video_receive, rtc_native_rtp);
             if (turbo_peer_connection_create_offer(remote, offer, sizeof(offer)) <= 0)
                 goto native_whep_cleanup;
             const turbo_media_webrtc_session_config_t player = {
@@ -991,6 +1033,8 @@ suite("turbo_media_webrtc") {
             check_greater(answer_length, 0);
             check_contains(answer, "a=sendonly");
             check_contains(answer, "a=mid:0");
+            check_contains(answer, "a=mid:1");
+            check_contains(answer, "a=rtpmap:111 opus/48000/2");
             check_contains(answer, "a=rtpmap:102 H264/90000");
             check_contains(answer, "profile-level-id=42e01f");
             check_contains(answer, "packetization-mode=1");
@@ -998,7 +1042,8 @@ suite("turbo_media_webrtc") {
                 goto native_whep_cleanup;
             if (rtc_native_wait(session, remote, &capture, 0) != TURBO_MEDIA_OK)
                 goto native_whep_cleanup;
-            if (turbo_rtsp_client_send_interleaved_frame(publisher, 0u, rtp, sizeof(rtp)) != 0 ||
+            if (turbo_rtsp_client_send_interleaved_frame(publisher, 0u, video_rtp, sizeof(video_rtp)) != 0 ||
+                turbo_rtsp_client_send_interleaved_frame(publisher, 2u, audio_rtp, sizeof(audio_rtp)) != 0 ||
                 rtc_native_wait(session, remote, &capture, 1) != TURBO_MEDIA_OK)
                 goto native_whep_cleanup;
             if (turbo_rtsp_client_teardown(publisher) != 0)
@@ -1015,12 +1060,11 @@ suite("turbo_media_webrtc") {
             turbo_media_server_rtsp_adapter_destroy(server);
             turbo_media_server_runtime_destroy(runtime);
             check_equal(result, TURBO_MEDIA_OK);
-            check_equal(atomic_load_explicit(&capture.packets, memory_order_acquire), 1u);
-            check_equal(capture.bad_packet, 0u);
-            check_equal(capture.timestamp, 90000u);
-            check_equal(capture.payload[0], 0x65u);
-            check_equal(capture.payload[1], 0x99u);
-            check_equal(stats.frames_published, 1u);
+            check_equal(atomic_load_explicit(&capture.video.packets, memory_order_acquire), 1u);
+            check_equal(atomic_load_explicit(&capture.video.mismatches, memory_order_relaxed), 0u);
+            check_equal(atomic_load_explicit(&capture.audio.packets, memory_order_acquire), 1u);
+            check_equal(atomic_load_explicit(&capture.audio.mismatches, memory_order_relaxed), 0u);
+            check_equal(stats.frames_published, 2u);
             check_equal(stats.source_count, 0u);
             check_equal(stats.subscriptions_created, 1u);
             check_equal(stats.subscriptions_removed, 1u);
