@@ -18,7 +18,7 @@ runs:
       run: |
         python -m unittest discover -s cmake/ci -p 'test_github_packages.py'
         python cmake/ci/setup_vcpkg.py build/ci-vcpkg-infrastructure
-    - uses: qigao/vcpkg-cache/.github/actions/setup-re2c-tools@ec58174a83d92c8423feeb9d4aac05219bb03424
+    - uses: qigao/vcpkg-cache/.github/actions/setup-re2c-tools@1e3d7ce6a1a6b7c3257309ea8c2d2e99c23e0eec
       if: inputs.re2c == 'true'
       with:
         version: '4.6.7'

@@ -3,7 +3,12 @@ description: Use the pinned vcpkg-cache re2c and Lemon host payloads.
 runs:
   using: composite
   steps:
-    - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-re2c-tools
+    # The host generator reader is independent of the immutable media ABI
+    # producer checkout. Keep the foundation source lock unchanged.
+    - uses: qigao/vcpkg-cache/.github/actions/setup-re2c-tools@1e3d7ce6a1a6b7c3257309ea8c2d2e99c23e0eec
+      with:
+        version: '4.6.7'
+        sha256: fe3c64ef3c25a28a9e5143bf2e85e3a7f25691f9bf47bec490f3e6be8e461305
     - name: Select Lemon host package payload
       id: lemon
       shell: bash

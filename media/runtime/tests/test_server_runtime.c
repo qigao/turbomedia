@@ -1,6 +1,7 @@
 #include "turbo_media_server.h"
 #include <tinytest.h>
 #include <threads/threads.h>
+#include <core/clock.h>
 #include <stdatomic.h>
 
 #include <stdint.h>
@@ -17,6 +18,8 @@ static turbo_media_server_config_t server_config(void) {
     turbo_media_server_config_t config;
     memset(&config, 0, sizeof(config));
     config.max_sources = 4;
+    config.command_capacity = 32;
+    config.max_frame_bytes = 1024u * 1024u;
     config.source_config.max_tracks = 4;
     config.source_config.max_subscribers = 4;
     config.source_config.gop_capacity = 4;
@@ -84,7 +87,7 @@ static void observe_runtime_stats(void *arg) {
         turbo_media_server_stats_t now = {0};
         if (turbo_media_server_runtime_get_stats(observer->runtime, &now) != TURBO_MEDIA_OK ||
             now.frames_published < previous.frames_published ||
-            now.source_count > 1u ||
+            now.source_count > 2u ||
             now.subscriptions_removed > now.subscriptions_created ||
             now.sources_removed < previous.sources_removed) {
             observer->failed = 1u;
@@ -114,45 +117,211 @@ static int play_open(turbo_media_server_runtime_t *runtime,
     const turbo_media_protocol_session_config_t config = {
         .protocol = TURBO_MEDIA_PROTOCOL_RTSP, .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER,
         .key = *key, .source_generation = generation, .replay_cached = replay,
-        .callback = runtime_capture_cb, .callback_user_data = capture
+        .enqueue = runtime_capture_cb, .enqueue_context = capture
     };
     return turbo_media_server_protocol_session_open(runtime, &config, session);
 }
 
+typedef struct {
+    turbo_media_server_runtime_t *runtime;
+    turbo_media_source_key_t key;
+    turbo_media_protocol_t protocol;
+    uint8_t byte;
+    atomic_uint *ready;
+    atomic_uint *start;
+    unsigned completed;
+    int failure;
+} concurrent_producer_t;
+
+static void run_producer(void *arg) {
+    concurrent_producer_t *producer = arg;
+    turbo_media_track_info_t track = h264_track();
+    atomic_fetch_add_explicit(producer->ready, 1u, memory_order_release);
+    while (!atomic_load_explicit(producer->start, memory_order_acquire))
+        sync_thread_yield();
+    for (unsigned i = 0; i < 100; ++i) {
+        turbo_media_protocol_session_t *publisher = NULL, *player = NULL;
+        turbo_media_track_metadata_t metadata[1];
+        turbo_media_source_description_t description;
+        runtime_capture_t capture = {0};
+        int rc = publish_open(producer->runtime, &producer->key, producer->protocol,
+                              &track, 1, &publisher);
+        if (rc == TURBO_MEDIA_OK)
+            rc = turbo_media_server_runtime_describe_source(producer->runtime,
+                &producer->key, metadata, 1, &description);
+        if (rc == TURBO_MEDIA_OK)
+            rc = play_open(producer->runtime, &producer->key, description.generation,
+                           0, &capture, &player);
+        uint8_t data[] = {producer->byte, (uint8_t)i};
+        if (rc == TURBO_MEDIA_OK) {
+            const turbo_media_frame_t frame = video_frame(0, data, sizeof(data), i, 1);
+            rc = turbo_media_server_protocol_session_publish(publisher, &frame);
+        }
+        /* Publisher-first close must settle this generation's subscription. */
+        if (publisher) turbo_media_server_protocol_session_close(publisher);
+        if (player) turbo_media_server_protocol_session_close(player);
+        if (rc != TURBO_MEDIA_OK || capture.count != 1 ||
+            capture.first_byte[0] != producer->byte || capture.pts[0] != (int64_t)i) {
+            producer->failure = rc != TURBO_MEDIA_OK ? rc : TURBO_MEDIA_ERR_STATE;
+            return;
+        }
+        ++producer->completed;
+    }
+}
+
+/* This deliberately stalled *test endpoint* forces a deterministic full
+ * command FIFO. Production enqueue endpoints must never wait on an owner. */
+typedef struct {
+    atomic_uint entered;
+    atomic_uint release;
+} saturation_gate_t;
+
+static int stall_test_enqueue(const turbo_media_frame_t *frame, void *context) {
+    saturation_gate_t *gate = context;
+    (void)frame;
+    atomic_store_explicit(&gate->entered, 1u, memory_order_release);
+    while (!atomic_load_explicit(&gate->release, memory_order_acquire))
+        sync_thread_yield();
+    return TURBO_MEDIA_OK;
+}
+
+typedef struct {
+    turbo_media_protocol_session_t *publisher;
+    atomic_uint *settled;
+    int result;
+} saturation_publish_t;
+
+static void publish_once(void *arg) {
+    saturation_publish_t *op = arg;
+    const uint8_t data[] = {0x17};
+    const turbo_media_frame_t frame = video_frame(0, data, sizeof(data), 1, 1);
+    op->result = turbo_media_server_protocol_session_publish(op->publisher, &frame);
+    atomic_fetch_add_explicit(op->settled, 1u, memory_order_release);
+}
+
 suite("turbo_media_server_runtime") {
-    it("observes statistics concurrently with the serialized source owner") {
+    it("serializes independent RTMP and RTSP owners with a concurrent observer") {
         turbo_media_server_config_t config = server_config();
+        config.command_capacity = 4;
         turbo_media_server_runtime_t *runtime = turbo_media_server_runtime_create(&config);
-        turbo_media_source_key_t key;
-        turbo_media_track_info_t track = h264_track();
-        const uint8_t data[] = {0x17, 0x01};
-        turbo_media_server_stats_t stats;
         runtime_stats_observer observer = {0};
-        sync_thread_t thread = NULL;
+        atomic_uint ready, start;
+        atomic_init(&ready, 0u);
+        atomic_init(&start, 0u);
+        concurrent_producer_t producers[2] = {
+            {.runtime = runtime, .protocol = TURBO_MEDIA_PROTOCOL_RTMP,
+             .byte = 0x17, .ready = &ready, .start = &start},
+            {.runtime = runtime, .protocol = TURBO_MEDIA_PROTOCOL_RTSP,
+             .byte = 0x27, .ready = &ready, .start = &start}
+        };
+        sync_thread_t workers[2] = {NULL, NULL};
+        sync_thread_t stats_thread = NULL;
         check_not_null(runtime);
-        check_equal(turbo_media_source_key_init(&key, "default", "live", "stats-race"), TURBO_MEDIA_OK);
+        check_equal(turbo_media_source_key_init(&producers[0].key, "default", "live", "rtmp-race"), TURBO_MEDIA_OK);
+        check_equal(turbo_media_source_key_init(&producers[1].key, "default", "live", "rtsp-race"), TURBO_MEDIA_OK);
         observer.runtime = runtime;
         atomic_init(&observer.started, 0u);
         atomic_init(&observer.done, 0u);
-        check_equal(sync_thread_create(&thread, observe_runtime_stats, &observer), SALTS_OK);
-        while (!atomic_load_explicit(&observer.started, memory_order_acquire)) sync_thread_yield();
-        for (unsigned i = 0; i < 100u; ++i) {
-            turbo_media_protocol_session_t *publisher = NULL;
-            check_equal(publish_open(runtime, &key, TURBO_MEDIA_PROTOCOL_RTSP,
-                                     &track, 1, &publisher), TURBO_MEDIA_OK);
-            const turbo_media_frame_t frame = video_frame(0, data, sizeof(data), (int64_t)i, 1);
-            check_equal(turbo_media_server_protocol_session_publish(publisher, &frame), TURBO_MEDIA_OK);
-            turbo_media_server_protocol_session_close(publisher);
+        check_equal(sync_thread_create(&stats_thread, observe_runtime_stats, &observer), SALTS_OK);
+        check_equal(sync_thread_create(&workers[0], run_producer, &producers[0]), SALTS_OK);
+        check_equal(sync_thread_create(&workers[1], run_producer, &producers[1]), SALTS_OK);
+        if (workers[0] && workers[1] && stats_thread) {
+            const uint64_t deadline = monotonic_ms() + 5000u;
+            while ((atomic_load_explicit(&ready, memory_order_acquire) != 2u ||
+                    !atomic_load_explicit(&observer.started, memory_order_acquire)) &&
+                   monotonic_ms() < deadline)
+                sleep_ms(1);
+            check_equal(atomic_load_explicit(&ready, memory_order_acquire), 2u);
+            check_equal(atomic_load_explicit(&observer.started, memory_order_acquire), 1u);
+        }
+        atomic_store_explicit(&start, 1u, memory_order_release);
+        for (size_t i = 0; i < 2; ++i) {
+            if (workers[i]) {
+                check_equal(sync_thread_join(&workers[i]), SALTS_OK);
+                sync_thread_destroy(&workers[i]);
+            }
+            check_equal(producers[i].failure, TURBO_MEDIA_OK);
+            check_equal(producers[i].completed, 100u);
         }
         atomic_store_explicit(&observer.done, 1u, memory_order_release);
-        check_equal(sync_thread_join(&thread), SALTS_OK);
+        if (stats_thread) {
+            check_equal(sync_thread_join(&stats_thread), SALTS_OK);
+            sync_thread_destroy(&stats_thread);
+        }
         check_equal(observer.failed, 0u);
         check_true(observer.samples > 0u);
+        turbo_media_server_stats_t stats;
         check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
         check_equal(stats.source_count, 0u);
-        check_equal(stats.frames_published, 100u);
-        check_equal(stats.sources_removed, 100u);
-        check_equal(stats.tracks_registered, 100u);
+        check_equal(stats.frames_published, 200u);
+        check_equal(stats.sources_removed, 200u);
+        check_equal(stats.tracks_registered, 200u);
+        check_equal(stats.subscriptions_created, 200u);
+        check_equal(stats.subscriptions_removed, 200u);
+        turbo_media_server_runtime_destroy(runtime);
+    }
+
+    it("rejects a saturated publish command without executing it") {
+        turbo_media_server_config_t config = server_config();
+        config.command_capacity = 1;
+        turbo_media_server_runtime_t *runtime = turbo_media_server_runtime_create(&config);
+        turbo_media_track_info_t track = h264_track();
+        turbo_media_source_key_t keys[3];
+        turbo_media_protocol_session_t *publishers[3] = {NULL, NULL, NULL}, *player = NULL;
+        turbo_media_track_metadata_t metadata[1];
+        turbo_media_source_description_t description;
+        saturation_gate_t gate;
+        atomic_init(&gate.entered, 0u);
+        atomic_init(&gate.release, 0u);
+        atomic_uint settled;
+        atomic_init(&settled, 0u);
+        sync_thread_t threads[3] = {NULL, NULL, NULL};
+        saturation_publish_t ops[3];
+        const char *names[] = {"active", "pending", "competing"};
+        for (size_t i = 0; i < 3; ++i) {
+            check_equal(turbo_media_source_key_init(&keys[i], "default", "live", names[i]),
+                        TURBO_MEDIA_OK);
+            check_equal(publish_open(runtime, &keys[i], TURBO_MEDIA_PROTOCOL_RTSP,
+                        &track, 1, &publishers[i]), TURBO_MEDIA_OK);
+            ops[i] = (saturation_publish_t){publishers[i], &settled, TURBO_MEDIA_ERR_STATE};
+        }
+        check_equal(turbo_media_server_runtime_describe_source(runtime, &keys[0],
+            metadata, 1, &description), TURBO_MEDIA_OK);
+        const turbo_media_protocol_session_config_t play = {
+            .protocol = TURBO_MEDIA_PROTOCOL_RTSP, .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER,
+            .key = keys[0], .source_generation = description.generation,
+            .enqueue = stall_test_enqueue, .enqueue_context = &gate
+        };
+        check_equal(turbo_media_server_protocol_session_open(runtime, &play, &player), TURBO_MEDIA_OK);
+        check_equal(sync_thread_create(&threads[0], publish_once, &ops[0]), SALTS_OK);
+        uint64_t deadline = monotonic_ms() + 5000u;
+        while (!atomic_load_explicit(&gate.entered, memory_order_acquire) &&
+               monotonic_ms() < deadline)
+            sleep_ms(1);
+        check_equal(atomic_load_explicit(&gate.entered, memory_order_acquire), 1u);
+        check_equal(sync_thread_create(&threads[1], publish_once, &ops[1]), SALTS_OK);
+        check_equal(sync_thread_create(&threads[2], publish_once, &ops[2]), SALTS_OK);
+        deadline = monotonic_ms() + 5000u;
+        while (!atomic_load_explicit(&settled, memory_order_acquire) &&
+               monotonic_ms() < deadline)
+            sleep_ms(1);
+        check_equal(atomic_load_explicit(&settled, memory_order_acquire), 1u);
+        atomic_store_explicit(&gate.release, 1u, memory_order_release);
+        for (size_t i = 0; i < 3; ++i) {
+            if (threads[i]) {
+                check_equal(sync_thread_join(&threads[i]), SALTS_OK);
+                sync_thread_destroy(&threads[i]);
+            }
+        }
+        check_equal(ops[0].result, TURBO_MEDIA_OK);
+        check_true((ops[1].result == TURBO_MEDIA_OK && ops[2].result == TURBO_MEDIA_ERR_FULL) ||
+                   (ops[2].result == TURBO_MEDIA_OK && ops[1].result == TURBO_MEDIA_ERR_FULL));
+        turbo_media_server_stats_t stats;
+        check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
+        check_equal(stats.frames_published, 2u);
+        turbo_media_server_protocol_session_close(player);
+        for (size_t i = 0; i < 3; ++i)
+            turbo_media_server_protocol_session_close(publishers[i]);
         turbo_media_server_runtime_destroy(runtime);
     }
 
@@ -169,6 +338,37 @@ suite("turbo_media_server_runtime") {
             turbo_media_server_stats_t stats;
             check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
             check_equal(stats.source_count, 0u);
+            turbo_media_server_runtime_destroy(runtime);
+        }
+
+        it("rejects frame and track-private bytes above the admission limit") {
+            turbo_media_server_config_t config = server_config();
+            config.max_frame_bytes = 4;
+            turbo_media_server_runtime_t *runtime = turbo_media_server_runtime_create(&config);
+            turbo_media_source_key_t key;
+            turbo_media_track_info_t track = h264_track();
+            turbo_media_protocol_session_t *publisher = NULL;
+            turbo_media_server_stats_t stats;
+            const uint8_t data[5] = {1, 2, 3, 4, 5};
+            check_equal(turbo_media_source_key_init(&key, "default", "live", "bytes"), TURBO_MEDIA_OK);
+            track.extradata = data;
+            track.extradata_size = sizeof(data);
+            check_equal(publish_open(runtime, &key, TURBO_MEDIA_PROTOCOL_RTMP,
+                                     &track, 1, &publisher), TURBO_MEDIA_ERR_FULL);
+            check_null(publisher);
+            track.extradata_size = 4;
+            check_equal(publish_open(runtime, &key, TURBO_MEDIA_PROTOCOL_RTMP,
+                                     &track, 1, &publisher), TURBO_MEDIA_OK);
+            turbo_media_frame_t frame = video_frame(0, data, sizeof(data), 1, 1);
+            check_equal(turbo_media_server_protocol_session_publish(publisher, &frame),
+                        TURBO_MEDIA_ERR_FULL);
+            frame.size = 4;
+            check_equal(turbo_media_server_protocol_session_publish(publisher, &frame),
+                        TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
+            check_equal(stats.source_count, 1u);
+            check_equal(stats.frames_published, 1u);
+            turbo_media_server_protocol_session_close(publisher);
             turbo_media_server_runtime_destroy(runtime);
         }
 

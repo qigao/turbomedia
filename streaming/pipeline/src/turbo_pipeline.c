@@ -1932,7 +1932,7 @@ static int pipeline_runtime_prepare(turbo_pipeline_t *pipeline,
         .protocol = TURBO_MEDIA_PROTOCOL_PIPELINE,
         .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER, .key = runtime->input_key,
         .source_generation = description.generation,
-        .callback = pipeline_runtime_on_frame, .callback_user_data = pipeline,
+        .enqueue = pipeline_runtime_on_frame, .enqueue_context = pipeline,
         .replay_cached = runtime->replay_cached
     };
     runtime->accepting = 1;

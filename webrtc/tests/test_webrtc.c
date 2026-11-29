@@ -268,7 +268,7 @@ static turbo_media_track_info_t rtc_h264_track(void) {
 
 static turbo_media_server_runtime_t *rtc_test_runtime_create(void) {
     const turbo_media_server_config_t config = {
-        .max_sources = 8,
+        .max_sources = 8, .command_capacity = 32, .max_frame_bytes = 1024u * 1024u,
         .source_config = {.max_tracks = 8, .max_subscribers = 8, .gop_capacity = 16}
     };
     return turbo_media_server_runtime_create(&config);
@@ -397,8 +397,8 @@ suite("turbo_media_webrtc") {
             player_config.role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER;
             player_config.key = key;
             player_config.source_generation = description.generation;
-            player_config.callback = rtc_capture_frame;
-            player_config.callback_user_data = &capture;
+            player_config.enqueue = rtc_capture_frame;
+            player_config.enqueue_context = &capture;
             check_equal(turbo_media_server_protocol_session_open(
                              runtime, &player_config, &player),
                          TURBO_MEDIA_OK);
@@ -500,6 +500,9 @@ suite("turbo_media_webrtc") {
             packet[sizeof(packet) - 1] = 0xAA;
             check_equal(turbo_media_server_protocol_session_publish(publisher, &frame),
                          TURBO_MEDIA_OK);
+            check_equal(rtc_fake.send_count, 1); /* No send on media owner. */
+            packet[sizeof(packet) - 1] = 0xCC;   /* Queue owns the admitted copy. */
+            check_equal(turbo_media_webrtc_session_pump(session), TURBO_MEDIA_OK);
             check_equal(rtc_fake.send_count, 2);
             check_equal(rtc_fake.last_sent_byte, 0xAA);
 
@@ -610,8 +613,10 @@ suite("turbo_media_webrtc") {
                  wait_count < 1000 &&
                  atomic_load_explicit(&rtc_fake.send_count,
                                       memory_order_acquire) < 1;
-                 ++wait_count)
+                 ++wait_count) {
+                check_equal(turbo_media_webrtc_session_pump(whep), TURBO_MEDIA_OK);
                 sleep_ms(1);
+            }
             check_equal(atomic_load_explicit(&rtc_fake.send_count,
                                               memory_order_acquire),
                          1);
@@ -638,7 +643,7 @@ suite("turbo_media_webrtc") {
             turbo_media_server_runtime_destroy(runtime);
         }
 
-        it("propagates player RTP send failure to the publisher") {
+        it("reports terminal send failure on the player owner") {
             turbo_media_server_runtime_t *runtime;
             turbo_media_protocol_session_t *publisher = NULL;
             turbo_media_protocol_session_config_t publisher_config;
@@ -683,11 +688,64 @@ suite("turbo_media_webrtc") {
             frame.size = sizeof(packet);
             rtc_fake.fail_send = 1;
             check_equal(turbo_media_server_protocol_session_publish(publisher, &frame),
-                         TURBO_MEDIA_ERR_STATE);
+                         TURBO_MEDIA_OK);
+            check_equal(rtc_fake.send_count, 0);
+            check_equal(turbo_media_webrtc_session_pump(session), TURBO_MEDIA_ERR_STATE);
+            check_equal(turbo_media_webrtc_session_state(session), TURBO_MEDIA_WEBRTC_PEER_FAILED);
             check_equal(turbo_media_webrtc_session_last_error(session),
+                         TURBO_MEDIA_ERR_STATE);
+            check_equal(turbo_media_server_protocol_session_publish(publisher, &frame),
                          TURBO_MEDIA_ERR_STATE);
 
             turbo_media_webrtc_session_destroy(session);
+            turbo_media_server_protocol_session_close(publisher);
+            turbo_media_server_runtime_destroy(runtime);
+        }
+
+        it("bounds player queue admission and drains only on pump") {
+            turbo_media_server_runtime_t *runtime = rtc_test_runtime_create();
+            turbo_media_protocol_session_t *publisher = NULL;
+            turbo_media_webrtc_session_t *player = NULL;
+            turbo_media_track_info_t track = rtc_h264_track();
+            turbo_media_source_key_t key;
+            char answer[64];
+            uint8_t packet[14] = {0x80, 0xE6};
+            rtc_reset_fake(TURBO_MEDIA_WEBRTC_ROLE_PLAYER);
+            check_equal(turbo_media_source_key_init(&key, "default", "live", "bounded"),
+                         TURBO_MEDIA_OK);
+            const turbo_media_protocol_session_config_t publish = {
+                .protocol = TURBO_MEDIA_PROTOCOL_RTSP, .role = TURBO_MEDIA_PROTOCOL_ROLE_PUBLISHER,
+                .key = key, .tracks = &track, .track_count = 1
+            };
+            check_equal(turbo_media_server_protocol_session_open(runtime, &publish, &publisher),
+                         TURBO_MEDIA_OK);
+            const turbo_media_webrtc_session_config_t play = {
+                .runtime = runtime, .role = TURBO_MEDIA_WEBRTC_ROLE_PLAYER,
+                .resource_path = "/live/bounded", .remote_offer_sdp = RTC_TEST_OFFER,
+                .send_queue_capacity = 1, .send_queue_max_bytes = sizeof(packet),
+                .max_rtp_packet_bytes = sizeof(packet)
+            };
+            check_equal(turbo_media_webrtc_session_create_with_backend(
+                &play, &rtc_fake_ops, answer, sizeof(answer), NULL, &player), TURBO_MEDIA_OK);
+            rtc_fake.emit_connected = 1;
+            check_equal(turbo_media_webrtc_session_pump(player), TURBO_MEDIA_OK);
+            const turbo_media_frame_t frame = {.track_id = 0, .data = packet, .size = sizeof(packet)};
+            packet[13] = 0xAA;
+            check_equal(turbo_media_server_protocol_session_publish(publisher, &frame),
+                        TURBO_MEDIA_OK);
+            packet[13] = 0xBB;
+            check_equal(turbo_media_server_protocol_session_publish(publisher, &frame),
+                        TURBO_MEDIA_ERR_FULL);
+            check_equal(rtc_fake.send_count, 0);
+            check_equal(turbo_media_webrtc_session_pump(player), TURBO_MEDIA_OK);
+            check_equal(rtc_fake.send_count, 1);
+            check_equal(rtc_fake.last_sent_byte, 0xAA);
+            check_equal(turbo_media_server_protocol_session_publish(publisher, &frame),
+                        TURBO_MEDIA_OK);
+            check_equal(turbo_media_webrtc_session_pump(player), TURBO_MEDIA_OK);
+            check_equal(rtc_fake.send_count, 2);
+            check_equal(rtc_fake.last_sent_byte, 0xBB);
+            turbo_media_webrtc_session_destroy(player);
             turbo_media_server_protocol_session_close(publisher);
             turbo_media_server_runtime_destroy(runtime);
         }
