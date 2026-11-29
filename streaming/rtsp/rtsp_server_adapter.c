@@ -6,7 +6,6 @@
 #include "core/uuid.h"
 #include <core/error_codes.h>
 
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,7 +45,10 @@ typedef struct {
     size_t track_count;
     size_t setup_count;
     uint32_t source_generation;
-    atomic_int delivery_error; /* Media owner publishes; RTSP owner observes. */
+    turbo_rtsp_session_identity_t identity;
+    /* Written by the media owner. Only read after an unsuccessful synchronous
+     * PLAY admission, when no live subscription can still access this binding. */
+    int delivery_admitted;
     turbo_media_protocol_session_t *publisher;
     turbo_media_protocol_session_t *player;
 } turbo_media_rtsp_adapter_session_t;
@@ -133,9 +135,9 @@ static turbo_media_rtsp_adapter_session_t *turbo_media_rtsp_adapter_get_binding(
         binding = &adapter->sessions[i];
         if (!binding->active) {
             memset(binding, 0, sizeof(*binding));
-            atomic_init(&binding->delivery_error, TURBO_MEDIA_OK);
             binding->active = 1;
             binding->rtsp_session = session;
+            binding->identity = turbo_rtsp_session_capture(session);
             if (uri && uri[0]) {
                 snprintf(binding->presentation_uri,
                          sizeof(binding->presentation_uri),
@@ -321,7 +323,9 @@ static int turbo_media_rtsp_adapter_frame_to_rtsp(
                 binding->rtsp_session, (uint8_t)track->rtp_channel,
                 frame->data, frame->size);
             switch (status) {
-            case SALTS_OK: return TURBO_MEDIA_OK;
+            case SALTS_OK:
+                binding->delivery_admitted = 1;
+                return TURBO_MEDIA_OK;
             case SALTS_ENOBUFS:
             case SALTS_EBUSY:
             case SALTS_EMSGSIZE: return TURBO_MEDIA_ERR_FULL;
@@ -336,7 +340,14 @@ static int turbo_media_rtsp_adapter_frame_to_rtsp(
 
 static void turbo_media_rtsp_adapter_delivery_failed(int error, void *context) {
     turbo_media_rtsp_adapter_session_t *binding = context;
-    atomic_store_explicit(&binding->delivery_error, error, memory_order_release);
+    (void)error; /* Runtime has already accounted for this delivery failure. */
+    const int status = turbo_rtsp_session_abort(&binding->identity);
+    /* A transport retirement or server stop may have already won. All other
+     * failures violate the captured-live-identity contract of this void
+     * endpoint. Never retry, block on the RTSP owner, or reenter Runtime. */
+    if (status != SALTS_OK && status != SALTS_EALREADY &&
+        status != SALTS_ENOENT && status != SALTS_ESHUTDOWN)
+        abort();
 }
 
 static int turbo_media_rtsp_adapter_write_sdp(
@@ -621,6 +632,7 @@ static int turbo_media_rtsp_adapter_on_play(
     }
 
     if (!binding->player) {
+        binding->delivery_admitted = 0;
         const turbo_media_delivery_endpoint_t endpoint = {
             .enqueue = turbo_media_rtsp_adapter_frame_to_rtsp,
             .failed = turbo_media_rtsp_adapter_delivery_failed,
@@ -635,6 +647,11 @@ static int turbo_media_rtsp_adapter_on_play(
             adapter->config.replay_cached,
             &binding->player);
         if (rc != TURBO_MEDIA_OK) {
+            /* Source removes a failed replay before returning the original
+             * error; no live failure callback runs. A partial replay may have
+             * admitted copied records that must not survive a failed PLAY. */
+            if (binding->delivery_admitted)
+                turbo_media_rtsp_adapter_delivery_failed(rc, binding);
             return turbo_rtsp_response_status(
                 response,
                 turbo_media_rtsp_adapter_status_from_result(rc),
@@ -646,10 +663,6 @@ static int turbo_media_rtsp_adapter_on_play(
     return turbo_rtsp_response_play(response, request->range[0] ? request->range : NULL, NULL);
 }
 
-/* The subscription has already been retired by MediaRuntime. Report the
- * terminal reason on the connection's session-control channel. TEARDOWN
- * remains legal. Non-droppable transport abort/pending-send cancellation
- * is the next transport-owner gate, not a cross-owner close retry. */
 static int turbo_media_rtsp_adapter_on_get_parameter(
     turbo_rtsp_session_t *session,
     const turbo_rtsp_request_t *request,
@@ -660,10 +673,6 @@ static int turbo_media_rtsp_adapter_on_get_parameter(
         turbo_media_rtsp_adapter_find_binding(adapter, session);
     if (!binding || !turbo_media_rtsp_adapter_session_matches(binding, request))
         return turbo_rtsp_response_status(response, 454, "Session Not Found");
-    const int error = atomic_load_explicit(&binding->delivery_error, memory_order_acquire);
-    if (error != TURBO_MEDIA_OK)
-        return turbo_rtsp_response_status(response,
-            turbo_media_rtsp_adapter_status_from_result(error), NULL);
     if (turbo_rtsp_session_get_last_message(session)->body_len)
         return turbo_rtsp_response_status(response, 451, "Parameter Not Understood");
     return turbo_rtsp_response_get_parameter(response, NULL, NULL, 0);
