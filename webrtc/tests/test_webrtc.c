@@ -171,10 +171,10 @@ static int rtc_fake_send_rtp(turbo_media_webrtc_backend_track_t *track,
                              const uint8_t *packet,
                              size_t packet_len) {
     if (!track || !packet || packet_len == 0 || rtc_fake.fail_send) return -1;
-    rtc_fake.send_count++;
     rtc_fake.last_sent_track_id = track->info.track_id;
     rtc_fake.last_sent_size = packet_len;
     rtc_fake.last_sent_byte = packet[packet_len - 1];
+    atomic_fetch_add_explicit(&rtc_fake.send_count, 1, memory_order_release);
     return 0;
 }
 
@@ -217,12 +217,10 @@ typedef struct {
     int is_keyframe;
 } rtc_capture_t;
 
-static int rtc_capture_frame(turbo_media_source_t *source,
-                             const turbo_media_frame_t *frame,
+static int rtc_capture_frame(const turbo_media_frame_t *frame,
                              void *user_data) {
     rtc_capture_t *capture = (rtc_capture_t *)user_data;
 
-    (void)source;
     capture->count++;
     capture->track_id = frame->track_id;
     capture->pts = frame->pts;
@@ -266,6 +264,14 @@ static turbo_media_track_info_t rtc_h264_track(void) {
     track.payload_type = 102;
     track.clock_rate = 90000;
     return track;
+}
+
+static turbo_media_server_runtime_t *rtc_test_runtime_create(void) {
+    const turbo_media_server_config_t config = {
+        .max_sources = 8,
+        .source_config = {.max_tracks = 8, .max_subscribers = 8, .gop_capacity = 16}
+    };
+    return turbo_media_server_runtime_create(&config);
 }
 
 static void rtc_reset_fake(turbo_media_webrtc_role_t mode) {
@@ -343,9 +349,9 @@ suite("turbo_media_webrtc") {
             turbo_media_webrtc_session_t *session = NULL;
             turbo_media_protocol_session_t *player = NULL;
             turbo_media_protocol_session_config_t player_config;
-            turbo_media_source_t *source = NULL;
             turbo_media_source_key_t key;
-            turbo_media_track_info_t track;
+            turbo_media_track_metadata_t track[8];
+            turbo_media_source_description_t description;
             rtc_capture_t capture;
             rtc_event_capture_t events;
             char answer[64];
@@ -359,7 +365,7 @@ suite("turbo_media_webrtc") {
 
             memset(&capture, 0, sizeof(capture));
             memset(&events, 0, sizeof(events));
-            runtime = turbo_media_server_runtime_create(NULL);
+            runtime = rtc_test_runtime_create();
             check_not_null(runtime);
 
             memset(&config, 0, sizeof(config));
@@ -367,7 +373,6 @@ suite("turbo_media_webrtc") {
             config.role = TURBO_MEDIA_WEBRTC_ROLE_PUBLISHER;
             config.resource_path = "/live/cam";
             config.remote_offer_sdp = RTC_TEST_OFFER;
-            config.remove_source_on_close = 1;
             config.on_ice_candidate = rtc_capture_ice;
             config.on_state = rtc_capture_state;
             config.user_data = &events;
@@ -381,18 +386,17 @@ suite("turbo_media_webrtc") {
             check_equal(events.ice_count, 1);
 
             key = *turbo_media_webrtc_session_key(session);
-            check_equal(turbo_media_server_runtime_find_source(runtime, &key, &source),
-                         TURBO_MEDIA_OK);
-            check_equal(turbo_media_source_track_count(source), 1);
-            check_equal(turbo_media_source_get_track_at(source, 0, &track),
-                         TURBO_MEDIA_OK);
-            check_equal(track.codec_name, "h264");
-            check_equal(track.payload_type, 102);
+            check_equal(turbo_media_server_runtime_describe_source(
+                             runtime, &key, track, 8, &description), TURBO_MEDIA_OK);
+            check_equal(description.track_count, 1u);
+            check_equal(track[0].codec_name, "h264");
+            check_equal(track[0].payload_type, 102);
 
             memset(&player_config, 0, sizeof(player_config));
             player_config.protocol = TURBO_MEDIA_PROTOCOL_RTSP;
             player_config.role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER;
             player_config.key = key;
+            player_config.source_generation = description.generation;
             player_config.callback = rtc_capture_frame;
             player_config.callback_user_data = &capture;
             check_equal(turbo_media_server_protocol_session_open(
@@ -416,8 +420,8 @@ suite("turbo_media_webrtc") {
             turbo_media_server_protocol_session_close(player);
             turbo_media_webrtc_session_destroy(session);
             check_equal(rtc_fake.destroy_count, 1);
-            check_equal(turbo_media_server_runtime_find_source(runtime, &key, &source),
-                         TURBO_MEDIA_ERR_NOT_FOUND);
+            check_equal(turbo_media_server_runtime_describe_source(
+                             runtime, &key, track, 8, &description), TURBO_MEDIA_ERR_NOT_FOUND);
             turbo_media_server_runtime_destroy(runtime);
         }
 
@@ -441,7 +445,7 @@ suite("turbo_media_webrtc") {
 
             rtc_reset_fake(TURBO_MEDIA_WEBRTC_ROLE_PLAYER);
             memset(&events, 0, sizeof(events));
-            runtime = turbo_media_server_runtime_create(NULL);
+            runtime = rtc_test_runtime_create();
             check_not_null(runtime);
             check_equal(turbo_media_source_key_init(&key, "default", "live", "cam"),
                          TURBO_MEDIA_OK);
@@ -541,7 +545,7 @@ suite("turbo_media_webrtc") {
             };
 
             memset(&run, 0, sizeof(run));
-            runtime = turbo_media_server_runtime_create(NULL);
+            runtime = rtc_test_runtime_create();
             check_not_null(runtime);
             if (!runtime) goto rtc_pipeline_cleanup;
 
@@ -647,7 +651,7 @@ suite("turbo_media_webrtc") {
             uint8_t packet[14] = {0x80, 0xE6};
 
             rtc_reset_fake(TURBO_MEDIA_WEBRTC_ROLE_PLAYER);
-            runtime = turbo_media_server_runtime_create(NULL);
+            runtime = rtc_test_runtime_create();
             check_not_null(runtime);
             check_equal(turbo_media_source_key_init(&key, "default", "live", "cam"),
                          TURBO_MEDIA_OK);
@@ -692,17 +696,15 @@ suite("turbo_media_webrtc") {
             turbo_media_server_runtime_t *runtime = NULL;
             turbo_media_webrtc_session_t *session = NULL;
             turbo_media_webrtc_session_config_t config;
-            turbo_media_source_t *source = NULL;
-            turbo_media_track_info_t track;
+            turbo_media_track_metadata_t track[8];
+            turbo_media_source_description_t description;
             turbo_media_source_key_t key;
             char answer[32768];
             char *offer = NULL;
             size_t answer_length = 0;
-            int attempt;
-
             offer = rtc_real_h264_offer("sendonly");
             check_not_null(offer);
-            runtime = turbo_media_server_runtime_create(NULL);
+            runtime = rtc_test_runtime_create();
             check_not_null(runtime);
 
             memset(&config, 0, sizeof(config));
@@ -722,23 +724,13 @@ suite("turbo_media_webrtc") {
             check_equal(turbo_media_source_key_init(
                              &key, "default", "live", "production"),
                          TURBO_MEDIA_OK);
-            for (attempt = 0; attempt < 100; ++attempt) {
-                check_equal(turbo_media_webrtc_session_pump(session),
-                             TURBO_MEDIA_OK);
-                if (turbo_media_server_runtime_find_source(
-                        runtime, &key, &source) == TURBO_MEDIA_OK &&
-                    turbo_media_source_track_count(source) == 1) {
-                    break;
-                }
-                sleep_ms(1);
-            }
-            check_not_null(source);
-            check_equal(turbo_media_source_track_count(source), 1);
-            check_equal(turbo_media_source_get_track_at(source, 0, &track),
-                         TURBO_MEDIA_OK);
-            check_equal(track.codec_name, "H264");
-            check_equal(track.payload_type, 102);
-            check_equal(track.clock_rate, 90000);
+            /* Track negotiation completes synchronously before publication. */
+            check_equal(turbo_media_server_runtime_describe_source(
+                runtime, &key, track, 8, &description), TURBO_MEDIA_OK);
+            check_equal(description.track_count, 1u);
+            check_equal(track[0].codec_name, "H264");
+            check_equal(track[0].payload_type, 102);
+            check_equal(track[0].clock_rate, 90000);
 
             turbo_media_webrtc_session_destroy(session);
             turbo_media_server_runtime_destroy(runtime);
@@ -760,7 +752,7 @@ suite("turbo_media_webrtc") {
             offer = rtc_real_h264_offer("recvonly");
             check_not_null(offer);
             track.payload_type = 96;
-            runtime = turbo_media_server_runtime_create(NULL);
+            runtime = rtc_test_runtime_create();
             check_not_null(runtime);
             check_equal(turbo_media_source_key_init(
                              &key, "default", "live", "whep-production"),

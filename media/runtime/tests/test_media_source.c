@@ -67,11 +67,9 @@ static turbo_media_frame_t media_frame(int track_id,
     return frame;
 }
 
-static int capture_frame_cb(turbo_media_source_t *source,
-                            const turbo_media_frame_t *frame,
+static int capture_frame_cb(const turbo_media_frame_t *frame,
                             void *user_data) {
     frame_capture_t *capture = (frame_capture_t *)user_data;
-    (void)source;
 
     if (capture->count >= 8) return TURBO_MEDIA_ERR_FULL;
 
@@ -82,10 +80,8 @@ static int capture_frame_cb(turbo_media_source_t *source,
     return TURBO_MEDIA_OK;
 }
 
-static int failing_frame_cb(turbo_media_source_t *source,
-                            const turbo_media_frame_t *frame,
+static int failing_frame_cb(const turbo_media_frame_t *frame,
                             void *user_data) {
-    (void)source;
     (void)frame;
     (void)user_data;
     return -77;
@@ -251,9 +247,13 @@ suite("turbo_media_source") {
             turbo_media_registry_t *registry = turbo_media_registry_create(2);
             check_not_null(registry);
 
-            check_equal(turbo_media_registry_get_or_create(registry, &key, &config, &first), TURBO_MEDIA_OK);
-            check_equal(turbo_media_registry_get_or_create(registry, &key, &config, &second), TURBO_MEDIA_OK);
-            check_equal((const void *)first, (const void *)second);
+            first = turbo_media_source_create(&key, &config);
+            second = turbo_media_source_create(&key, &config);
+            check_not_null(first);
+            check_not_null(second);
+            check_equal(turbo_media_registry_insert(registry, first), TURBO_MEDIA_OK);
+            check_equal(turbo_media_registry_insert(registry, second), TURBO_MEDIA_ERR_EXISTS);
+            turbo_media_source_destroy(second);
             check_equal(turbo_media_registry_count(registry), 1);
             check_equal((const void *)turbo_media_registry_find(registry, &key),
                         (const void *)first);
@@ -280,8 +280,9 @@ suite("turbo_media_source") {
                 char stream[TURBO_MEDIA_MAX_STREAM_LEN];
                 snprintf(stream, sizeof(stream), "camera-%zu", i);
                 check_equal(turbo_media_source_key_init(&keys[i], "default", "live", stream), TURBO_MEDIA_OK);
-                check_equal(turbo_media_registry_get_or_create(
-                    registry, &keys[i], &config, &sources[i]), TURBO_MEDIA_OK);
+                sources[i] = turbo_media_source_create(&keys[i], &config);
+                check_not_null(sources[i]);
+                check_equal(turbo_media_registry_insert(registry, sources[i]), TURBO_MEDIA_OK);
             }
 
             check_equal(turbo_media_registry_count(registry),

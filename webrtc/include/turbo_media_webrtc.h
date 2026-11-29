@@ -61,7 +61,6 @@ typedef struct turbo_media_webrtc_session_config_s {
     size_t event_queue_max_bytes;
     size_t max_rtp_packet_bytes;
     int replay_cached;
-    int remove_source_on_close;
     turbo_media_webrtc_ice_candidate_cb on_ice_candidate;
     turbo_media_webrtc_state_cb on_state;
     void *user_data;

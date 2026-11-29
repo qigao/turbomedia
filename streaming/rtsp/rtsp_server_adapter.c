@@ -3,7 +3,6 @@
 #ifdef TURBO_MEDIA_HAS_RTSP
 
 #include "turbo_rtsp_sdp.h"
-#include <core/tstr.h>
 #include "core/uuid.h"
 
 #include <stdio.h>
@@ -44,6 +43,7 @@ typedef struct {
     turbo_media_rtsp_adapter_track_t tracks[TURBO_MEDIA_RTSP_ADAPTER_MAX_TRACKS];
     size_t track_count;
     size_t setup_count;
+    uint32_t source_generation;
     turbo_media_protocol_session_t *publisher;
     turbo_media_protocol_session_t *player;
 } turbo_media_rtsp_adapter_session_t;
@@ -71,6 +71,7 @@ static int turbo_media_rtsp_adapter_status_from_result(int rc) {
         return 404;
     case TURBO_MEDIA_ERR_FULL:
         return 453;
+    case TURBO_MEDIA_ERR_EXISTS:
     case TURBO_MEDIA_ERR_STATE:
         return 455;
     case TURBO_MEDIA_ERR_NOMEM:
@@ -195,7 +196,10 @@ static int turbo_media_rtsp_adapter_parse_announce(
         turbo_media_rtsp_adapter_track_t *track = &binding->tracks[i];
         const turbo_rtsp_sdp_media_desc_t *media = &description.media[i];
 
-        if (strlen(media->encoding_name) >= sizeof(track->info.codec_name) ||
+        if (!media->encoding_name[0] || !media->control[0] ||
+            media->payload_type < 0 || media->payload_type > 127 ||
+            media->clock_rate <= 0 ||
+            strlen(media->encoding_name) >= sizeof(track->info.codec_name) ||
             strlen(media->control) >= sizeof(track->control)) {
             return TURBO_MEDIA_ERR_INVALID;
         }
@@ -208,15 +212,12 @@ static int turbo_media_rtsp_adapter_parse_announce(
         track->info.clock_rate = media->clock_rate;
         track->rtp_channel = -1;
         track->rtcp_channel = -1;
-        snprintf(track->info.codec_name,
-                 sizeof(track->info.codec_name),
-                 "%s",
-                 media->encoding_name[0] ? media->encoding_name : "rtp");
-        if (media->control[0]) {
-            snprintf(track->control, sizeof(track->control), "%s", media->control);
-        } else {
-            snprintf(track->control, sizeof(track->control), "trackID=%zu", i);
+        if (track->info.type == TURBO_MEDIA_TRACK_AUDIO) {
+            track->info.sample_rate = media->clock_rate;
+            track->info.channels = media->encoding_parameters;
         }
+        strcpy(track->info.codec_name, media->encoding_name);
+        strcpy(track->control, media->control);
     }
     return TURBO_MEDIA_OK;
 }
@@ -229,15 +230,16 @@ static turbo_media_rtsp_adapter_track_t *turbo_media_rtsp_adapter_find_setup_tra
     if (!binding || !uri) return NULL;
     for (i = 0; i < binding->track_count; ++i) {
         turbo_media_rtsp_adapter_track_t *track = &binding->tracks[i];
-        size_t control_len = strlen(track->control);
-        size_t uri_len = strlen(uri);
-        if (!track->setup && control_len <= uri_len &&
-            strcmp(uri + uri_len - control_len, track->control) == 0) {
+        if (track->setup) continue;
+        if (strcmp(uri, track->control) == 0) return track;
+        const size_t base_len = strlen(binding->presentation_uri);
+        if (strncmp(uri, binding->presentation_uri, base_len) != 0) continue;
+        const char *relative = uri + base_len;
+        if (base_len && binding->presentation_uri[base_len - 1] == '/') {
+            if (strcmp(relative, track->control) == 0) return track;
+        } else if (*relative == '/' && strcmp(relative + 1, track->control) == 0) {
             return track;
         }
-    }
-    if (binding->track_count == 1 && !binding->tracks[0].setup) {
-        return &binding->tracks[0];
     }
     return NULL;
 }
@@ -298,13 +300,11 @@ static int turbo_media_rtsp_adapter_format_transport(
 }
 
 static int turbo_media_rtsp_adapter_frame_to_rtsp(
-    turbo_media_source_t *source,
     const turbo_media_frame_t *frame,
     void *user_data) {
     turbo_media_rtsp_adapter_session_t *binding =
         (turbo_media_rtsp_adapter_session_t *)user_data;
     size_t i;
-    (void)source;
 
     if (!binding || !binding->active || !binding->rtsp_session || !frame) {
         return TURBO_MEDIA_ERR_INVALID;
@@ -329,13 +329,12 @@ static int turbo_media_rtsp_adapter_write_sdp(
     turbo_media_rtsp_server_adapter_t *adapter,
     turbo_media_rtsp_adapter_session_t *binding,
     const turbo_media_source_key_t *key) {
-    turbo_media_source_t *source = NULL;
+    turbo_media_track_metadata_t tracks[TURBO_MEDIA_RTSP_ADAPTER_MAX_TRACKS];
+    turbo_media_source_description_t description;
     size_t offset = 0;
-    size_t track_count;
     size_t i;
-    int rc;
-
-    rc = turbo_media_server_runtime_find_source(adapter->runtime, key, &source);
+    int rc = turbo_media_server_runtime_describe_source(
+        adapter->runtime, key, tracks, TURBO_MEDIA_RTSP_ADAPTER_MAX_TRACKS, &description);
     if (rc != TURBO_MEDIA_OK) return rc;
 
 #define APPEND_SDP(...)                                                         \
@@ -357,41 +356,38 @@ static int turbo_media_rtsp_adapter_write_sdp(
     memset(binding->tracks, 0, sizeof(binding->tracks));
     binding->track_count = 0;
     binding->setup_count = 0;
-    track_count = turbo_media_source_track_count(source);
-    for (i = 0; i < track_count; ++i) {
-        turbo_media_track_info_t track;
+    binding->source_generation = description.generation;
+    for (i = 0; i < description.track_count; ++i) {
+        const turbo_media_track_metadata_t track = tracks[i];
         const char *media = "application";
-        const char *codec = "rtp";
-        int payload_type = 96;
-        int clock_rate = 90000;
+        const char *codec = track.codec_name;
+        const int payload_type = track.payload_type;
+        const int clock_rate = track.clock_rate;
+        turbo_media_rtsp_adapter_track_t *mapped = &binding->tracks[i];
 
-        turbo_media_rtsp_adapter_track_t *mapped;
-
-        if (i >= TURBO_MEDIA_RTSP_ADAPTER_MAX_TRACKS) {
-            return TURBO_MEDIA_ERR_FULL;
-        }
-        rc = turbo_media_source_get_track_at(source, i, &track);
-        if (rc != TURBO_MEDIA_OK) return rc;
-        mapped = &binding->tracks[i];
+        if (!codec[0] || payload_type < 0 || payload_type > 127 || clock_rate <= 0)
+            return TURBO_MEDIA_ERR_INVALID;
         if (track.type == TURBO_MEDIA_TRACK_AUDIO) {
             media = "audio";
         } else if (track.type == TURBO_MEDIA_TRACK_VIDEO) {
             media = "video";
         }
-        if (track.codec_name[0]) codec = track.codec_name;
-        if (track.payload_type >= 0) payload_type = track.payload_type;
-        if (track.clock_rate > 0) clock_rate = track.clock_rate;
-
         APPEND_SDP("m=%s 0 RTP/AVP %d\r\n", media, payload_type);
-        if (tstr_casecmp(codec, "opus") == 0) {
-            APPEND_SDP("a=rtpmap:%d %s/%d/2\r\n", payload_type, codec, clock_rate);
+        if (track.type == TURBO_MEDIA_TRACK_AUDIO && track.channels > 0) {
+            APPEND_SDP("a=rtpmap:%d %s/%d/%d\r\n", payload_type, codec, clock_rate, track.channels);
         } else {
             APPEND_SDP("a=rtpmap:%d %s/%d\r\n", payload_type, codec, clock_rate);
         }
         APPEND_SDP("a=control:trackID=%d\r\n", track.track_id);
 
         memset(mapped, 0, sizeof(*mapped));
-        mapped->info = track;
+        mapped->info = (turbo_media_track_info_t){
+            .track_id = track.track_id, .type = track.type,
+            .payload_type = track.payload_type, .clock_rate = track.clock_rate,
+            .width = track.width, .height = track.height, .framerate = track.framerate,
+            .sample_rate = track.sample_rate, .channels = track.channels
+        };
+        memcpy(mapped->info.codec_name, track.codec_name, sizeof(track.codec_name));
         mapped->rtp_channel = -1;
         mapped->rtcp_channel = -1;
         snprintf(mapped->control,
@@ -533,7 +529,6 @@ static int turbo_media_rtsp_adapter_on_record(
             binding->presentation_uri,
             tracks,
             binding->track_count,
-            adapter->config.remove_source_on_close,
             &binding->publisher);
         if (rc != TURBO_MEDIA_OK) {
             return turbo_rtsp_response_status(
@@ -616,6 +611,7 @@ static int turbo_media_rtsp_adapter_on_play(
             adapter->runtime,
             turbo_media_rtsp_adapter_vhost(adapter),
             binding->presentation_uri,
+            binding->source_generation,
             turbo_media_rtsp_adapter_frame_to_rtsp,
             binding,
             adapter->config.replay_cached,

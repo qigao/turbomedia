@@ -1,4 +1,4 @@
-#include "turbo_media_source.h"
+#include "media_source_internal.h"
 #include <cstl/hash_map.h>
 
 #include <stdlib.h>
@@ -65,7 +65,7 @@ static int turbo_media_copy_text(char *dst, size_t dst_size, const char *src) {
     return TURBO_MEDIA_OK;
 }
 
-static int turbo_media_key_valid(const turbo_media_source_key_t *key) {
+int turbo_media_key_valid(const turbo_media_source_key_t *key) {
     return key && key->vhost[0] != '\0' && key->app[0] != '\0' && key->stream[0] != '\0' &&
            memchr(key->vhost, '\0', sizeof(key->vhost)) != NULL &&
            memchr(key->app, '\0', sizeof(key->app)) != NULL &&
@@ -212,9 +212,7 @@ static int turbo_media_deliver_frame(turbo_media_source_t *source,
                                      turbo_media_subscription_t *subscriber) {
     int rc;
 
-    if (!subscriber->callback) return TURBO_MEDIA_ERR_INVALID;
-
-    rc = subscriber->callback(source, frame, subscriber->user_data);
+    rc = subscriber->callback(frame, subscriber->user_data);
     if (rc == TURBO_MEDIA_OK) {
         source->stats.frames_delivered++;
     }
@@ -545,47 +543,24 @@ turbo_media_source_t *turbo_media_registry_find(const turbo_media_registry_t *re
     return source ? *source : NULL;
 }
 
-int turbo_media_registry_get_or_create(turbo_media_registry_t *registry,
-                                       const turbo_media_source_key_t *key,
-                                       const turbo_media_source_config_t *config,
-                                       turbo_media_source_t **source) {
-    turbo_media_source_key_t normalized_key;
-    turbo_media_source_t *found;
-    turbo_media_source_t *const *existing;
-    int rc;
+uint32_t turbo_media_source_generation(const turbo_media_source_t *source) {
+    return source->subscription_namespace;
+}
 
-    if (!registry || !source ||
-        turbo_media_normalize_key(&normalized_key, key) != TURBO_MEDIA_OK) {
-        return TURBO_MEDIA_ERR_INVALID;
-    }
-
-    existing = (turbo_media_source_t *const *)hash_map_get_const(&registry->sources,
-                                                                       &normalized_key);
-    if (existing) {
-        *source = *existing;
-        return TURBO_MEDIA_OK;
-    }
-
-    if (hash_map_size(&registry->sources) >= registry->max_sources) {
+int turbo_media_registry_insert(turbo_media_registry_t *registry,
+                                turbo_media_source_t *source) {
+    if (!registry || !source) return TURBO_MEDIA_ERR_INVALID;
+    if (source->subscription_namespace != 0) return TURBO_MEDIA_ERR_STATE;
+    if (hash_map_get_const(&registry->sources, &source->key))
+        return TURBO_MEDIA_ERR_EXISTS;
+    if (hash_map_size(&registry->sources) >= registry->max_sources ||
+        registry->next_subscription_namespace == 0)
         return TURBO_MEDIA_ERR_FULL;
-    }
 
-    found = turbo_media_source_create(&normalized_key, config);
-    if (!found) return TURBO_MEDIA_ERR_NOMEM;
-    if (registry->next_subscription_namespace == 0) {
-        turbo_media_source_destroy(found);
-        return TURBO_MEDIA_ERR_FULL;
-    }
-    /* A removed source must not leave a token that can match its replacement. */
-    found->subscription_namespace = registry->next_subscription_namespace++;
-
-    rc = hash_map_put(&registry->sources, &normalized_key, &found);
-    if (rc != STL_OK) {
-        turbo_media_source_destroy(found);
+    int rc = hash_map_put(&registry->sources, &source->key, &source);
+    if (rc != STL_OK)
         return rc == STL_OUT_OF_MEMORY ? TURBO_MEDIA_ERR_NOMEM : TURBO_MEDIA_ERR_INVALID;
-    }
-
-    *source = found;
+    source->subscription_namespace = registry->next_subscription_namespace++;
     return TURBO_MEDIA_OK;
 }
 
