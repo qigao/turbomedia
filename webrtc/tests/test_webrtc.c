@@ -959,7 +959,7 @@ suite("turbo_media_webrtc") {
 
             if (!runtime) goto native_whep_cleanup;
             server = turbo_media_server_rtsp_adapter_create(runtime, &rtsp_config, &adapter_config);
-            if (!server || turbo_media_rtsp_server_adapter_start(server) != TURBO_MEDIA_OK)
+            if (!server || turbo_media_server_rtsp_adapter_start(server) != TURBO_MEDIA_OK)
                 goto native_whep_cleanup;
             publisher = turbo_rtsp_client_create(&publisher_config);
             if (!publisher || turbo_rtsp_client_connect(publisher) != 0 ||
@@ -1012,7 +1012,7 @@ suite("turbo_media_webrtc") {
             turbo_media_webrtc_session_destroy(session);
             if (remote) turbo_peer_connection_destroy(remote);
             turbo_rtsp_client_destroy(publisher);
-            turbo_media_rtsp_server_adapter_destroy(server);
+            turbo_media_server_rtsp_adapter_destroy(server);
             turbo_media_server_runtime_destroy(runtime);
             check_equal(result, TURBO_MEDIA_OK);
             check_equal(atomic_load_explicit(&capture.packets, memory_order_acquire), 1u);
