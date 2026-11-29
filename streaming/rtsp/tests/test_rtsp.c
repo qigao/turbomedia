@@ -26,6 +26,7 @@ enum {
     RTSP_TEST_RECONNECT_PORT = 20559,
     RTSP_TEST_PEER_QUEUE_PORT = 20616,
     RTSP_TEST_STALLED_WRITE_PORT = 20617,
+    RTSP_TEST_WSS_PORT = 20618,
     RTSP_TEST_TIMEOUT_MS = 5000
 };
 
@@ -547,6 +548,25 @@ static turbo_rtsp_server_t *rtsp_test_server_start(
     return server;
 }
 
+/* Public test certificates only, pinned to the already qualified CHttp
+ * P-256 TLS fixture. Verify the DNS SAN even when connecting to loopback. */
+static const cnet_tls_server_config rtsp_test_wss_server_tls = {
+    .size = sizeof(cnet_tls_server_config),
+    .cert_file = RTSP_TEST_TLS_CERT_PATH,
+    .key_file = RTSP_TEST_TLS_KEY_PATH
+};
+
+static const cnet_tls_client_config rtsp_test_wss_client_tls = {
+    .size = sizeof(cnet_tls_client_config),
+    .ca_file = RTSP_TEST_TLS_CA_PATH,
+    .server_name = "localhost"
+};
+
+static int rtsp_test_websocket_transport(turbo_rtsp_control_transport_t transport) {
+    return transport == TURBO_RTSP_CONTROL_TRANSPORT_WS ||
+           transport == TURBO_RTSP_CONTROL_TRANSPORT_WSS;
+}
+
 static turbo_rtsp_client_t *rtsp_test_client_connect(
     turbo_rtsp_control_transport_t transport,
     int port,
@@ -562,6 +582,8 @@ static turbo_rtsp_client_t *rtsp_test_client_connect(
     config.ws_path = "/rtsp";
     config.ws_subprotocol = "rtsp";
     config.kcp_config = kcp;
+    config.tls = transport == TURBO_RTSP_CONTROL_TRANSPORT_WSS
+        ? &rtsp_test_wss_client_tls : NULL;
     client = turbo_rtsp_client_create(&config);
     if (!client || turbo_rtsp_client_connect(client) != 0) {
         turbo_rtsp_client_destroy(client);
@@ -616,7 +638,7 @@ typedef struct {
     _Atomic unsigned aborted_closes;
     turbo_rtsp_control_transport_t transport;
     unsigned phase;
-    int results[19];
+    int results[20];
     int stats_status;
     turbo_rtsp_session_send_stats_t pressure;
 } rtsp_peer_queue_case_t;
@@ -633,8 +655,14 @@ static int rtsp_peer_queue_options(turbo_rtsp_session_t *session,
         test->first = session;
         if (test->phase == 0u) {
             test->original = turbo_rtsp_session_capture(session);
-            if (test->transport == TURBO_RTSP_CONTROL_TRANSPORT_WS)
+            if (rtsp_test_websocket_transport(test->transport)) {
+                /* Receive a real media record before terminating the peer,
+                 * rather than only aborting an idle TLS handshake. */
+                const uint8_t before[] = {0x80, 0x60, 0, 1, 0x11};
+                test->results[19] = turbo_rtsp_session_send_interleaved_frame(
+                    session, 2u, before, sizeof(before));
                 test->phase = 2u;
+            }
         } else if (test->phase == 3u) {
             const uint8_t fresh[] = {0x80, 0x60, 0, 7, 0x77};
             test->replacement = turbo_rtsp_session_capture(session);
@@ -670,7 +698,7 @@ static int rtsp_peer_queue_options(turbo_rtsp_session_t *session,
         ++test->phase;
     } else if (session != test->first && test->phase == 2u) {
         const uint8_t old[] = {0x80, 0x60, 0, 6, 0x66};
-        if (test->transport != TURBO_RTSP_CONTROL_TRANSPORT_WS) {
+        if (!rtsp_test_websocket_transport(test->transport)) {
             test->results[7] = turbo_rtsp_session_send_interleaved_frame(test->first, 2u, old, sizeof(old));
             test->results[8] = turbo_rtsp_session_send_interleaved_frame(test->first, 2u, old, sizeof(old));
             test->results[17] = turbo_rtsp_session_send_interleaved_frame(test->first, 2u, old, sizeof(old));
@@ -702,6 +730,7 @@ static void rtsp_test_peer_send_quotas(turbo_rtsp_control_transport_t transport,
         .bind_host = "127.0.0.1", .port = port,
         .control_transport = transport, .kcp_config = kcp,
         .ws_path = "/rtsp", .ws_subprotocol = "rtsp",
+        .tls = transport == TURBO_RTSP_CONTROL_TRANSPORT_WSS ? &rtsp_test_wss_server_tls : NULL,
         .connection_capacity = 2u, .send_queue_capacity = 8u,
         .send_queue_bytes = 256u * 1024u,
         .peer_send_queue_capacity = 3u,
@@ -731,7 +760,15 @@ static void rtsp_test_peer_send_quotas(turbo_rtsp_control_transport_t transport,
     rc = turbo_rtsp_client_options(first, uri);
     check_equal(rc, 0);
     if (rc) goto peer_queue_cleanup;
-    if (transport != TURBO_RTSP_CONTROL_TRANSPORT_WS) {
+    if (rtsp_test_websocket_transport(transport)) {
+        rc = turbo_rtsp_client_recv_interleaved_frame(first, &channel, received,
+                                                      sizeof(received), &bytes);
+        check_equal(rc, 0);
+        if (rc) goto peer_queue_cleanup;
+        check_equal(channel, 2u);
+        check_equal(bytes, 5u);
+        check_equal(received[4], 0x11);
+    } else {
         rc = turbo_rtsp_client_options(second, uri);
         check_equal(rc, 0);
         if (rc) goto peer_queue_cleanup;
@@ -823,7 +860,7 @@ peer_queue_cleanup:
     check_equal(atomic_load_explicit(&test.aborted_closes, memory_order_acquire), 1u);
     check_equal(test.replacement.slot, test.original.slot);
     check_not_equal(test.replacement.generation, test.original.generation);
-    if (transport != TURBO_RTSP_CONTROL_TRANSPORT_WS) {
+    if (!rtsp_test_websocket_transport(transport)) {
         check_equal(test.results[0], SALTS_OK);
         check_equal(test.results[1], SALTS_OK);
         check_equal(test.results[2], SALTS_ENOBUFS);
@@ -844,6 +881,8 @@ peer_queue_cleanup:
          * All three packets subsequently arrived in FIFO order. */
         if (transport == TURBO_RTSP_CONTROL_TRANSPORT_TCP)
             check_true(test.pressure.native_full > 0u);
+    } else {
+        check_equal(test.results[19], SALTS_OK);
     }
     check_equal(test.results[18], SALTS_ENOENT);
     check_equal(test.results[10], SALTS_OK);
@@ -1747,6 +1786,10 @@ suite("TurboMedia RTSP over Salts") {
 
     it("retires an aborted WebSocket peer through CHttp without affecting its replacement") {
         rtsp_test_peer_send_quotas(TURBO_RTSP_CONTROL_TRANSPORT_WS, RTSP_TEST_WS_PORT, NULL);
+    }
+
+    it("retires an authenticated WSS peer after media delivery and reuses its generation safely") {
+        rtsp_test_peer_send_quotas(TURBO_RTSP_CONTROL_TRANSPORT_WSS, RTSP_TEST_WSS_PORT, NULL);
     }
 
     it("cancels a saturated authenticated KCP peer FIFO and isolates the reused generation") {
