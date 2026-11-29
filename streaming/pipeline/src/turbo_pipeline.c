@@ -1968,6 +1968,25 @@ static void pipeline_runtime_seal(pipeline_runtime_rtp_t *runtime) {
     sync_mutex_unlock(&runtime->mutex);
 }
 
+/* Only the runner or the quiescent lifecycle owner retires the sessions.
+ * request_stop may seal admission but cannot discard a frame still borrowed
+ * by the runner. Never hold the queue mutex across a Runtime command:
+ * the media owner may be finishing an enqueue or a terminal callback. */
+static void pipeline_runtime_retire(pipeline_runtime_rtp_t *runtime) {
+    pipeline_runtime_seal(runtime);
+    if (runtime->input_player) {
+        turbo_media_server_protocol_session_close(runtime->input_player);
+        runtime->input_player = NULL;
+    }
+    /* No runner claim and no media callback remain. Queue storage stays
+     * allocated until destroy, including for concurrent request_stop calls. */
+    runtime->head = runtime->tail = runtime->count = 0;
+    if (runtime->output_publisher) {
+        turbo_media_server_protocol_session_close(runtime->output_publisher);
+        runtime->output_publisher = NULL;
+    }
+}
+
 static void pipeline_runtime_release(turbo_pipeline_t *pipeline) {
     pipeline_runtime_rtp_t *runtime;
     turbo_media_server_runtime_t *server_runtime;
@@ -1975,11 +1994,7 @@ static void pipeline_runtime_release(turbo_pipeline_t *pipeline) {
     if (!pipeline) return;
     runtime = &pipeline->runtime_rtp;
     server_runtime = runtime->server_runtime;
-    pipeline_runtime_seal(runtime);
-    if (runtime->input_player)
-        turbo_media_server_protocol_session_close(runtime->input_player);
-    if (runtime->output_publisher)
-        turbo_media_server_protocol_session_close(runtime->output_publisher);
+    pipeline_runtime_retire(runtime);
     for (i = 0; i < PIPELINE_RUNTIME_TRACK_COUNT; ++i) {
         pipeline_runtime_track_t *track = &runtime->tracks[i];
         if (track->decoder) rtp_payload_decode_destroy(track->decoder);
@@ -3451,15 +3466,11 @@ static turbo_pipeline_status_t pipeline_run_runtime_rtp(
         status = (turbo_pipeline_status_t)atomic_load_explicit(
             &runtime->async_status, memory_order_acquire);
         if (status != TURBO_PIPELINE_OK) {
-            runtime->accepting = 0;
-            runtime->count = 0;
             sync_mutex_unlock(&runtime->mutex);
             break;
         }
         if (atomic_load_explicit(&pipeline->stop_requested,
                                  memory_order_acquire)) {
-            runtime->accepting = 0;
-            runtime->count = 0;
             stopped = 1;
             sync_mutex_unlock(&runtime->mutex);
             break;
@@ -3485,24 +3496,18 @@ static turbo_pipeline_status_t pipeline_run_runtime_rtp(
             break;
         }
     }
-    pipeline_runtime_seal(runtime);
+    /* All exits settle both Runtime sessions before publishing terminal
+     * pipeline state. Downstream observes source end even when this runner
+     * failed; its original processing/delivery error remains the run result.
+     * Do not propagate an upstream error as a subscriber's enqueue failure. */
+    pipeline_runtime_retire(runtime);
     if (status == TURBO_PIPELINE_ESOURCEENDED) {
-        /* Source-end seals admission and the runner discards queued live RTP.
-         * Any packet claimed by the runner has already settled. Propagate the
-         * terminal to our downstream generation on this owner, never from
-         * the borrowed Runtime callback. Keep synchronization storage alive
-         * until all concurrent request_stop callers and destroy have joined. */
-        turbo_media_server_protocol_session_close(runtime->input_player);
-        runtime->input_player = NULL;
-        turbo_media_server_protocol_session_close(runtime->output_publisher);
-        runtime->output_publisher = NULL;
         atomic_store_explicit(&pipeline->stop_requested, 0, memory_order_release);
         atomic_store_explicit(&pipeline->state, TURBO_PIPELINE_STATE_STOPPED,
                               memory_order_release);
         return pipeline_error_set(error, status, pipeline->nodes[pipeline->source_node].id,
                                   "Runtime input source generation ended");
     }
-    /* Other exits retain the prepared owner resources until destroy. */
     if (stopped) {
         atomic_store_explicit(&pipeline->stop_requested, 0,
                               memory_order_release);
@@ -3544,18 +3549,17 @@ turbo_pipeline_status_t turbo_pipeline_run(turbo_pipeline_t *pipeline,
                                   "run requires PREPARED state");
     atomic_store_explicit(&pipeline->state, TURBO_PIPELINE_STATE_RUNNING,
                           memory_order_release);
+    /* Runtime/RTP uses the same terminal path even when stop was requested
+     * before run. An already published async terminal retains precedence. */
+    if (pipeline->execution_mode == PIPELINE_EXECUTION_RUNTIME_RTP)
+        return pipeline_run_runtime_rtp(pipeline, error);
     if (atomic_load_explicit(&pipeline->stop_requested, memory_order_acquire)) {
-        if (pipeline->execution_mode == PIPELINE_EXECUTION_RUNTIME_RTP)
-            pipeline_runtime_seal(&pipeline->runtime_rtp);
-        else
-            pipeline_release_runtime(pipeline);
+        pipeline_release_runtime(pipeline);
         atomic_store_explicit(&pipeline->state, TURBO_PIPELINE_STATE_STOPPED,
                               memory_order_release);
         return pipeline_error_set(error, TURBO_PIPELINE_ESTOPPED, NULL,
                                   "pipeline stopped by request");
     }
-    if (pipeline->execution_mode == PIPELINE_EXECUTION_RUNTIME_RTP)
-        return pipeline_run_runtime_rtp(pipeline, error);
     status = pipeline_write_header(pipeline, error);
     if (status != TURBO_PIPELINE_OK) goto fail;
 

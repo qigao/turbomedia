@@ -92,10 +92,12 @@ TURBO_MEDIA_API turbo_pipeline_t *turbo_pipeline_create_from_yaml(
  *
  * The runtime is borrowed and must outlive the pipeline. Binding is accepted
  * only in CREATED state. Preparation and subscription closure are synchronous
- * commands on the dedicated Runtime owner. The publisher may continue while
- * run() stops or fails. Runtime source end also retires the output publisher
- * before run() returns ESOURCEENDED. Destruction closes any remaining sessions before releasing
- * the bounded input queue.
+ * commands on the dedicated Runtime owner. The input publisher may continue
+ * when this pipeline stops or fails. Every Runtime/RTP run exit closes its
+ * input player and output publisher before returning, even a stop requested
+ * before run. Downstream observes source end; the original run error remains
+ * with the runner. Destroy releases queue storage after callers join, and
+ * also closes sessions of a prepared pipeline that never ran.
  */
 TURBO_MEDIA_API turbo_pipeline_status_t turbo_pipeline_bind_server_runtime(
     turbo_pipeline_t *pipeline,

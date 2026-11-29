@@ -2444,6 +2444,17 @@ suite("turbo_media_pipeline") {
             sync_thread_destroy(&thread);
             thread = NULL;
             check_equal(run_result.status, TURBO_PIPELINE_ESTOPPED);
+            /* Runtime session closure must precede run return, not destroy. */
+            turbo_media_server_stats_t stopped_stats;
+            check_equal(turbo_media_server_runtime_get_stats(runtime, &stopped_stats), TURBO_MEDIA_OK);
+            check_equal(stopped_stats.source_count, 1u);
+            check_equal(stopped_stats.sources_removed, 1u);
+            check_equal(stopped_stats.subscriptions_removed, 2u);
+            check_equal(stopped_stats.subscriptions_ended, 1u);
+            check_equal(stopped_stats.subscriptions_failed, 0u);
+            check_equal(turbo_media_server_runtime_describe_source(
+                runtime, &output_key, output_tracks, 8, &output_description),
+                TURBO_MEDIA_ERR_NOT_FOUND);
             check_equal(turbo_pipeline_stats(pipeline, &stats),
                          TURBO_PIPELINE_OK);
             check_equal((int)stats.packets_read, 2);
@@ -2802,6 +2813,15 @@ suite("turbo_media_pipeline") {
             sync_thread_destroy(&thread);
             check_equal(run_result.status, TURBO_PIPELINE_ECALLBACK);
             check_equal(strcmp(run_result.error.node_id, "encoder"), 0);
+            check_equal(turbo_media_server_runtime_describe_source(
+                runtime, &output_key, output_tracks, 8, &output_description),
+                TURBO_MEDIA_ERR_NOT_FOUND);
+            turbo_media_server_stats_t failed_stats;
+            check_equal(turbo_media_server_runtime_get_stats(runtime, &failed_stats), TURBO_MEDIA_OK);
+            check_equal(failed_stats.source_count, 1u);
+            check_equal(failed_stats.sources_removed, 1u);
+            check_equal(failed_stats.subscriptions_removed, 1u);
+            check_equal(failed_stats.subscriptions_failed, 0u);
 #endif
 
         metadata_cleanup:
@@ -2914,7 +2934,7 @@ suite("turbo_media_pipeline") {
         }
 #endif
 
-        it("retires an overflowing pipeline while the other player continues") {
+        it("retires an overflowing pipeline output before destroy while the other player continues") {
             static const char yaml[] =
                 "api_version: turbo.media.pipeline/v1\n"
                 "id: rtc-backpressure\n"
@@ -2930,17 +2950,19 @@ suite("turbo_media_pipeline") {
             static const uint8_t opus_payload[] = {0xf8, 0xff, 0xfe};
             turbo_media_server_runtime_t *runtime = NULL;
             turbo_media_protocol_session_t *input_publisher = NULL;
-            turbo_media_source_key_t input_key;
+            turbo_media_source_key_t input_key, output_key;
             turbo_media_track_info_t audio;
             turbo_media_frame_t frame;
             turbo_pipeline_t *pipeline = NULL;
             turbo_pipeline_error_t error;
             uint8_t packet[64];
             int packet_size;
-            turbo_media_protocol_session_t *observer = NULL;
-            unsigned delivered = 0;
-            turbo_media_track_metadata_t input_tracks[8];
-            turbo_media_source_description_t input_description;
+            turbo_media_protocol_session_t *observer = NULL, *output_player = NULL;
+            turbo_media_protocol_session_t *replacement = NULL;
+            unsigned delivered = 0, output_delivered = 0;
+            turbo_media_track_metadata_t input_tracks[8], output_tracks[8];
+            turbo_media_source_description_t input_description = {0}, output_description = {0};
+            turbo_media_source_description_t replacement_description = {0};
             turbo_media_server_stats_t source_stats;
             pipeline_run_result_t run_result = {0};
             sync_thread_t thread = NULL;
@@ -2951,6 +2973,8 @@ suite("turbo_media_pipeline") {
             check_equal(turbo_media_source_key_init(
                              &input_key, "default", "live", "input"),
                          TURBO_MEDIA_OK);
+            check_equal(turbo_media_source_key_init(
+                &output_key, "default", "live", "output"), TURBO_MEDIA_OK);
             memset(&audio, 0, sizeof(audio));
             audio.track_id = 0;
             audio.type = TURBO_MEDIA_TRACK_AUDIO;
@@ -2977,6 +3001,12 @@ suite("turbo_media_pipeline") {
             check_equal(pipeline_test_open_player(runtime, &input_key,
                 input_description.generation, count_runtime_packets, &delivered,
                 &observer), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_runtime_describe_source(runtime, &output_key,
+                output_tracks, 8, &output_description), TURBO_MEDIA_OK);
+            check_equal(pipeline_test_open_player(runtime, &output_key,
+                output_description.generation, count_runtime_packets, &output_delivered,
+                &output_player), TURBO_MEDIA_OK);
+            if (!observer || !output_player) goto backpressure_cleanup;
             packet_size = make_rtp_packet(
                 packet, sizeof(packet), 111, 1, 48000, 0x11223344u, 1,
                 opus_payload, sizeof(opus_payload));
@@ -3004,15 +3034,44 @@ suite("turbo_media_pipeline") {
             check_equal((source_stats.subscriptions_created - source_stats.subscriptions_removed), 1u);
             check_equal(source_stats.subscriptions_failed, 1u);
             check_equal(source_stats.frames_published, 3u);
+            check_equal(source_stats.source_count, 1u);
+            check_equal(source_stats.sources_removed, 1u);
+            check_equal(source_stats.subscriptions_ended, 1u);
             check_equal(delivered, 3u);
+            check_equal(output_delivered, 0u);
+            check_equal(turbo_media_server_runtime_describe_source(runtime, &output_key,
+                output_tracks, 8, &replacement_description), TURBO_MEDIA_ERR_NOT_FOUND);
+
+            /* The old failed wrapper and old output player still exist.
+             * Neither may prevent or retire a new output generation. */
+            check_equal(pipeline_test_open_publisher(runtime, &output_key, &audio, 1,
+                &replacement), TURBO_MEDIA_OK);
+            if (!replacement) goto backpressure_cleanup;
+            check_equal(turbo_media_server_runtime_describe_source(runtime, &output_key,
+                output_tracks, 8, &replacement_description), TURBO_MEDIA_OK);
+            check_not_equal(replacement_description.generation, output_description.generation);
             turbo_pipeline_destroy(pipeline);
             pipeline = NULL;
+            turbo_media_server_protocol_session_close(output_player);
+            output_player = NULL;
+            check_equal(turbo_media_server_runtime_describe_source(runtime, &output_key,
+                output_tracks, 8, &output_description), TURBO_MEDIA_OK);
+            check_equal(output_description.generation, replacement_description.generation);
+            packet[3]++;
+            check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame),
+                TURBO_MEDIA_OK);
+            check_equal(delivered, 4u);
+            check_equal(output_delivered, 0u);
             check_equal(turbo_media_server_runtime_get_stats(runtime, &source_stats), TURBO_MEDIA_OK);
+            check_equal(source_stats.source_count, 2u);
             check_equal((source_stats.subscriptions_created - source_stats.subscriptions_removed), 1u);
             check_equal(source_stats.subscriptions_failed, 1u);
+            check_equal(source_stats.subscriptions_ended, 1u);
 
         backpressure_cleanup:
             turbo_pipeline_destroy(pipeline);
+            if (output_player) turbo_media_server_protocol_session_close(output_player);
+            if (replacement) turbo_media_server_protocol_session_close(replacement);
             if (observer) turbo_media_server_protocol_session_close(observer);
             if (input_publisher) turbo_media_server_protocol_session_close(input_publisher);
             turbo_media_server_runtime_destroy(runtime);
