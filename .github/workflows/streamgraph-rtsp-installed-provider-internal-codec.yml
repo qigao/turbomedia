@@ -140,6 +140,6 @@ jobs:
           set -euo pipefail
           export LD_LIBRARY_PATH="$TM_FF_INSTRUMENTED_PREFIX/lib:${LD_LIBRARY_PATH:-}"
           ctest --test-dir build/native-rtsp \
-            -R '^(turbo_media_test_rtsp|turbo_media_test_rtsp_lib|turbo_media_test_server_rtsp_adapter|turbo_media_test_rtsp_deferred_check_cleanup|streamgraph_ace_delayed_component_plugin)$' \
+            -R '^(turbo_media_test_rtsp|turbo_media_test_rtsp_lib|turbo_media_test_server_runtime|turbo_media_test_server_rtsp_adapter|turbo_media_test_rtsp_deferred_check_cleanup|streamgraph_ace_delayed_component_plugin)$' \
             --repeat until-fail:3 --no-tests=error --output-on-failure --timeout 120
           echo "Real source-native RTSP/CNet/ACE codec tests ($MODE), prebuilt upstream SDKs are not source-sanitized." >> "$GITHUB_STEP_SUMMARY"

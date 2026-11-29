@@ -179,7 +179,7 @@ jobs:
           set -euo pipefail
           export LD_LIBRARY_PATH="$TM_FF_INSTRUMENTED_PREFIX/lib:${LD_LIBRARY_PATH:-}"
           ctest --test-dir build/rtsp-native-source-tsan \
-            -R '^(turbo_media_test_rtsp|turbo_media_test_rtsp_lib|turbo_media_test_server_rtsp_adapter|turbo_media_test_rtsp_deferred_check_cleanup|streamgraph_ace_component_plugin|streamgraph_ace_delayed_component_plugin)$' \
+            -R '^(turbo_media_test_rtsp|turbo_media_test_rtsp_lib|turbo_media_test_server_runtime|turbo_media_test_server_rtsp_adapter|turbo_media_test_rtsp_deferred_check_cleanup|streamgraph_ace_component_plugin|streamgraph_ace_delayed_component_plugin)$' \
             --repeat until-fail:3 --no-tests=error --output-on-failure --timeout 180
           echo "Strict TSan: all first-party Base/CNet/CMeta/Utils/CHttp and TurboMedia sources instrumented; third-party dependency archives and instrumented FFmpeg are not TSan-built." >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve source and runtime evidence
