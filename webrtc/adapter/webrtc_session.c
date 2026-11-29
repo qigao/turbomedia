@@ -9,9 +9,8 @@
 #define TURBO_MEDIA_WEBRTC_RTP_HEADER_SIZE 12
 
 typedef struct {
-    int track_id;
     turbo_media_webrtc_backend_track_t *track;
-    char codec_name[TURBO_MEDIA_MAX_CODEC_NAME_LEN];
+    turbo_media_track_metadata_t info;
 } turbo_media_webrtc_track_binding_t;
 
 struct turbo_media_webrtc_session_s {
@@ -26,7 +25,7 @@ struct turbo_media_webrtc_session_s {
     turbo_media_webrtc_peer_state_t state;
     int last_error;
     int replay_cached;
-    int remove_source_on_close;
+    uint32_t source_generation;
     int closing;
     turbo_media_webrtc_ice_candidate_cb on_ice_candidate;
     turbo_media_webrtc_state_cb on_state;
@@ -193,36 +192,33 @@ static turbo_media_webrtc_track_binding_t *rtc_find_binding_by_id(
     size_t i;
 
     for (i = 0; i < session->track_count; ++i) {
-        if (session->tracks[i].track_id == track_id) return &session->tracks[i];
+        if (session->tracks[i].info.track_id == track_id) return &session->tracks[i];
     }
     return NULL;
 }
 
 static int rtc_store_binding(turbo_media_webrtc_session_t *session,
-                             int track_id,
                              turbo_media_webrtc_backend_track_t *track,
-                             const char *codec_name) {
+                             const turbo_media_track_metadata_t *info) {
     turbo_media_webrtc_track_binding_t *binding;
 
-    if (!session || !track || !codec_name || !codec_name[0]) {
+    if (!track || !info->codec_name[0]) {
         return TURBO_MEDIA_ERR_INVALID;
     }
     if (session->track_count >= TURBO_MEDIA_WEBRTC_MAX_TRACKS) {
         return TURBO_MEDIA_ERR_FULL;
     }
-    if (rtc_find_binding_by_id(session, track_id)) return TURBO_MEDIA_ERR_EXISTS;
+    if (rtc_find_binding_by_id(session, info->track_id)) return TURBO_MEDIA_ERR_EXISTS;
 
     binding = &session->tracks[session->track_count++];
-    memset(binding, 0, sizeof(*binding));
-    binding->track_id = track_id;
     binding->track = track;
-    strncpy(binding->codec_name, codec_name, sizeof(binding->codec_name) - 1);
+    binding->info = *info;
     return TURBO_MEDIA_OK;
 }
 
 static int rtc_backend_track_to_media(
     const turbo_media_webrtc_backend_track_info_t *backend_track,
-    turbo_media_track_info_t *track) {
+    turbo_media_track_metadata_t *track) {
     if (!backend_track || !track || backend_track->track_id < 0 ||
         !backend_track->codec_name[0]) {
         return TURBO_MEDIA_ERR_INVALID;
@@ -250,7 +246,7 @@ static int rtc_backend_track_to_media(
 }
 
 static int rtc_media_track_to_backend(
-    const turbo_media_track_info_t *track,
+    const turbo_media_track_metadata_t *track,
     turbo_media_webrtc_backend_track_info_t *backend_track) {
     if (!track || !backend_track || track->track_id < 0 || !track->codec_name[0]) {
         return TURBO_MEDIA_ERR_INVALID;
@@ -278,25 +274,33 @@ static int rtc_media_track_to_backend(
 }
 
 static int rtc_open_publisher(turbo_media_webrtc_session_t *session) {
-    turbo_media_protocol_session_config_t config;
-
-    memset(&config, 0, sizeof(config));
-    config.protocol = TURBO_MEDIA_PROTOCOL_WEBRTC;
-    config.role = TURBO_MEDIA_PROTOCOL_ROLE_PUBLISHER;
-    config.key = session->key;
-    config.remove_source_on_close = session->remove_source_on_close;
+    turbo_media_track_info_t tracks[TURBO_MEDIA_WEBRTC_MAX_TRACKS];
+    if (!session->track_count) return TURBO_MEDIA_ERR_INVALID;
+    for (size_t i = 0; i < session->track_count; ++i) {
+        const turbo_media_track_metadata_t *info = &session->tracks[i].info;
+        tracks[i] = (turbo_media_track_info_t){
+            .track_id = info->track_id, .type = info->type,
+            .payload_type = info->payload_type, .clock_rate = info->clock_rate,
+            .width = info->width, .height = info->height, .framerate = info->framerate,
+            .sample_rate = info->sample_rate, .channels = info->channels
+        };
+        memcpy(tracks[i].codec_name, info->codec_name, sizeof(info->codec_name));
+    }
+    const turbo_media_protocol_session_config_t config = {
+        .protocol = TURBO_MEDIA_PROTOCOL_WEBRTC,
+        .role = TURBO_MEDIA_PROTOCOL_ROLE_PUBLISHER,
+        .key = session->key, .tracks = tracks, .track_count = session->track_count
+    };
     return turbo_media_server_protocol_session_open(
         session->runtime, &config, &session->protocol_session);
 }
 
-static int rtc_player_frame_cb(turbo_media_source_t *source,
-                               const turbo_media_frame_t *frame,
+static int rtc_player_frame_cb(const turbo_media_frame_t *frame,
                                void *user_data) {
     turbo_media_webrtc_session_t *session = (turbo_media_webrtc_session_t *)user_data;
     turbo_media_webrtc_track_binding_t *binding;
     int rc;
 
-    (void)source;
     if (!session || session->closing || !frame) return TURBO_MEDIA_ERR_STATE;
     binding = rtc_find_binding_by_id(session, frame->track_id);
     if (!binding) return TURBO_MEDIA_ERR_NOT_FOUND;
@@ -317,6 +321,7 @@ static int rtc_open_player(turbo_media_webrtc_session_t *session) {
     config.protocol = TURBO_MEDIA_PROTOCOL_WEBRTC;
     config.role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER;
     config.key = session->key;
+    config.source_generation = session->source_generation;
     config.callback = rtc_player_frame_cb;
     config.callback_user_data = session;
     config.replay_cached = session->replay_cached;
@@ -369,23 +374,17 @@ static int rtc_backend_remote_track(
     turbo_media_webrtc_backend_track_t *backend_track,
     const turbo_media_webrtc_backend_track_info_t *backend_info) {
     turbo_media_webrtc_session_t *session = (turbo_media_webrtc_session_t *)user_data;
-    turbo_media_track_info_t track;
+    turbo_media_track_metadata_t track;
     int rc;
 
-    if (!session || session->closing ||
+    if (!session || session->closing || session->protocol_session ||
         session->role != TURBO_MEDIA_WEBRTC_ROLE_PUBLISHER) {
         return TURBO_MEDIA_ERR_STATE;
     }
 
     rc = rtc_backend_track_to_media(backend_info, &track);
-    if (rc == TURBO_MEDIA_OK) {
-        rc = turbo_media_server_runtime_add_track(
-            session->runtime, &session->key, &track, NULL);
-    }
-    if (rc == TURBO_MEDIA_OK) {
-        rc = rtc_store_binding(
-            session, track.track_id, backend_track, track.codec_name);
-    }
+    if (rc == TURBO_MEDIA_OK)
+        rc = rtc_store_binding(session, backend_track, &track);
     if (rc != TURBO_MEDIA_OK) session->last_error = rc;
     return rc;
 }
@@ -412,13 +411,13 @@ static int rtc_backend_rtp(void *user_data,
                 ((uint32_t)packet[6] << 8) |
                 packet[7];
     memset(&frame, 0, sizeof(frame));
-    frame.track_id = binding->track_id;
+    frame.track_id = binding->info.track_id;
     frame.data = packet;
     frame.size = packet_len;
     frame.pts = timestamp;
     frame.dts = timestamp;
     frame.is_keyframe = rtc_packet_is_keyframe(
-        binding->codec_name, packet, packet_len);
+        binding->info.codec_name, packet, packet_len);
 
     rc = turbo_media_server_protocol_session_publish(
         session->protocol_session, &frame);
@@ -427,24 +426,20 @@ static int rtc_backend_rtp(void *user_data,
 }
 
 static int rtc_add_player_tracks(turbo_media_webrtc_session_t *session) {
-    turbo_media_source_t *source;
-    size_t track_count;
+    turbo_media_track_metadata_t tracks[TURBO_MEDIA_WEBRTC_MAX_TRACKS];
+    turbo_media_source_description_t description;
     size_t i;
     int added = 0;
-    int rc;
-
-    rc = turbo_media_server_runtime_find_source(
-        session->runtime, &session->key, &source);
+    int rc = turbo_media_server_runtime_describe_source(
+        session->runtime, &session->key, tracks, TURBO_MEDIA_WEBRTC_MAX_TRACKS,
+        &description);
     if (rc != TURBO_MEDIA_OK) return rc;
+    session->source_generation = description.generation;
 
-    track_count = turbo_media_source_track_count(source);
-    for (i = 0; i < track_count; ++i) {
-        turbo_media_track_info_t track;
+    for (i = 0; i < description.track_count; ++i) {
+        const turbo_media_track_metadata_t track = tracks[i];
         turbo_media_webrtc_backend_track_info_t backend_info;
         turbo_media_webrtc_backend_track_t *backend_track = NULL;
-
-        rc = turbo_media_source_get_track_at(source, i, &track);
-        if (rc != TURBO_MEDIA_OK) return rc;
         rc = rtc_media_track_to_backend(&track, &backend_info);
         if (rc == TURBO_MEDIA_ERR_INVALID && track.type == TURBO_MEDIA_TRACK_DATA) {
             continue;
@@ -455,8 +450,7 @@ static int rtc_add_player_tracks(turbo_media_webrtc_session_t *session) {
             !backend_track) {
             return TURBO_MEDIA_ERR_STATE;
         }
-        rc = rtc_store_binding(
-            session, track.track_id, backend_track, track.codec_name);
+        rc = rtc_store_binding(session, backend_track, &track);
         if (rc != TURBO_MEDIA_OK) return rc;
         added++;
     }
@@ -493,7 +487,6 @@ int turbo_media_webrtc_session_create_with_backend(
     created->backend = backend;
     created->state = TURBO_MEDIA_WEBRTC_PEER_NEW;
     created->replay_cached = config->replay_cached;
-    created->remove_source_on_close = config->remove_source_on_close;
     created->on_ice_candidate = config->on_ice_candidate;
     created->on_state = config->on_state;
     created->user_data = config->user_data;
@@ -527,21 +520,22 @@ int turbo_media_webrtc_session_create_with_backend(
         goto cleanup;
     }
 
-    if (created->role == TURBO_MEDIA_WEBRTC_ROLE_PUBLISHER) {
-        rc = rtc_open_publisher(created);
-    }
-    if (rc != TURBO_MEDIA_OK) goto cleanup;
-
     if (backend->set_remote_offer(created->peer, config->remote_offer_sdp) != 0) {
         rc = created->last_error != TURBO_MEDIA_OK
                  ? created->last_error
                  : TURBO_MEDIA_ERR_INVALID;
         goto cleanup;
     }
-    if (created->role == TURBO_MEDIA_WEBRTC_ROLE_PLAYER) {
-        rc = rtc_add_player_tracks(created);
-        if (rc != TURBO_MEDIA_OK) goto cleanup;
+    if (created->last_error != TURBO_MEDIA_OK) {
+        rc = created->last_error;
+        goto cleanup;
     }
+    if (created->role == TURBO_MEDIA_WEBRTC_ROLE_PUBLISHER) {
+        rc = rtc_open_publisher(created);
+    } else {
+        rc = rtc_add_player_tracks(created);
+    }
+    if (rc != TURBO_MEDIA_OK) goto cleanup;
     if (backend->create_answer(created->peer,
                                answer_sdp,
                                answer_sdp_capacity,
@@ -578,13 +572,13 @@ void turbo_media_webrtc_session_destroy(turbo_media_webrtc_session_t *session) {
     if (!session || session->closing) return;
 
     session->closing = 1;
-    if (session->peer && session->backend && session->backend->destroy) {
-        session->backend->destroy(session->peer);
-        session->peer = NULL;
-    }
     if (session->protocol_session) {
         turbo_media_server_protocol_session_close(session->protocol_session);
         session->protocol_session = NULL;
+    }
+    if (session->peer) {
+        session->backend->destroy(session->peer);
+        session->peer = NULL;
     }
     session->state = TURBO_MEDIA_WEBRTC_PEER_CLOSED;
     free(session);

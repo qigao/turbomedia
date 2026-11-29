@@ -262,7 +262,7 @@ typedef struct pipeline_hls_http_server {
 
 #ifdef TURBO_MEDIA_HAS_RTSP
 typedef struct pipeline_rtsp_publisher {
-    turbo_media_source_t *source;
+    turbo_media_protocol_session_t *session;
     const uint8_t *access_unit;
     size_t access_unit_size;
     int track_id;
@@ -616,12 +616,10 @@ static int pipeline_hls_http_server_start(
     return SALTS_OK;
 }
 
-static int capture_runtime_rtp(turbo_media_source_t *source,
-                               const turbo_media_frame_t *frame,
+static int capture_runtime_rtp(const turbo_media_frame_t *frame,
                                void *user_data) {
     runtime_rtp_capture_t *capture = (runtime_rtp_capture_t *)user_data;
     int index = frame->track_id == 10 ? 0 : frame->track_id == 20 ? 1 : -1;
-    (void)source;
     if (index < 0 || frame->size > sizeof(capture->packets[index]))
         return TURBO_MEDIA_ERR_INVALID;
     memcpy(capture->packets[index], frame->data, frame->size);
@@ -631,13 +629,43 @@ static int capture_runtime_rtp(turbo_media_source_t *source,
     return TURBO_MEDIA_OK;
 }
 
-static int count_runtime_packets(turbo_media_source_t *source,
-                                 const turbo_media_frame_t *frame, void *context) {
+static int count_runtime_packets(const turbo_media_frame_t *frame, void *context) {
     unsigned *count = context;
-    (void)source;
     (void)frame;
     ++*count;
     return TURBO_MEDIA_OK;
+}
+
+static turbo_media_server_runtime_t *pipeline_test_runtime_create(void) {
+    const turbo_media_server_config_t config = {
+        .max_sources = 8,
+        .source_config = {.max_tracks = 8, .max_subscribers = 8, .gop_capacity = 128}
+    };
+    return turbo_media_server_runtime_create(&config);
+}
+
+static int pipeline_test_open_publisher(turbo_media_server_runtime_t *runtime,
+    const turbo_media_source_key_t *key, const turbo_media_track_info_t *tracks,
+    size_t count, turbo_media_protocol_session_t **session) {
+    const turbo_media_protocol_session_config_t config = {
+        .protocol = TURBO_MEDIA_PROTOCOL_RTSP,
+        .role = TURBO_MEDIA_PROTOCOL_ROLE_PUBLISHER,
+        .key = *key, .tracks = tracks, .track_count = count
+    };
+    return turbo_media_server_protocol_session_open(runtime, &config, session);
+}
+
+static int pipeline_test_open_player(turbo_media_server_runtime_t *runtime,
+    const turbo_media_source_key_t *key, uint32_t generation,
+    turbo_media_frame_cb callback, void *context,
+    turbo_media_protocol_session_t **session) {
+    const turbo_media_protocol_session_config_t config = {
+        .protocol = TURBO_MEDIA_PROTOCOL_RTSP,
+        .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER,
+        .key = *key, .source_generation = generation,
+        .callback = callback, .callback_user_data = context
+    };
+    return turbo_media_server_protocol_session_open(runtime, &config, session);
 }
 
 static int make_rtp_packet(uint8_t *buffer,
@@ -765,7 +793,7 @@ static void publish_pipeline_rtsp_video(void *parameter) {
             frame.dts = timestamp;
             frame.duration = PIPELINE_RTSP_TIMESTAMP_STEP;
             frame.is_keyframe = keyframe;
-            if (turbo_media_source_publish(publisher->source, &frame) !=
+            if (turbo_media_server_protocol_session_publish(publisher->session, &frame) !=
                 TURBO_MEDIA_OK) {
                 publisher->failed = 1;
                 publisher->done = 1;
@@ -2080,8 +2108,7 @@ suite("turbo_media_pipeline") {
                 YAML_CAPACITY = 2048,
                 H264_ACCESS_UNIT_CAPACITY = 4096,
                 SOURCE_CAPACITY = 2,
-                GOP_CAPACITY = 4,
-                RTP_CHANNEL_COUNT = 2
+                GOP_CAPACITY = 4
             };
             char yaml[YAML_CAPACITY];
             uint8_t h264_access_unit[H264_ACCESS_UNIT_CAPACITY];
@@ -2089,9 +2116,9 @@ suite("turbo_media_pipeline") {
             turbo_media_server_config_t server_config;
             turbo_media_server_runtime_t *runtime = NULL;
             turbo_media_source_key_t source_key;
-            turbo_media_source_t *source = NULL;
+            turbo_media_protocol_session_t *source_publisher = NULL;
             turbo_media_track_info_t track;
-            turbo_media_source_stats_t source_stats;
+            turbo_media_server_stats_t source_stats;
             turbo_rtsp_server_config_t rtsp_config;
             turbo_media_rtsp_server_adapter_config_t adapter_config;
             turbo_media_rtsp_server_adapter_t *adapter = NULL;
@@ -2134,12 +2161,7 @@ suite("turbo_media_pipeline") {
             check_equal(turbo_media_source_key_init(
                             &source_key, "default", "live", "cam"),
                         TURBO_MEDIA_OK);
-            check_equal(turbo_media_server_runtime_get_or_create_source(
-                            runtime, &source_key, &source),
-                        TURBO_MEDIA_OK);
-            check_not_null(source);
-            if (!source) goto cleanup_local_rtsp;
-            track.track_id = -1;
+            track.track_id = 0;
             track.type = TURBO_MEDIA_TRACK_VIDEO;
             memcpy(track.codec_name, "H264", sizeof("H264"));
             track.payload_type = PIPELINE_RTSP_PAYLOAD_TYPE;
@@ -2147,16 +2169,18 @@ suite("turbo_media_pipeline") {
             track.width = 16;
             track.height = 16;
             track.framerate = 30;
-            check_equal(turbo_media_source_add_track(source, &track, &track_id),
+            check_equal(pipeline_test_open_publisher(
+                            runtime, &source_key, &track, 1, &source_publisher),
                         TURBO_MEDIA_OK);
-            check_equal(track_id, 0);
+            check_not_null(source_publisher);
+            if (!source_publisher) goto cleanup_local_rtsp;
+            track_id = track.track_id;
 
             rtsp_config.bind_host = "127.0.0.1";
             rtsp_config.port = PIPELINE_RTSP_E2E_PORT;
             rtsp_config.client_timeout_ms = PIPELINE_RTSP_CLIENT_TIMEOUT_MS;
             adapter_config.vhost = "default";
             adapter_config.session_id = "pipeline-rtsp-e2e";
-            adapter_config.default_rtp_channel_count = RTP_CHANNEL_COUNT;
             adapter_config.replay_cached = 0;
             adapter = turbo_media_server_rtsp_adapter_create(
                 runtime, &rtsp_config, &adapter_config);
@@ -2204,21 +2228,21 @@ suite("turbo_media_pipeline") {
             thread_started = 1;
 
             for (wait_count = 0; wait_count < WAIT_LIMIT; ++wait_count) {
-                check_equal(turbo_media_source_get_stats(source, &source_stats),
+                check_equal(turbo_media_server_runtime_get_stats(runtime, &source_stats),
                             TURBO_MEDIA_OK);
-                if (source_stats.subscriber_count > 0 ||
+                if ((source_stats.subscriptions_created - source_stats.subscriptions_removed) > 0 ||
                     atomic_load_explicit(&execution.done, memory_order_acquire))
                     break;
                 sleep_ms(1);
             }
             if (atomic_load_explicit(&execution.done, memory_order_acquire) &&
-                source_stats.subscriber_count == 0)
+                (source_stats.subscriptions_created - source_stats.subscriptions_removed) == 0)
                 fprintf(stderr, "local RTSP prepare failed: %s\n",
                         execution.error.message);
-            check_equal((int)source_stats.subscriber_count, 1);
-            if (source_stats.subscriber_count == 0) goto cleanup_local_rtsp;
+            check_equal((int)(source_stats.subscriptions_created - source_stats.subscriptions_removed), 1);
+            if ((source_stats.subscriptions_created - source_stats.subscriptions_removed) == 0) goto cleanup_local_rtsp;
 
-            publisher.source = source;
+            publisher.session = source_publisher;
             publisher.access_unit = h264_access_unit;
             publisher.access_unit_size = h264_access_unit_size;
             publisher.track_id = track_id;
@@ -2264,6 +2288,7 @@ suite("turbo_media_pipeline") {
                 turbo_media_server_rtsp_adapter_destroy(adapter);
             }
             turbo_pipeline_destroy(pipeline);
+            if (source_publisher) turbo_media_server_protocol_session_close(source_publisher);
             turbo_media_server_runtime_destroy(runtime);
         }
 #endif
@@ -2293,8 +2318,9 @@ suite("turbo_media_pipeline") {
             static const uint8_t opus_payload[] = {0xf8, 0xff, 0xfe};
             turbo_media_server_runtime_t *runtime = NULL;
             turbo_pipeline_t *pipeline = NULL;
-            turbo_media_source_t *input_source = NULL;
-            turbo_media_source_t *output_source = NULL;
+            turbo_media_protocol_session_t *input_publisher = NULL;
+            turbo_media_track_metadata_t output_tracks[8];
+            turbo_media_source_description_t output_description = {0};
             turbo_media_source_key_t input_key;
             turbo_media_source_key_t output_key;
             turbo_media_track_info_t video;
@@ -2305,7 +2331,7 @@ suite("turbo_media_pipeline") {
             sync_thread_t thread = NULL;
             turbo_pipeline_error_t error;
             turbo_pipeline_stats_t stats;
-            uint64_t output_subscription = 0;
+            turbo_media_protocol_session_t *output_player = NULL;
             uint8_t h264_rtp[256];
             uint8_t opus_rtp[256];
             rtp_packet_t parsed;
@@ -2318,7 +2344,7 @@ suite("turbo_media_pipeline") {
             memset(&run_result, 0, sizeof(run_result));
             memset(&video, 0, sizeof(video));
             memset(&audio, 0, sizeof(audio));
-            runtime = turbo_media_server_runtime_create(NULL);
+            runtime = pipeline_test_runtime_create();
             check_not_null(runtime);
             if (!runtime) goto runtime_cleanup;
             check_equal(turbo_media_source_key_init(
@@ -2326,9 +2352,6 @@ suite("turbo_media_pipeline") {
                          TURBO_MEDIA_OK);
             check_equal(turbo_media_source_key_init(
                              &output_key, "default", "live", "whep"),
-                         TURBO_MEDIA_OK);
-            check_equal(turbo_media_server_runtime_get_or_create_source(
-                             runtime, &input_key, &input_source),
                          TURBO_MEDIA_OK);
             video.track_id = 10;
             video.type = TURBO_MEDIA_TRACK_VIDEO;
@@ -2342,10 +2365,9 @@ suite("turbo_media_pipeline") {
             audio.clock_rate = 48000;
             audio.sample_rate = 48000;
             audio.channels = 2;
-            check_equal(turbo_media_source_add_track(input_source, &video, NULL),
-                         TURBO_MEDIA_OK);
-            check_equal(turbo_media_source_add_track(input_source, &audio, NULL),
-                         TURBO_MEDIA_OK);
+            const turbo_media_track_info_t input_tracks[] = {video, audio};
+            check_equal(pipeline_test_open_publisher(runtime, &input_key, input_tracks,
+                2, &input_publisher), TURBO_MEDIA_OK);
 
             pipeline = turbo_pipeline_create_from_yaml(
                 yaml, sizeof(yaml) - 1u, &error);
@@ -2360,15 +2382,13 @@ suite("turbo_media_pipeline") {
                          TURBO_PIPELINE_OK);
             if (turbo_pipeline_state(pipeline) != TURBO_PIPELINE_STATE_PREPARED)
                 goto runtime_cleanup;
-            check_equal(turbo_media_server_runtime_find_source(
-                             runtime, &output_key, &output_source),
+            check_equal(turbo_media_server_runtime_describe_source(
+                             runtime, &output_key, output_tracks, 8, &output_description),
                          TURBO_MEDIA_OK);
-            check_not_null(output_source);
-            if (!output_source) goto runtime_cleanup;
-            check_equal(turbo_media_source_subscribe(
-                             output_source, capture_runtime_rtp, &capture, 0,
-                             &output_subscription),
-                         TURBO_MEDIA_OK);
+            if (!output_description.generation) goto runtime_cleanup;
+            check_equal(pipeline_test_open_player(runtime, &output_key,
+                output_description.generation, capture_runtime_rtp, &capture,
+                &output_player), TURBO_MEDIA_OK);
 
             run_result.pipeline = pipeline;
             check_equal(sync_thread_create(
@@ -2394,12 +2414,12 @@ suite("turbo_media_pipeline") {
             frame.track_id = 10;
             frame.data = h264_rtp;
             frame.size = (size_t)h264_size;
-            check_equal(turbo_media_source_publish(input_source, &frame),
+            check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame),
                          TURBO_MEDIA_OK);
             frame.track_id = 20;
             frame.data = opus_rtp;
             frame.size = (size_t)opus_size;
-            check_equal(turbo_media_source_publish(input_source, &frame),
+            check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame),
                          TURBO_MEDIA_OK);
             for (wait_count = 0;
                  wait_count < 1000 &&
@@ -2449,10 +2469,9 @@ suite("turbo_media_pipeline") {
                 (void)sync_thread_join(&thread);
                 sync_thread_destroy(&thread);
             }
-            if (output_source && output_subscription)
-                (void)turbo_media_source_unsubscribe(
-                    output_source, output_subscription);
+            if (output_player) turbo_media_server_protocol_session_close(output_player);
             turbo_pipeline_destroy(pipeline);
+            if (input_publisher) turbo_media_server_protocol_session_close(input_publisher);
             turbo_media_server_runtime_destroy(runtime);
         }
 
@@ -2485,19 +2504,20 @@ suite("turbo_media_pipeline") {
             turbo_codec_t *input_encoder = NULL;
             turbo_media_server_runtime_t *runtime = NULL;
             turbo_pipeline_t *pipeline = NULL;
-            turbo_media_source_t *input_source = NULL;
-            turbo_media_source_t *output_source = NULL;
+            turbo_media_protocol_session_t *input_publisher = NULL;
+            turbo_media_track_metadata_t output_tracks[8];
+            turbo_media_source_description_t output_description = {0};
             turbo_media_source_key_t input_key;
             turbo_media_source_key_t output_key;
             turbo_media_track_info_t audio;
-            turbo_media_track_info_t output_track;
+
             turbo_media_frame_t frame;
             runtime_rtp_capture_t capture;
             pipeline_run_result_t run_result;
             sync_thread_t thread = NULL;
             turbo_pipeline_error_t error;
             turbo_pipeline_stats_t stats;
-            uint64_t output_subscription = 0;
+            turbo_media_protocol_session_t *output_player = NULL;
             int16_t pcm[FRAME_SAMPLES * CHANNELS];
             uint8_t opus_payload[TURBO_CODEC_MAX_FRAME_SIZE];
             uint8_t rtp[2048];
@@ -2519,7 +2539,7 @@ suite("turbo_media_pipeline") {
             input_encoder = turbo_codec_create_encoder("opus", &codec_config);
             check_not_null(input_encoder);
             if (!input_encoder) goto transcode_cleanup;
-            runtime = turbo_media_server_runtime_create(NULL);
+            runtime = pipeline_test_runtime_create();
             check_not_null(runtime);
             if (!runtime) goto transcode_cleanup;
             check_equal(turbo_media_source_key_init(
@@ -2528,9 +2548,6 @@ suite("turbo_media_pipeline") {
             check_equal(turbo_media_source_key_init(
                              &output_key, "default", "live", "opus-out"),
                          TURBO_MEDIA_OK);
-            check_equal(turbo_media_server_runtime_get_or_create_source(
-                             runtime, &input_key, &input_source),
-                         TURBO_MEDIA_OK);
             audio.track_id = 20;
             audio.type = TURBO_MEDIA_TRACK_AUDIO;
             memcpy(audio.codec_name, "opus", sizeof("opus"));
@@ -2538,8 +2555,8 @@ suite("turbo_media_pipeline") {
             audio.clock_rate = SAMPLE_RATE;
             audio.sample_rate = SAMPLE_RATE;
             audio.channels = CHANNELS;
-            check_equal(turbo_media_source_add_track(input_source, &audio, NULL),
-                         TURBO_MEDIA_OK);
+            check_equal(pipeline_test_open_publisher(runtime, &input_key, &audio,
+                1, &input_publisher), TURBO_MEDIA_OK);
             pipeline = turbo_pipeline_create_from_yaml(
                 yaml, sizeof(yaml) - 1u, &error);
             if (!pipeline)
@@ -2558,22 +2575,19 @@ suite("turbo_media_pipeline") {
                         error.message);
                 goto transcode_cleanup;
             }
-            check_equal(turbo_media_server_runtime_find_source(
-                             runtime, &output_key, &output_source),
+            check_equal(turbo_media_server_runtime_describe_source(
+                             runtime, &output_key, output_tracks, 8, &output_description),
                          TURBO_MEDIA_OK);
-            check_not_null(output_source);
-            if (!output_source) goto transcode_cleanup;
-            check_equal(turbo_media_source_get_track_at(
-                             output_source, 0, &output_track),
-                         TURBO_MEDIA_OK);
+            if (!output_description.generation) goto transcode_cleanup;
+            check_equal(output_description.track_count, 1u);
+            const turbo_media_track_metadata_t output_track = output_tracks[0];
             check_true(strcmp(output_track.codec_name, "opus") == 0);
             check_equal(output_track.clock_rate, SAMPLE_RATE);
             check_equal(output_track.sample_rate, SAMPLE_RATE);
             check_equal(output_track.channels, CHANNELS);
-            check_equal(turbo_media_source_subscribe(
-                             output_source, capture_runtime_rtp, &capture, 0,
-                             &output_subscription),
-                         TURBO_MEDIA_OK);
+            check_equal(pipeline_test_open_player(runtime, &output_key,
+                output_description.generation, capture_runtime_rtp, &capture,
+                &output_player), TURBO_MEDIA_OK);
             run_result.pipeline = pipeline;
             check_equal(sync_thread_create(
                              &thread, run_pipeline_thread, &run_result),
@@ -2612,7 +2626,7 @@ suite("turbo_media_pipeline") {
                 frame.track_id = 20;
                 frame.data = rtp;
                 frame.size = (size_t)rtp_size;
-                check_equal(turbo_media_source_publish(input_source, &frame),
+                check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame),
                              TURBO_MEDIA_OK);
             }
             for (wait_count = 0;
@@ -2655,10 +2669,9 @@ suite("turbo_media_pipeline") {
                 (void)sync_thread_join(&thread);
                 sync_thread_destroy(&thread);
             }
-            if (output_source && output_subscription)
-                (void)turbo_media_source_unsubscribe(
-                    output_source, output_subscription);
+            if (output_player) turbo_media_server_protocol_session_close(output_player);
             turbo_pipeline_destroy(pipeline);
+            if (input_publisher) turbo_media_server_protocol_session_close(input_publisher);
             turbo_media_server_runtime_destroy(runtime);
             turbo_codec_destroy(input_encoder);
             turbo_codec_registry_shutdown();
@@ -2686,12 +2699,13 @@ suite("turbo_media_pipeline") {
             static const uint8_t input_extradata[] = {1, 2, 3, 4};
             turbo_media_server_runtime_t *runtime = NULL;
             turbo_pipeline_t *pipeline = NULL;
-            turbo_media_source_t *input_source = NULL;
-            turbo_media_source_t *output_source = NULL;
+            turbo_media_protocol_session_t *input_publisher = NULL;
+            turbo_media_track_metadata_t output_tracks[8];
+            turbo_media_source_description_t output_description = {0};
             turbo_media_source_key_t input_key;
             turbo_media_source_key_t output_key;
             turbo_media_track_info_t input_track;
-            turbo_media_track_info_t output_track;
+
             turbo_pipeline_error_t error;
 #ifdef TURBO_MEDIA_HAS_RTSP
             uint8_t access_unit[2048];
@@ -2702,7 +2716,7 @@ suite("turbo_media_pipeline") {
             int wait_count;
 #endif
 
-            runtime = turbo_media_server_runtime_create(NULL);
+            runtime = pipeline_test_runtime_create();
             check_not_null(runtime);
             if (!runtime) goto metadata_cleanup;
             check_equal(turbo_media_source_key_init(
@@ -2710,9 +2724,6 @@ suite("turbo_media_pipeline") {
                          TURBO_MEDIA_OK);
             check_equal(turbo_media_source_key_init(
                              &output_key, "default", "live", "video-out"),
-                         TURBO_MEDIA_OK);
-            check_equal(turbo_media_server_runtime_get_or_create_source(
-                             runtime, &input_key, &input_source),
                          TURBO_MEDIA_OK);
             memset(&input_track, 0, sizeof(input_track));
             input_track.track_id = 10;
@@ -2725,9 +2736,8 @@ suite("turbo_media_pipeline") {
             input_track.framerate = 60;
             input_track.extradata = input_extradata;
             input_track.extradata_size = sizeof(input_extradata);
-            check_equal(turbo_media_source_add_track(
-                             input_source, &input_track, NULL),
-                         TURBO_MEDIA_OK);
+            check_equal(pipeline_test_open_publisher(runtime, &input_key, &input_track,
+                1, &input_publisher), TURBO_MEDIA_OK);
             pipeline = turbo_pipeline_create_from_yaml(
                 yaml, sizeof(yaml) - 1u, &error);
             check_not_null(pipeline);
@@ -2743,26 +2753,24 @@ suite("turbo_media_pipeline") {
             if (turbo_pipeline_state(pipeline) !=
                 TURBO_PIPELINE_STATE_PREPARED)
                 goto metadata_cleanup;
-            check_equal(turbo_media_server_runtime_find_source(
-                             runtime, &output_key, &output_source),
+            check_equal(turbo_media_server_runtime_describe_source(
+                             runtime, &output_key, output_tracks, 8, &output_description),
                          TURBO_MEDIA_OK);
-            check_equal(turbo_media_source_get_track_at(
-                             output_source, 0, &output_track),
-                         TURBO_MEDIA_OK);
+            check_equal(output_description.track_count, 1u);
+            const turbo_media_track_metadata_t output_track = output_tracks[0];
             check_true(strcmp(output_track.codec_name, "H264") == 0);
             check_equal(output_track.payload_type, 96);
             check_equal(output_track.clock_rate, 90000);
             check_equal(output_track.width, 1280);
             check_equal(output_track.height, 720);
             check_equal(output_track.framerate, 30);
-            check_null(output_track.extradata);
             check_equal(output_track.extradata_size, 0);
 
 #ifdef TURBO_MEDIA_HAS_RTSP
             check_equal(encode_test_h264_access_unit(access_unit, &access_unit_size),
                         TURBO_CODEC_OK);
-            if (!input_source || !access_unit_size) goto metadata_cleanup;
-            publisher.source = input_source;
+            if (!input_publisher || !access_unit_size) goto metadata_cleanup;
+            publisher.session = input_publisher;
             publisher.access_unit = access_unit;
             publisher.access_unit_size = access_unit_size;
             publisher.track_id = input_track.track_id;
@@ -2789,6 +2797,7 @@ suite("turbo_media_pipeline") {
 
         metadata_cleanup:
             turbo_pipeline_destroy(pipeline);
+            if (input_publisher) turbo_media_server_protocol_session_close(input_publisher);
             turbo_media_server_runtime_destroy(runtime);
         }
 
@@ -2821,10 +2830,12 @@ suite("turbo_media_pipeline") {
                 .layers = layers, .layer_count = 2, .sources = &aux, .source_count = 1,
                 .memory_limit = 1024 * 1024
             };
-            turbo_media_server_runtime_t *runtime = turbo_media_server_runtime_create(NULL);
+            turbo_media_server_runtime_t *runtime = pipeline_test_runtime_create();
             turbo_pipeline_t *pipeline = NULL;
             turbo_pipeline_compositor_t *compositor = NULL;
-            turbo_media_source_t *input = NULL, *output = NULL;
+            turbo_media_protocol_session_t *input_publisher = NULL;
+            turbo_media_track_metadata_t output_track[8];
+            turbo_media_source_description_t output_description = {0};
             turbo_media_source_key_t key;
             turbo_media_track_info_t track = {
                 .track_id = 10, .type = TURBO_MEDIA_TRACK_VIDEO, .codec_name = "H264",
@@ -2841,10 +2852,9 @@ suite("turbo_media_pipeline") {
             if (!runtime) goto wrap_cleanup;
             check_equal(turbo_media_source_key_init(&key, "default", "live", "in"),
                         TURBO_MEDIA_OK);
-            check_equal(turbo_media_server_runtime_get_or_create_source(runtime, &key, &input),
+            check_equal(pipeline_test_open_publisher(runtime, &key, &track, 1, &input_publisher),
                         TURBO_MEDIA_OK);
-            if (!input) goto wrap_cleanup;
-            check_equal(turbo_media_source_add_track(input, &track, NULL), TURBO_MEDIA_OK);
+            if (!input_publisher) goto wrap_cleanup;
             pipeline = turbo_pipeline_create_from_yaml(yaml, sizeof(yaml) - 1u, &error);
             compositor = turbo_pipeline_compositor_create(&config, &error);
             check_not_null(pipeline);
@@ -2858,17 +2868,16 @@ suite("turbo_media_pipeline") {
             if (turbo_pipeline_state(pipeline) != TURBO_PIPELINE_STATE_PREPARED) goto wrap_cleanup;
             check_equal(turbo_media_source_key_init(&key, "default", "live", "out"),
                         TURBO_MEDIA_OK);
-            check_equal(turbo_media_server_runtime_find_source(runtime, &key, &output),
-                        TURBO_MEDIA_OK);
-            if (!output) goto wrap_cleanup;
-            check_equal(turbo_media_source_get_track_at(output, 0, &track), TURBO_MEDIA_OK);
-            check_equal(track.width, config.width);
-            check_equal(track.height, config.height);
+            check_equal(turbo_media_server_runtime_describe_source(
+                runtime, &key, output_track, 8, &output_description), TURBO_MEDIA_OK);
+            check_equal(output_description.track_count, 1u);
+            check_equal(output_track[0].width, config.width);
+            check_equal(output_track[0].height, config.height);
             int encoded = encode_test_h264_access_unit(access_unit, &access_unit_size);
             check_equal(encoded, TURBO_CODEC_OK);
             if (encoded != TURBO_CODEC_OK) goto wrap_cleanup;
             pipeline_rtsp_publisher_t publisher = {
-                .source = input, .access_unit = access_unit, .access_unit_size = access_unit_size,
+                .session = input_publisher, .access_unit = access_unit, .access_unit_size = access_unit_size,
                 .track_id = 10, .first_timestamp = UINT32_MAX - 1000
             };
             publish_pipeline_rtsp_video(&publisher);
@@ -2891,6 +2900,7 @@ suite("turbo_media_pipeline") {
         wrap_cleanup:
             turbo_pipeline_destroy(pipeline);
             check_equal(turbo_pipeline_compositor_destroy(compositor), TURBO_PIPELINE_OK);
+            if (input_publisher) turbo_media_server_protocol_session_close(input_publisher);
             turbo_media_server_runtime_destroy(runtime);
         }
 #endif
@@ -2910,7 +2920,7 @@ suite("turbo_media_pipeline") {
                 "  - { from: pay.out, to: sink.in }\n";
             static const uint8_t opus_payload[] = {0xf8, 0xff, 0xfe};
             turbo_media_server_runtime_t *runtime = NULL;
-            turbo_media_source_t *input_source = NULL;
+            turbo_media_protocol_session_t *input_publisher = NULL;
             turbo_media_source_key_t input_key;
             turbo_media_track_info_t audio;
             turbo_media_frame_t frame;
@@ -2918,20 +2928,19 @@ suite("turbo_media_pipeline") {
             turbo_pipeline_error_t error;
             uint8_t packet[64];
             int packet_size;
-            uint64_t observer_id = 0;
+            turbo_media_protocol_session_t *observer = NULL;
             unsigned delivered = 0;
-            turbo_media_source_stats_t source_stats;
+            turbo_media_track_metadata_t input_tracks[8];
+            turbo_media_source_description_t input_description;
+            turbo_media_server_stats_t source_stats;
             pipeline_run_result_t run_result = {0};
             sync_thread_t thread = NULL;
 
-            runtime = turbo_media_server_runtime_create(NULL);
+            runtime = pipeline_test_runtime_create();
             check_not_null(runtime);
             if (!runtime) goto backpressure_cleanup;
             check_equal(turbo_media_source_key_init(
                              &input_key, "default", "live", "input"),
-                         TURBO_MEDIA_OK);
-            check_equal(turbo_media_server_runtime_get_or_create_source(
-                             runtime, &input_key, &input_source),
                          TURBO_MEDIA_OK);
             memset(&audio, 0, sizeof(audio));
             audio.track_id = 0;
@@ -2941,8 +2950,8 @@ suite("turbo_media_pipeline") {
             audio.clock_rate = 48000;
             audio.sample_rate = 48000;
             audio.channels = 2;
-            check_equal(turbo_media_source_add_track(input_source, &audio, NULL),
-                         TURBO_MEDIA_OK);
+            check_equal(pipeline_test_open_publisher(runtime, &input_key, &audio,
+                1, &input_publisher), TURBO_MEDIA_OK);
             pipeline = turbo_pipeline_create_from_yaml(
                 yaml, sizeof(yaml) - 1u, &error);
             check_not_null(pipeline);
@@ -2954,8 +2963,11 @@ suite("turbo_media_pipeline") {
                          TURBO_PIPELINE_OK);
             if (turbo_pipeline_state(pipeline) != TURBO_PIPELINE_STATE_PREPARED)
                 goto backpressure_cleanup;
-            check_equal(turbo_media_source_subscribe(input_source, count_runtime_packets,
-                                                      &delivered, 0, &observer_id), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_runtime_describe_source(runtime, &input_key,
+                input_tracks, 8, &input_description), TURBO_MEDIA_OK);
+            check_equal(pipeline_test_open_player(runtime, &input_key,
+                input_description.generation, count_runtime_packets, &delivered,
+                &observer), TURBO_MEDIA_OK);
             packet_size = make_rtp_packet(
                 packet, sizeof(packet), 111, 1, 48000, 0x11223344u, 1,
                 opus_payload, sizeof(opus_payload));
@@ -2964,32 +2976,33 @@ suite("turbo_media_pipeline") {
             frame.track_id = 0;
             frame.data = packet;
             frame.size = (size_t)packet_size;
-            check_equal(turbo_media_source_publish(input_source, &frame),
+            check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame),
                          TURBO_MEDIA_OK);
             packet[3]++;
-            check_equal(turbo_media_source_publish(input_source, &frame),
+            check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame),
                          TURBO_MEDIA_ERR_FULL);
             run_result.pipeline = pipeline;
             check_equal(sync_thread_create(&thread, run_pipeline_thread, &run_result), 0);
             if (!thread) goto backpressure_cleanup;
             packet[3]++;
-            check_equal(turbo_media_source_publish(input_source, &frame), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame), TURBO_MEDIA_OK);
             check_equal(sync_thread_join(&thread), 0);
             sync_thread_destroy(&thread);
             check_equal(run_result.status, TURBO_PIPELINE_EBACKPRESSURE);
             check_equal(turbo_pipeline_state(pipeline),
                          TURBO_PIPELINE_STATE_FAILED);
-            check_equal(turbo_media_source_get_stats(input_source, &source_stats), TURBO_MEDIA_OK);
-            check_equal(source_stats.subscriber_count, 2u);
+            check_equal(turbo_media_server_runtime_get_stats(runtime, &source_stats), TURBO_MEDIA_OK);
+            check_equal((source_stats.subscriptions_created - source_stats.subscriptions_removed), 2u);
             check_equal(delivered, 2u);
             turbo_pipeline_destroy(pipeline);
             pipeline = NULL;
-            check_equal(turbo_media_source_get_stats(input_source, &source_stats), TURBO_MEDIA_OK);
-            check_equal(source_stats.subscriber_count, 1u);
+            check_equal(turbo_media_server_runtime_get_stats(runtime, &source_stats), TURBO_MEDIA_OK);
+            check_equal((source_stats.subscriptions_created - source_stats.subscriptions_removed), 1u);
 
         backpressure_cleanup:
             turbo_pipeline_destroy(pipeline);
-            if (observer_id) (void)turbo_media_source_unsubscribe(input_source, observer_id);
+            if (observer) turbo_media_server_protocol_session_close(observer);
+            if (input_publisher) turbo_media_server_protocol_session_close(input_publisher);
             turbo_media_server_runtime_destroy(runtime);
         }
 
@@ -3007,15 +3020,16 @@ suite("turbo_media_pipeline") {
                 "  - { from: depay.video, to: pay.video }\n"
                 "  - { from: pay.out, to: sink.in }\n";
             turbo_media_server_runtime_t *runtime = NULL;
-            turbo_media_source_t *input_source = NULL;
-            turbo_media_source_t *output_source = NULL;
+            turbo_media_protocol_session_t *input_publisher = NULL;
+            turbo_media_track_metadata_t output_tracks[8];
+            turbo_media_source_description_t output_description = {0};
             turbo_media_source_key_t input_key;
             turbo_media_source_key_t output_key;
             turbo_media_track_info_t video;
             turbo_pipeline_t *pipeline = NULL;
             turbo_pipeline_error_t error;
 
-            runtime = turbo_media_server_runtime_create(NULL);
+            runtime = pipeline_test_runtime_create();
             check_not_null(runtime);
             if (!runtime) goto rollback_cleanup;
             check_equal(turbo_media_source_key_init(
@@ -3024,17 +3038,14 @@ suite("turbo_media_pipeline") {
             check_equal(turbo_media_source_key_init(
                              &output_key, "default", "live", "output"),
                          TURBO_MEDIA_OK);
-            check_equal(turbo_media_server_runtime_get_or_create_source(
-                             runtime, &input_key, &input_source),
-                         TURBO_MEDIA_OK);
             memset(&video, 0, sizeof(video));
             video.track_id = 0;
             video.type = TURBO_MEDIA_TRACK_VIDEO;
             memcpy(video.codec_name, "VP8", sizeof("VP8"));
             video.payload_type = 96;
             video.clock_rate = 90000;
-            check_equal(turbo_media_source_add_track(input_source, &video, NULL),
-                         TURBO_MEDIA_OK);
+            check_equal(pipeline_test_open_publisher(runtime, &input_key, &video,
+                1, &input_publisher), TURBO_MEDIA_OK);
             pipeline = turbo_pipeline_create_from_yaml(
                 yaml, sizeof(yaml) - 1u, &error);
             check_not_null(pipeline);
@@ -3044,12 +3055,13 @@ suite("turbo_media_pipeline") {
                          TURBO_PIPELINE_OK);
             check_equal(turbo_pipeline_prepare(pipeline, &error),
                          TURBO_PIPELINE_ECONFIG);
-            check_equal(turbo_media_server_runtime_find_source(
-                             runtime, &output_key, &output_source),
+            check_equal(turbo_media_server_runtime_describe_source(
+                             runtime, &output_key, output_tracks, 8, &output_description),
                          TURBO_MEDIA_ERR_NOT_FOUND);
 
         rollback_cleanup:
             turbo_pipeline_destroy(pipeline);
+            if (input_publisher) turbo_media_server_protocol_session_close(input_publisher);
             turbo_media_server_runtime_destroy(runtime);
         }
     }

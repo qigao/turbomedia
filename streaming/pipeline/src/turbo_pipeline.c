@@ -51,6 +51,7 @@
 #define PIPELINE_RUNTIME_DEFAULT_ACCESS_UNIT_BYTES (2u * 1024u * 1024u)
 #define PIPELINE_RUNTIME_MAX_ACCESS_UNIT_BYTES (16u * 1024u * 1024u)
 #define PIPELINE_RUNTIME_TRACK_COUNT 2u
+#define PIPELINE_RUNTIME_INPUT_TRACK_CAPACITY 8u
 #define PIPELINE_H264_START_CODE_SIZE 4u
 
 typedef enum pipeline_execution_mode {
@@ -179,6 +180,7 @@ struct pipeline_runtime_track {
     int output_track_id;
     turbo_media_track_info_t input_info;
     turbo_media_track_info_t output_info;
+    uint8_t *input_extradata;
     void *decoder;
     void *encoder;
     uint32_t input_timestamp;
@@ -197,11 +199,10 @@ struct pipeline_runtime_track {
 
 typedef struct pipeline_runtime_rtp {
     turbo_media_server_runtime_t *server_runtime;
-    turbo_media_source_t *input_source;
-    turbo_media_source_t *output_source;
+    turbo_media_protocol_session_t *input_player;
+    turbo_media_protocol_session_t *output_publisher;
     turbo_media_source_key_t input_key;
     turbo_media_source_key_t output_key;
-    uint64_t subscription_id;
     pipeline_runtime_queue_entry_t *entries;
     uint8_t *packet_slots;
     size_t queue_capacity;
@@ -212,8 +213,6 @@ typedef struct pipeline_runtime_rtp {
     int replay_cached;
     int accepting;
     int sync_initialized;
-    int output_source_created;
-    int output_source_committed;
     atomic_int async_status;
     sync_mutex_t mutex;
     sync_cond_t available;
@@ -1475,7 +1474,8 @@ static int pipeline_runtime_encoded_packet(void *parameter,
     frame.size = (size_t)bytes;
     frame.pts = timestamp;
     frame.dts = timestamp;
-    rc = turbo_media_source_publish(pipeline->runtime_rtp.output_source, &frame);
+    rc = turbo_media_server_protocol_session_publish(
+        pipeline->runtime_rtp.output_publisher, &frame);
     if (rc != TURBO_MEDIA_OK) return rc;
     atomic_fetch_add_explicit(&pipeline->packets_written, 1, memory_order_relaxed);
     atomic_fetch_add_explicit(&pipeline->bytes_written,
@@ -1644,14 +1644,12 @@ static int pipeline_runtime_process_packet(turbo_pipeline_t *pipeline,
     return TURBO_MEDIA_OK;
 }
 
-static int pipeline_runtime_on_frame(turbo_media_source_t *source,
-                                     const turbo_media_frame_t *frame,
+static int pipeline_runtime_on_frame(const turbo_media_frame_t *frame,
                                      void *user_data) {
     turbo_pipeline_t *pipeline = (turbo_pipeline_t *)user_data;
     pipeline_runtime_rtp_t *runtime;
     pipeline_runtime_queue_entry_t *entry;
     uint8_t *slot;
-    (void)source;
     if (!pipeline || !frame || (frame->size > 0 && !frame->data))
         return TURBO_MEDIA_ERR_INVALID;
     runtime = &pipeline->runtime_rtp;
@@ -1695,7 +1693,6 @@ static int pipeline_runtime_track_prepare(turbo_pipeline_t *pipeline,
                                           turbo_pipeline_error_t *error) {
     struct rtp_payload_t handler;
     turbo_media_track_info_t output_info;
-    int output_track_id;
     int is_h264 = av_strcasecmp(info->codec_name, "H264") == 0;
     int is_opus = av_strcasecmp(info->codec_name, "opus") == 0;
     if (!is_h264 && !is_opus) {
@@ -1753,15 +1750,7 @@ static int pipeline_runtime_track_prepare(turbo_pipeline_t *pipeline,
                            info->codec_name);
         return 0;
     }
-    if (turbo_media_source_add_track(pipeline->runtime_rtp.output_source,
-                                     &track->output_info,
-                                     &output_track_id) != TURBO_MEDIA_OK) {
-        pipeline_error_set(error, TURBO_PIPELINE_ESTATE,
-                           pipeline->nodes[pipeline->sink_node].id,
-                           "cannot register output track %d", info->track_id);
-        return 0;
-    }
-    track->output_track_id = output_track_id;
+    track->output_track_id = track->output_info.track_id;
     track->configured = 1;
     return 1;
 }
@@ -1776,9 +1765,11 @@ static int pipeline_runtime_prepare(turbo_pipeline_t *pipeline,
     const pipeline_node_t *demux_node = &pipeline->nodes[pipeline->demux_node];
     const pipeline_node_t *mux_node = &pipeline->nodes[pipeline->mux_node];
     const pipeline_node_t *sink_node = &pipeline->nodes[pipeline->sink_node];
-    turbo_media_source_t *existing_output = NULL;
+    turbo_media_track_metadata_t metadata[PIPELINE_RUNTIME_INPUT_TRACK_CAPACITY];
+    turbo_media_source_description_t description;
+    turbo_media_track_info_t output_tracks[PIPELINE_RUNTIME_TRACK_COUNT];
+    size_t output_track_count = 0;
     size_t access_unit_capacity;
-    size_t track_count;
     size_t i;
     int audio_found = 0;
     int video_found = 0;
@@ -1829,33 +1820,14 @@ static int pipeline_runtime_prepare(turbo_pipeline_t *pipeline,
                            "Runtime input and output source keys must differ");
         return 0;
     }
-    rc = turbo_media_server_runtime_find_source(
-        runtime->server_runtime, &runtime->input_key, &runtime->input_source);
+    rc = turbo_media_server_runtime_describe_source(
+        runtime->server_runtime, &runtime->input_key, metadata,
+        PIPELINE_RUNTIME_INPUT_TRACK_CAPACITY, &description);
     if (rc != TURBO_MEDIA_OK) {
         pipeline_error_set(error, TURBO_PIPELINE_ESTATE, source_node->id,
-                           "Runtime input source does not exist");
+                           "cannot describe Runtime input source (%d)", rc);
         return 0;
     }
-    rc = turbo_media_server_runtime_find_source(
-        runtime->server_runtime, &runtime->output_key, &existing_output);
-    if (rc == TURBO_MEDIA_OK) {
-        pipeline_error_set(error, TURBO_PIPELINE_ESTATE, sink_node->id,
-                           "Runtime output source already exists");
-        return 0;
-    }
-    if (rc != TURBO_MEDIA_OK && rc != TURBO_MEDIA_ERR_NOT_FOUND) {
-        pipeline_error_set(error, TURBO_PIPELINE_ESTATE, sink_node->id,
-                           "cannot inspect Runtime output source");
-        return 0;
-    }
-    rc = turbo_media_server_runtime_get_or_create_source(
-        runtime->server_runtime, &runtime->output_key, &runtime->output_source);
-    if (rc != TURBO_MEDIA_OK) {
-        pipeline_error_set(error, TURBO_PIPELINE_ESTATE, sink_node->id,
-                           "cannot create Runtime output source");
-        return 0;
-    }
-    runtime->output_source_created = 1;
     runtime->entries = (pipeline_runtime_queue_entry_t *)calloc(
         runtime->queue_capacity, sizeof(*runtime->entries));
     if (runtime->queue_capacity > SIZE_MAX / runtime->max_packet_bytes) {
@@ -1879,16 +1851,16 @@ static int pipeline_runtime_prepare(turbo_pipeline_t *pipeline,
     }
     runtime->sync_initialized = 1;
     atomic_init(&runtime->async_status, TURBO_PIPELINE_OK);
-    track_count = turbo_media_source_track_count(runtime->input_source);
-    for (i = 0; i < track_count; ++i) {
-        turbo_media_track_info_t info;
+    for (i = 0; i < description.track_count; ++i) {
+        const turbo_media_track_metadata_t *meta = &metadata[i];
+        turbo_media_track_info_t info = {
+            .track_id = meta->track_id, .type = meta->type,
+            .payload_type = meta->payload_type, .clock_rate = meta->clock_rate,
+            .width = meta->width, .height = meta->height, .framerate = meta->framerate,
+            .sample_rate = meta->sample_rate, .channels = meta->channels
+        };
+        memcpy(info.codec_name, meta->codec_name, sizeof(info.codec_name));
         pipeline_runtime_track_t *track;
-        if (turbo_media_source_get_track_at(runtime->input_source, i, &info) !=
-            TURBO_MEDIA_OK) {
-            pipeline_error_set(error, TURBO_PIPELINE_ESTATE, source_node->id,
-                               "cannot read Runtime input track %zu", i);
-            return 0;
-        }
         if (info.type == TURBO_MEDIA_TRACK_AUDIO && pipeline->audio.configured) {
             if (audio_found) {
                 pipeline_error_set(error, TURBO_PIPELINE_ECONFIG, source_node->id,
@@ -1909,12 +1881,34 @@ static int pipeline_runtime_prepare(turbo_pipeline_t *pipeline,
         } else {
             continue;
         }
-        if (!pipeline_runtime_track_prepare(
-                pipeline, track,
-                info.type == TURBO_MEDIA_TRACK_AUDIO ? &pipeline->audio
-                                                     : &pipeline->video,
-                &info, access_unit_capacity, error))
-            return 0;
+        pipeline_branch_t *branch = info.type == TURBO_MEDIA_TRACK_AUDIO
+            ? &pipeline->audio : &pipeline->video;
+        uint8_t *extra = NULL;
+        if (branch->copy && meta->extradata_size) {
+            extra = malloc(meta->extradata_size);
+            if (!extra) {
+                pipeline_error_set(error, TURBO_PIPELINE_ENOMEM, source_node->id,
+                                   "cannot allocate codec private bytes");
+                return 0;
+            }
+            size_t written;
+            rc = turbo_media_server_runtime_copy_track_extradata(
+                runtime->server_runtime, &runtime->input_key, description.generation,
+                info.track_id, extra, meta->extradata_size, &written);
+            if (rc != TURBO_MEDIA_OK) {
+                free(extra);
+                pipeline_error_set(error, TURBO_PIPELINE_ESTATE, source_node->id,
+                                   "cannot copy Runtime track private bytes (%d)", rc);
+                return 0;
+            }
+            info.extradata = extra;
+            info.extradata_size = written;
+        }
+        const int prepared = pipeline_runtime_track_prepare(
+            pipeline, track, branch, &info, access_unit_capacity, error);
+        track->input_extradata = extra;
+        if (!prepared) return 0;
+        output_tracks[output_track_count++] = track->output_info;
     }
     if ((pipeline->audio.configured && !audio_found) ||
         (pipeline->video.configured && !video_found)) {
@@ -1922,17 +1916,34 @@ static int pipeline_runtime_prepare(turbo_pipeline_t *pipeline,
                            "Runtime input tracks do not match graph branches");
         return 0;
     }
+    const turbo_media_protocol_session_config_t publisher_config = {
+        .protocol = TURBO_MEDIA_PROTOCOL_PIPELINE,
+        .role = TURBO_MEDIA_PROTOCOL_ROLE_PUBLISHER, .key = runtime->output_key,
+        .tracks = output_tracks, .track_count = output_track_count
+    };
+    rc = turbo_media_server_protocol_session_open(
+        runtime->server_runtime, &publisher_config, &runtime->output_publisher);
+    if (rc != TURBO_MEDIA_OK) {
+        pipeline_error_set(error, TURBO_PIPELINE_ESTATE, sink_node->id,
+                           "cannot admit Runtime output publisher (%d)", rc);
+        return 0;
+    }
+    const turbo_media_protocol_session_config_t player_config = {
+        .protocol = TURBO_MEDIA_PROTOCOL_PIPELINE,
+        .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER, .key = runtime->input_key,
+        .source_generation = description.generation,
+        .callback = pipeline_runtime_on_frame, .callback_user_data = pipeline,
+        .replay_cached = runtime->replay_cached
+    };
     runtime->accepting = 1;
-    rc = turbo_media_source_subscribe(
-        runtime->input_source, pipeline_runtime_on_frame, pipeline,
-        runtime->replay_cached, &runtime->subscription_id);
+    rc = turbo_media_server_protocol_session_open(
+        runtime->server_runtime, &player_config, &runtime->input_player);
     if (rc != TURBO_MEDIA_OK) {
         runtime->accepting = 0;
         pipeline_error_set(error, TURBO_PIPELINE_ESTATE, source_node->id,
-                           "cannot subscribe to Runtime input source");
+                           "cannot admit Runtime input player (%d)", rc);
         return 0;
     }
-    runtime->output_source_committed = 1;
     return 1;
 }
 
@@ -1952,22 +1963,17 @@ static void pipeline_runtime_release(turbo_pipeline_t *pipeline) {
     runtime = &pipeline->runtime_rtp;
     server_runtime = runtime->server_runtime;
     pipeline_runtime_seal(runtime);
-    if (runtime->subscription_id && runtime->input_source) {
-        (void)turbo_media_source_unsubscribe(runtime->input_source,
-                                             runtime->subscription_id);
-        runtime->subscription_id = 0;
-    }
+    if (runtime->input_player)
+        turbo_media_server_protocol_session_close(runtime->input_player);
+    if (runtime->output_publisher)
+        turbo_media_server_protocol_session_close(runtime->output_publisher);
     for (i = 0; i < PIPELINE_RUNTIME_TRACK_COUNT; ++i) {
         pipeline_runtime_track_t *track = &runtime->tracks[i];
         if (track->decoder) rtp_payload_decode_destroy(track->decoder);
         if (track->encoder) rtp_payload_encode_destroy(track->encoder);
         free(track->packet_buffer);
         free(track->access_unit);
-    }
-    if (runtime->output_source_created &&
-        !runtime->output_source_committed && server_runtime) {
-        (void)turbo_media_server_runtime_remove_source(
-            server_runtime, &runtime->output_key);
+        free(track->input_extradata);
     }
     sync_cond_destroy(&runtime->available);
     sync_mutex_destroy(&runtime->mutex);

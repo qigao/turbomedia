@@ -27,7 +27,8 @@ typedef enum {
     TURBO_MEDIA_PROTOCOL_RTSP = 2,
     TURBO_MEDIA_PROTOCOL_HLS = 3,
     TURBO_MEDIA_PROTOCOL_HTTP_FLV = 4,
-    TURBO_MEDIA_PROTOCOL_WEBRTC = 5
+    TURBO_MEDIA_PROTOCOL_WEBRTC = 5,
+    TURBO_MEDIA_PROTOCOL_PIPELINE = 6
 } turbo_media_protocol_t;
 
 typedef enum {
@@ -75,6 +76,7 @@ typedef struct {
     int framerate;
     int sample_rate;
     int channels;
+    size_t extradata_size;
 } turbo_media_track_metadata_t;
 
 typedef struct {
@@ -101,6 +103,17 @@ TURBO_MEDIA_API int turbo_media_server_runtime_describe_source(
     turbo_media_track_metadata_t *tracks,
     size_t capacity,
     turbo_media_source_description_t *description);
+
+/* Copy private track bytes for the described generation into caller storage.
+ * No borrowed codec buffer leaves the runtime. */
+TURBO_MEDIA_API int turbo_media_server_runtime_copy_track_extradata(
+    turbo_media_server_runtime_t *runtime,
+    const turbo_media_source_key_t *key,
+    uint32_t generation,
+    int track_id,
+    uint8_t *buffer,
+    size_t capacity,
+    size_t *written);
 
 /* Copy one synchronized snapshot of the last completed owner updates.
  * This never traverses the live registry from an observer thread. */

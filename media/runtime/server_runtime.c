@@ -82,7 +82,8 @@ int turbo_media_server_runtime_describe_source(
             .track_id = info.track_id, .type = info.type,
             .payload_type = info.payload_type, .clock_rate = info.clock_rate,
             .width = info.width, .height = info.height, .framerate = info.framerate,
-            .sample_rate = info.sample_rate, .channels = info.channels
+            .sample_rate = info.sample_rate, .channels = info.channels,
+            .extradata_size = info.extradata_size
         };
         memcpy(tracks[i].codec_name, info.codec_name, sizeof(info.codec_name));
     }
@@ -90,6 +91,25 @@ int turbo_media_server_runtime_describe_source(
         .generation = turbo_media_source_generation(source),
         .track_count = count
     };
+    return TURBO_MEDIA_OK;
+}
+
+int turbo_media_server_runtime_copy_track_extradata(
+    turbo_media_server_runtime_t *runtime, const turbo_media_source_key_t *key,
+    uint32_t generation, int track_id, uint8_t *buffer, size_t capacity,
+    size_t *written) {
+    if (!runtime || !turbo_media_key_valid(key) || !generation || !written ||
+        (!buffer && capacity))
+        return TURBO_MEDIA_ERR_INVALID;
+    turbo_media_source_t *source = turbo_media_registry_find(runtime->registry, key);
+    if (!source || turbo_media_source_generation(source) != generation)
+        return TURBO_MEDIA_ERR_NOT_FOUND;
+    turbo_media_track_info_t info;
+    int rc = turbo_media_source_get_track(source, track_id, &info);
+    if (rc != TURBO_MEDIA_OK) return rc;
+    if (info.extradata_size > capacity) return TURBO_MEDIA_ERR_FULL;
+    if (info.extradata_size) memcpy(buffer, info.extradata, info.extradata_size);
+    *written = info.extradata_size;
     return TURBO_MEDIA_OK;
 }
 
@@ -171,7 +191,7 @@ int turbo_media_server_protocol_session_open(
     *session = NULL;
     if (!runtime || !config || !turbo_media_key_valid(&config->key) ||
         config->protocol < TURBO_MEDIA_PROTOCOL_RTMP ||
-        config->protocol > TURBO_MEDIA_PROTOCOL_WEBRTC ||
+        config->protocol > TURBO_MEDIA_PROTOCOL_PIPELINE ||
         (config->role != TURBO_MEDIA_PROTOCOL_ROLE_PUBLISHER &&
          config->role != TURBO_MEDIA_PROTOCOL_ROLE_PLAYER))
         return TURBO_MEDIA_ERR_INVALID;

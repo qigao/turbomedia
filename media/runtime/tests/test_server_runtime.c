@@ -249,6 +249,50 @@ suite("turbo_media_server_runtime") {
             turbo_media_server_runtime_destroy(runtime);
         }
 
+        it("copies codec private bytes for the exact described generation") {
+            turbo_media_server_config_t config = server_config();
+            turbo_media_server_runtime_t *runtime = turbo_media_server_runtime_create(&config);
+            turbo_media_source_key_t key;
+            turbo_media_track_info_t track = h264_track();
+            turbo_media_protocol_session_t *publisher = NULL, *replacement = NULL;
+            turbo_media_track_metadata_t metadata[1];
+            turbo_media_source_description_t first, next;
+            uint8_t extradata[] = {1, 2, 3, 4};
+            uint8_t copied[4] = {0};
+            size_t written = 0;
+            track.extradata = extradata;
+            track.extradata_size = sizeof(extradata);
+            check_equal(turbo_media_source_key_init(&key, "default", "live", "private"), TURBO_MEDIA_OK);
+            check_equal(publish_open(runtime, &key, TURBO_MEDIA_PROTOCOL_RTSP,
+                                     &track, 1, &publisher), TURBO_MEDIA_OK);
+            extradata[0] = 9;
+            check_equal(turbo_media_server_runtime_describe_source(
+                runtime, &key, metadata, 1, &first), TURBO_MEDIA_OK);
+            check_equal(metadata[0].extradata_size, sizeof(extradata));
+            check_equal(turbo_media_server_runtime_copy_track_extradata(runtime, &key,
+                first.generation, 0, copied, 3, &written), TURBO_MEDIA_ERR_FULL);
+            check_equal(written, 0u);
+            check_equal(copied[0], 0);
+            check_equal(turbo_media_server_runtime_copy_track_extradata(runtime, &key,
+                first.generation, 0, copied, sizeof(copied), &written), TURBO_MEDIA_OK);
+            check_equal(written, sizeof(copied));
+            check_equal(copied[0], 1);
+            check_equal(copied[3], 4);
+            turbo_media_server_protocol_session_close(publisher);
+            check_equal(publish_open(runtime, &key, TURBO_MEDIA_PROTOCOL_RTSP,
+                                     &track, 1, &replacement), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_runtime_describe_source(
+                runtime, &key, metadata, 1, &next), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_runtime_copy_track_extradata(runtime, &key,
+                first.generation, 0, copied, sizeof(copied), &written), TURBO_MEDIA_ERR_NOT_FOUND);
+            check_equal(copied[0], 1);
+            check_equal(turbo_media_server_runtime_copy_track_extradata(runtime, &key,
+                next.generation, 0, copied, sizeof(copied), &written), TURBO_MEDIA_OK);
+            check_equal(copied[0], 9);
+            turbo_media_server_protocol_session_close(replacement);
+            turbo_media_server_runtime_destroy(runtime);
+        }
+
         it("rejects a second key when the source capacity is full") {
             turbo_media_server_config_t config = server_config();
             config.max_sources = 1;

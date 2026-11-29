@@ -11,6 +11,13 @@ Tracks #281. This is a deliberate source/API/ABI cutover, not a compatibility mi
 - No public runtime get-or-create, borrowed source lookup, direct key-only publish/remove/subscribe methods, empty Server facade, count-only fabricated RTSP track API, or retained legacy aliases. Frame callbacks receive a borrowed frame, not a mutable registry source. The standalone source/registry API remains the actual source implementation, not a bridge to an old Runtime.
 - RTSP uses declared SDP tracks and exact control URI, not fabricated encoding names/track identities or a single-track URI fallback. Value metadata contains no borrowed codec private-data pointer.
 
+## In-tree caller migration
+
+- WebRTC collects the negotiated track set from the backend's synchronous offer processing before creating the publisher. WHEP describes a generation before negotiating send tracks and binds that same generation after connection. Unsubscribe before releasing the protocol backend.
+- Pipeline is a first-class Runtime protocol participant. The input is a generation-bound Player; its output is a Publisher admitted with the complete derived track set. Both are closed during pipeline destruction or failed preparation. The output must not survive its owning pipeline as an orphan. The existing bounded input packet queue and callback backpressure contract remain.
+- Metadata contains the codec-private byte count, never a borrowed pointer. Copy-only pipelines copy the bytes into their own storage through a generation-checked, bounded copy operation. Transcode output still has no inherited private bytes.
+- Existing pipeline and WebRTC fixtures use explicit capacities, real session admission, publish/subscribe and value metadata rather than direct source mutation.
+
 ## Owner contract and next gate (R1)
 
 R0 requires the caller to serialize session admission, descriptions, publish and close on one owner; only statistics may be read concurrently. Callbacks must not reenter mutation, and frame data is borrowed for the callback duration. All session handles must be closed and observers joined before runtime destruction. R0 is not a concurrent dispatcher implementation.
