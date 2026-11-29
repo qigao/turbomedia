@@ -11,6 +11,7 @@ on:
       - 'CMakeLists.txt'
       - '.github/actions/restore-native-sdks/**'
       - '.github/actions/setup-native-generators/**'
+      - '.github/actions/build-instrumented-ffmpeg/**'
       - '.github/workflows/streamgraph-rtsp-installed-provider-internal-codec.yml'
   push:
     branches: [master]
@@ -23,6 +24,7 @@ on:
       - 'CMakeLists.txt'
       - '.github/actions/restore-native-sdks/**'
       - '.github/actions/setup-native-generators/**'
+      - '.github/actions/build-instrumented-ffmpeg/**'
       - '.github/workflows/streamgraph-rtsp-installed-provider-internal-codec.yml'
   workflow_dispatch:
 
@@ -62,37 +64,9 @@ jobs:
         with:
           path: ~/.cache/ccache
           key: rtsp-ffmpeg-6.1.1-${{ matrix.mode }}-${{ hashFiles('streamgraph/adapters/ffmpeg/tests/instrumented/patch_ffmpeg_send.py') }}
-      - name: Build exact pinned FFmpeg 6.1.1 with gate INSIDE avcodec_send_packet
-        shell: bash
-        run: |
-          set -euo pipefail
-          source_dir="$RUNNER_TEMP/ffmpeg-exact-src"
-          prefix="$RUNNER_TEMP/ffmpeg-instrumented"
-          # Annotated tag n6.1.1 resolves to this immutable release commit.
-          expected=e38092ef9395d7049f871ef4d5411eb410e283e0
-          git clone --depth 1 --branch n6.1.1 https://github.com/FFmpeg/FFmpeg "$source_dir"
-          test "$(git -C "$source_dir" rev-parse HEAD)" = "$expected"
-          python3 streamgraph/adapters/ffmpeg/tests/instrumented/patch_ffmpeg_send.py \
-            "$source_dir/libavcodec/decode.c"
-          (
-            cd "$source_dir"
-            ./configure \
-              --prefix="$prefix" --libdir="$prefix/lib" \
-              --cc='ccache clang' --disable-autodetect --disable-asm \
-              --disable-everything --enable-shared --disable-static \
-              --disable-programs --disable-doc --disable-network \
-              --disable-avdevice --disable-avfilter --disable-avformat \
-              --disable-postproc --disable-swresample --disable-swscale \
-              --enable-avcodec --enable-avutil --enable-pthreads \
-              --enable-decoder=mjpeg --enable-encoder=mjpeg \
-              --enable-decoder=mpeg2video --enable-encoder=mpeg2video
-            make -j4
-            make install
-          )
-          test -f "$prefix/lib/pkgconfig/libavcodec.pc"
-          nm -D --defined-only "$prefix/lib/libavcodec.so" | grep -q avcodec_tm_test_arm_send_packet
-          echo "TM_FF_INSTRUMENTED_PREFIX=$prefix" >> "$GITHUB_ENV"
-          echo "FFmpeg commit: $expected, deliberately patched test-only libavcodec" >> "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/build-instrumented-ffmpeg
+        with:
+          compiler: clang
       - name: Build real native RTSP and current ACE decoder tests
         shell: bash
         env:

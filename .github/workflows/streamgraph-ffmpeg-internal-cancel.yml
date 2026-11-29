@@ -2,6 +2,7 @@ name: StreamGraph instrumented FFmpeg in-send cancellation
 
 'on':
   push:
+    branches: [master]
     paths:
       - 'cmake/ci/sdk-lock.json'
       - 'cmake/ci/restore-split-sdks.py'
@@ -9,6 +10,8 @@ name: StreamGraph instrumented FFmpeg in-send cancellation
       - 'streamgraph/adapters/ffmpeg/**'
       - 'streamgraph/CMakeLists.txt'
       - 'streamgraph/tests/installed_salts/**'
+      - '.github/actions/restore-native-sdks/**'
+      - '.github/actions/build-instrumented-ffmpeg/**'
       - '.github/workflows/streamgraph-ffmpeg-internal-cancel.yml'
   pull_request:
     paths:
@@ -18,6 +21,8 @@ name: StreamGraph instrumented FFmpeg in-send cancellation
       - 'streamgraph/adapters/ffmpeg/**'
       - 'streamgraph/CMakeLists.txt'
       - 'streamgraph/tests/installed_salts/**'
+      - '.github/actions/restore-native-sdks/**'
+      - '.github/actions/build-instrumented-ffmpeg/**'
       - '.github/workflows/streamgraph-ffmpeg-internal-cancel.yml'
   workflow_dispatch:
 
@@ -46,37 +51,9 @@ jobs:
         with:
           path: ~/.cache/ccache
           key: linux-ffmpeg-6.1.1-insend-${{ hashFiles('streamgraph/adapters/ffmpeg/tests/instrumented/patch_ffmpeg_send.py') }}
-      - name: Build exact pinned FFmpeg 6.1.1 with gate INSIDE avcodec_send_packet
-        shell: bash
-        run: |
-          set -euo pipefail
-          source_dir="$RUNNER_TEMP/ffmpeg-exact-src"
-          prefix="$RUNNER_TEMP/ffmpeg-instrumented"
-          # Annotated tag n6.1.1 resolves to this immutable release commit.
-          expected=e38092ef9395d7049f871ef4d5411eb410e283e0
-          git clone --depth 1 --branch n6.1.1 https://github.com/FFmpeg/FFmpeg "$source_dir"
-          test "$(git -C "$source_dir" rev-parse HEAD)" = "$expected"
-          python3 streamgraph/adapters/ffmpeg/tests/instrumented/patch_ffmpeg_send.py \
-            "$source_dir/libavcodec/decode.c"
-          (
-            cd "$source_dir"
-            ./configure \
-              --prefix="$prefix" --libdir="$prefix/lib" \
-              --cc='ccache gcc' --disable-autodetect --disable-asm \
-              --disable-everything --enable-shared --disable-static \
-              --disable-programs --disable-doc --disable-network \
-              --disable-avdevice --disable-avfilter --disable-avformat \
-              --disable-postproc --disable-swresample --disable-swscale \
-              --enable-avcodec --enable-avutil --enable-pthreads \
-              --enable-decoder=mjpeg --enable-encoder=mjpeg \
-              --enable-decoder=mpeg2video --enable-encoder=mpeg2video
-            make -j4
-            make install
-          )
-          test -f "$prefix/lib/pkgconfig/libavcodec.pc"
-          nm -D --defined-only "$prefix/lib/libavcodec.so" | grep -q avcodec_tm_test_arm_send_packet
-          echo "TM_FF_INSTRUMENTED_PREFIX=$prefix" >> "$GITHUB_ENV"
-          echo "FFmpeg commit: $expected, deliberately patched test-only libavcodec" >> "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/build-instrumented-ffmpeg
+        with:
+          compiler: gcc
       - name: Compile and repeat the real in-function cancellation gate
         shell: bash
         run: |
@@ -101,15 +78,11 @@ jobs:
             --repeat until-fail:10 --no-tests=error --output-on-failure --timeout 60
           echo "10/10 in-libavcodec cancellation gate runs, pinned FFmpeg 6.1.1" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: ./.github/actions/restore-native-sdks
         with:
-          repository: qigao/vcpkg-cache
-          ref: ec58174a83d92c8423feeb9d4aac05219bb03424
-          path: build/ci-infrastructure/vcpkg-cache
-          persist-credentials: false
-      - name: Restore published Base, CMeta and CNet codec-qualification SDKs
-        shell: bash
-        run: python3 cmake/ci/restore-split-sdks.py linux-clang-x64 x64-linux --ace-codec-qualification
+          profile: linux-clang-x64
+          triplet: x64-linux
+          scope: ace-codec
       - name: Qualify current native CMeta DSO lease while inside libavcodec
         shell: bash
         run: |
