@@ -1,6 +1,9 @@
 #include "turbo_media_webrtc.h"
 #include "turbo_media_webrtc_backend.h"
 #include "turbo_pipeline.h"
+#include "turbo_peer_connection.h"
+#include <turbo_rtp_packet.h>
+#include <core/clock.h>
 #include <tinytest.h>
 #include <threads/threads.h>
 #include <stdatomic.h>
@@ -168,7 +171,7 @@ static int rtc_fake_start_track(turbo_media_webrtc_backend_track_t *track) {
 }
 
 static int rtc_fake_send_rtp(turbo_media_webrtc_backend_track_t *track,
-                             const uint8_t *packet,
+                             uint8_t *packet,
                              size_t packet_len) {
     if (!track || !packet || packet_len == 0 || rtc_fake.fail_send) return -1;
     rtc_fake.last_sent_track_id = track->info.track_id;
@@ -297,6 +300,61 @@ typedef struct {
 static void rtc_run_pipeline(void *parameter) {
     rtc_pipeline_run_t *run = (rtc_pipeline_run_t *)parameter;
     run->status = turbo_pipeline_run(run->pipeline, &run->error);
+}
+
+/* SDP is exchanged directly; actual media uses native ICE/DTLS/SRTP. */
+enum { RTC_RTSP_PORT = 20619, RTC_NATIVE_TIMEOUT_MS = 10000 };
+typedef struct {
+    atomic_int state;
+    atomic_uint packets;
+    unsigned bad_packet;
+    uint32_t timestamp;
+    uint8_t payload[2];
+} rtc_native_capture_t;
+
+static void rtc_native_state(turbo_peer_connection_t *peer,
+    turbo_peer_state_t state, void *context) {
+    (void)peer;
+    rtc_native_capture_t *capture = context;
+    atomic_store_explicit(&capture->state, (int)state, memory_order_release);
+}
+
+static void rtc_native_rtp(turbo_media_track_t *track, const uint8_t *packet,
+    size_t bytes, void *context) {
+    (void)track;
+    rtc_native_capture_t *capture = context;
+    if (atomic_load_explicit(&capture->packets, memory_order_relaxed)) return;
+    rtp_packet_t parsed;
+    if (rtp_packet_parse(&parsed, packet, bytes) != 0 ||
+        parsed.header.payload_type != 102u || parsed.header.marker != 1u ||
+        parsed.payload_len != sizeof(capture->payload)) {
+        capture->bad_packet = 1;
+    } else {
+        capture->timestamp = parsed.header.timestamp;
+        memcpy(capture->payload, parsed.payload, parsed.payload_len);
+    }
+    atomic_store_explicit(&capture->packets, 1u, memory_order_release);
+}
+
+static int rtc_native_wait(turbo_media_webrtc_session_t *session,
+    turbo_peer_connection_t *remote, rtc_native_capture_t *capture, int media) {
+    const uint64_t start = monotonic_ms();
+    do {
+        turbo_peer_connection_poll(remote);
+        const int rc = turbo_media_webrtc_session_pump(session);
+        if (rc != TURBO_MEDIA_OK) return rc;
+        const int state = atomic_load_explicit(&capture->state, memory_order_acquire);
+        const turbo_media_webrtc_peer_state_t server_state =
+            turbo_media_webrtc_session_state(session);
+        if (state == TURBO_PEER_STATE_FAILED || server_state == TURBO_MEDIA_WEBRTC_PEER_FAILED)
+            return TURBO_MEDIA_ERR_STATE;
+        if (state == TURBO_PEER_STATE_CONNECTED &&
+            server_state == TURBO_MEDIA_WEBRTC_PEER_CONNECTED &&
+            (!media || atomic_load_explicit(&capture->packets, memory_order_acquire)))
+            return TURBO_MEDIA_OK;
+        sleep_ms(1);
+    } while (monotonic_ms() - start < RTC_NATIVE_TIMEOUT_MS);
+    return TURBO_MEDIA_ERR_STATE;
 }
 
 suite("turbo_media_webrtc") {
@@ -843,60 +901,131 @@ suite("turbo_media_webrtc") {
             free(offer);
         }
 
-        it("maps a WHEP offer through the built-in PeerConnection backend") {
-            turbo_media_server_runtime_t *runtime = NULL;
-            turbo_media_protocol_session_t *publisher = NULL;
-            turbo_media_protocol_session_config_t publisher_config;
+        it("relays real RTSP PT 96 through native WHEP ICE DTLS SRTP as negotiated PT 102") {
+            static const char uri[] = "rtsp://127.0.0.1:20619/live/whep-production";
+            static const char sdp[] =
+                "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=rtsp-source\r\nt=0 0\r\n"
+                "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:trackID=0\r\n";
+            static const uint8_t rtp[] = {
+                0x80, 0xe0, 0, 1, 0, 1, 0x5f, 0x90, 1, 2, 3, 4, 0x65, 0x99
+            };
+            turbo_media_server_runtime_t *runtime = rtc_test_runtime_create();
+            turbo_media_rtsp_server_adapter_t *server = NULL;
+            turbo_rtsp_client_t *publisher = NULL;
+            turbo_peer_connection_t *remote = NULL;
             turbo_media_webrtc_session_t *session = NULL;
-            turbo_media_webrtc_session_config_t config;
-            turbo_media_track_info_t track = rtc_h264_track();
-            turbo_media_source_key_t key;
-            char answer[32768];
-            char *offer = NULL;
+            rtc_native_capture_t capture = {0};
+            atomic_init(&capture.state, TURBO_PEER_STATE_NEW);
+            atomic_init(&capture.packets, 0u);
+            const turbo_rtsp_server_config_t rtsp_config = {
+                .bind_host = "127.0.0.1", .port = RTC_RTSP_PORT,
+                .control_transport = TURBO_RTSP_CONTROL_TRANSPORT_TCP,
+                .connection_capacity = 2u, .send_queue_capacity = 8u,
+                .send_queue_bytes = 512u * 1024u,
+                .client_timeout_ms = 30000u
+            };
+            const turbo_media_rtsp_server_adapter_config_t adapter_config = {
+                .vhost = "default", .session_id = "native-whep"
+            };
+            const turbo_rtsp_client_config_t publisher_config = {
+                .host = "127.0.0.1", .port = RTC_RTSP_PORT,
+                .control_transport = TURBO_RTSP_CONTROL_TRANSPORT_TCP,
+                .timeout_ms = RTC_NATIVE_TIMEOUT_MS
+            };
+            const turbo_rtsp_push_announce_t announce = {
+                .uri = uri, .sdp = sdp, .sdp_len = sizeof(sdp) - 1u
+            };
+            const turbo_rtsp_push_track_t push = {
+                .control_uri = "rtsp://127.0.0.1:20619/live/whep-production/trackID=0",
+                .rtp_channel = 0u, .rtcp_channel = 1u
+            };
+            const turbo_peer_config_t remote_config = {
+                .allow_loopback = 1, .disable_datachannel = 1, .user_data = &capture
+            };
+            const turbo_peer_callbacks_t remote_callbacks = {.on_state_change = rtc_native_state};
+            const turbo_media_track_config_t receive_config = {
+                .type = TURBO_RTC_MEDIA_TRACK_VIDEO, .direction = TURBO_MEDIA_DIRECTION_RECVONLY,
+                .codec = TURBO_CODEC_H264,
+                .video = {.width = 16, .height = 16, .framerate = 30, .bitrate = 100000,
+                          .keyframe_interval = 30}
+            };
+            char offer[32768], answer[32768];
             size_t answer_length = 0;
+            turbo_media_source_key_t key;
+            turbo_media_track_metadata_t metadata[8];
+            turbo_media_source_description_t source = {0};
+            turbo_media_server_stats_t stats = {0};
+            int result = TURBO_MEDIA_ERR_STATE;
 
-            offer = rtc_real_h264_offer("recvonly");
-            check_not_null(offer);
-            track.payload_type = 96;
-            runtime = rtc_test_runtime_create();
-            check_not_null(runtime);
-            check_equal(turbo_media_source_key_init(
-                             &key, "default", "live", "whep-production"),
-                         TURBO_MEDIA_OK);
-            memset(&publisher_config, 0, sizeof(publisher_config));
-            publisher_config.protocol = TURBO_MEDIA_PROTOCOL_RTSP;
-            publisher_config.role = TURBO_MEDIA_PROTOCOL_ROLE_PUBLISHER;
-            publisher_config.key = key;
-            publisher_config.tracks = &track;
-            publisher_config.track_count = 1;
-            check_equal(turbo_media_server_protocol_session_open(
-                             runtime, &publisher_config, &publisher),
-                         TURBO_MEDIA_OK);
+            if (!runtime) goto native_whep_cleanup;
+            server = turbo_media_server_rtsp_adapter_create(runtime, &rtsp_config, &adapter_config);
+            if (!server || turbo_media_rtsp_server_adapter_start(server) != TURBO_MEDIA_OK)
+                goto native_whep_cleanup;
+            publisher = turbo_rtsp_client_create(&publisher_config);
+            if (!publisher || turbo_rtsp_client_connect(publisher) != 0 ||
+                turbo_rtsp_client_announce(publisher, &announce) != 0 ||
+                turbo_rtsp_client_setup_interleaved(publisher, &push) != 0 ||
+                turbo_rtsp_client_record(publisher) != 0) goto native_whep_cleanup;
+            if (turbo_media_source_key_init(&key, "default", "live", "whep-production") != TURBO_MEDIA_OK ||
+                turbo_media_server_runtime_describe_source(runtime, &key, metadata, 8u, &source) != TURBO_MEDIA_OK)
+                goto native_whep_cleanup;
+            check_equal(source.track_count, 1u);
+            check_equal(metadata[0].payload_type, 96);
+            check_equal(metadata[0].clock_rate, 90000);
 
-            memset(&config, 0, sizeof(config));
-            config.runtime = runtime;
-            config.role = TURBO_MEDIA_WEBRTC_ROLE_PLAYER;
-            config.resource_path = "/live/whep-production";
-            config.remote_offer_sdp = offer;
-            config.allow_loopback = 1;
-            check_equal(turbo_media_webrtc_session_create(
-                             &config, answer, sizeof(answer), &answer_length,
-                             &session),
-                         TURBO_MEDIA_OK);
-            check_not_null(session);
+            remote = turbo_peer_connection_create(&remote_config, &remote_callbacks);
+            if (!remote) goto native_whep_cleanup;
+            turbo_media_track_t *receive = turbo_peer_connection_add_track_ex(remote, &receive_config);
+            if (!receive) goto native_whep_cleanup;
+            turbo_media_track_set_user_data(receive, &capture);
+            turbo_media_track_on_rtp_packet(receive, rtc_native_rtp);
+            if (turbo_peer_connection_create_offer(remote, offer, sizeof(offer)) <= 0)
+                goto native_whep_cleanup;
+            const turbo_media_webrtc_session_config_t player = {
+                .runtime = runtime, .role = TURBO_MEDIA_WEBRTC_ROLE_PLAYER,
+                .resource_path = "/live/whep-production", .remote_offer_sdp = offer,
+                .allow_loopback = 1
+            };
+            if (turbo_media_webrtc_session_create(&player, answer, sizeof(answer), &answer_length,
+                    &session) != TURBO_MEDIA_OK || !session) goto native_whep_cleanup;
             check_greater(answer_length, 0);
             check_contains(answer, "a=sendonly");
             check_contains(answer, "a=mid:0");
             check_contains(answer, "a=rtpmap:102 H264/90000");
-            check_contains(answer, "a=fmtp:102 ");
             check_contains(answer, "profile-level-id=42e01f");
             check_contains(answer, "packetization-mode=1");
-            check_contains(answer, "level-asymmetry-allowed=1");
+            if (turbo_peer_connection_set_remote_description(remote, "answer", answer) != 0)
+                goto native_whep_cleanup;
+            if (rtc_native_wait(session, remote, &capture, 0) != TURBO_MEDIA_OK)
+                goto native_whep_cleanup;
+            if (turbo_rtsp_client_send_interleaved_frame(publisher, 0u, rtp, sizeof(rtp)) != 0 ||
+                rtc_native_wait(session, remote, &capture, 1) != TURBO_MEDIA_OK)
+                goto native_whep_cleanup;
+            if (turbo_rtsp_client_teardown(publisher) != 0)
+                goto native_whep_cleanup;
+            if (turbo_media_webrtc_session_pump(session) != TURBO_MEDIA_ERR_SOURCE_ENDED)
+                goto native_whep_cleanup;
+            check_equal(turbo_media_webrtc_session_state(session), TURBO_MEDIA_WEBRTC_PEER_CLOSED);
+            result = turbo_media_server_runtime_get_stats(runtime, &stats);
 
+        native_whep_cleanup:
             turbo_media_webrtc_session_destroy(session);
-            turbo_media_server_protocol_session_close(publisher);
+            if (remote) turbo_peer_connection_destroy(remote);
+            turbo_rtsp_client_destroy(publisher);
+            turbo_media_rtsp_server_adapter_destroy(server);
             turbo_media_server_runtime_destroy(runtime);
-            free(offer);
+            check_equal(result, TURBO_MEDIA_OK);
+            check_equal(atomic_load_explicit(&capture.packets, memory_order_acquire), 1u);
+            check_equal(capture.bad_packet, 0u);
+            check_equal(capture.timestamp, 90000u);
+            check_equal(capture.payload[0], 0x65u);
+            check_equal(capture.payload[1], 0x99u);
+            check_equal(stats.frames_published, 1u);
+            check_equal(stats.source_count, 0u);
+            check_equal(stats.subscriptions_created, 1u);
+            check_equal(stats.subscriptions_removed, 1u);
+            check_equal(stats.subscriptions_ended, 1u);
+            check_equal(stats.subscriptions_failed, 0u);
         }
     }
 }

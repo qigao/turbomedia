@@ -540,5 +540,5 @@ turbo_media_add_module_test(turbo_media_test_rtc_playback_sink test_rtc_playback
 if(TURBO_MEDIA_HAS_DESKTOP_SERVICES)
   turbo_media_add_module_test(turbo_media_test_webrtc test_webrtc.c
     TurboMedia::WebRTC TurboMedia::MediaRuntime TurboMedia::Pipeline
-    TurboMedia::Transport Salts::Core TurboMedia::RTC)
+    TurboMedia::ServerRTSP TurboMedia::Transport Salts::Core TurboMedia::RTC)
 endif()

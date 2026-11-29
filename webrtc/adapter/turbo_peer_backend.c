@@ -24,6 +24,7 @@ struct turbo_media_webrtc_backend_track_s {
     turbo_media_webrtc_backend_peer_t *peer;
     turbo_media_track_t *media_track;
     turbo_media_webrtc_backend_track_info_t info;
+    int source_payload_type; /* Per-source primary PT, before SDP negotiation. */
     int remote;
     int active;
 };
@@ -423,6 +424,7 @@ static int rtc_backend_add_send_track(
     if (!track) return -1;
     track->media_track = media_track;
     track->info = *info;
+    track->source_payload_type = info->payload_type;
     track->info.payload_type = negotiated_codec->payload_type;
     track->info.clock_rate = negotiated_codec->clock_rate;
     strncpy(track->info.codec_name,
@@ -500,13 +502,20 @@ static int rtc_backend_start_track(
 
 static int rtc_backend_send_rtp(
     turbo_media_webrtc_backend_track_t *track,
-    const uint8_t *packet,
+    uint8_t *packet,
     size_t packet_len) {
     if (!track || !track->active || track->remote || !track->media_track ||
-        !packet || packet_len > track->peer->max_rtp_packet_bytes ||
-        track->peer->failed) {
+        !packet || packet_len < 12u || packet_len > track->peer->max_rtp_packet_bytes ||
+        track->peer->failed || (packet[0] >> 6u) != 2u ||
+        (int)(packet[1] & 0x7fu) != track->source_payload_type) {
         return -1;
     }
+    /* RTP PT is scoped to a negotiated media leg, not the encoded codec.
+     * Rewrite only the admitted source's primary PT on the already-owned
+     * player copy. Do not relabel unknown auxiliary payloads as media.
+     * The canonical RTP send function owns parsing, SSRC, sequence and SRTP,
+     * and must still preserve explicit PT for its other raw-RTP callers. */
+    packet[1] = (uint8_t)((packet[1] & 0x80u) | (uint8_t)track->info.payload_type);
     return turbo_media_track_send_rtp_packet(
         track->media_track, packet, packet_len);
 }

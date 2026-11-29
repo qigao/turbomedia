@@ -72,8 +72,11 @@ typedef struct {
     int (*add_ice_candidate)(turbo_media_webrtc_backend_peer_t *peer,
                              const char *candidate);
     int (*start_track)(turbo_media_webrtc_backend_track_t *track);
+    /* Synchronous borrow of the player's private queued copy. The backend
+     * maps its source primary PT to the negotiated outbound PT in place.
+     * Never mutate a publisher buffer or retain this packet after return. */
     int (*send_rtp)(turbo_media_webrtc_backend_track_t *track,
-                    const uint8_t *packet,
+                    uint8_t *packet,
                     size_t packet_len);
     int (*pump)(turbo_media_webrtc_backend_peer_t *peer);
 } turbo_media_webrtc_backend_ops_t;
