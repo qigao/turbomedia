@@ -15,5 +15,5 @@ if(TURBO_MEDIA_HAS_DESKTOP_SERVICES)
   target_sources(turbo_media_runtime PRIVATE server_runtime.c)
   install(FILES include/turbo_media_server.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
   turbo_media_add_module_test(turbo_media_test_server_runtime tests/test_server_runtime.c
-    TurboMedia::MediaRuntime)
+    TurboMedia::MediaRuntime Salts::Core)
 endif()
