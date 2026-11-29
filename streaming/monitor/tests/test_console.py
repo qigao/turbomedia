@@ -116,7 +116,12 @@ def verify(console, fixture, web, work):
             assert status()[0]["acknowledged"]
 
             control.unlink()
-            recovered = wait_for(processes, all_live, "the recovering camera")
+
+            def fresh_recovery():
+                sources = all_live()
+                return sources if sources and sources[0]["preview"] > failed[0]["preview"] else None
+
+            recovered = wait_for(processes, fresh_recovery, "the recovering camera's new JPEG preview")
             assert recovered[0]["incident"] == incident
             assert recovered[0]["acknowledged"] and recovered[0]["recovered"] > failed[0]["opened"]
             assert recovered[0]["preview"] > failed[0]["preview"]
