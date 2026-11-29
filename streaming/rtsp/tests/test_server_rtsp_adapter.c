@@ -22,6 +22,8 @@ static turbo_media_server_config_t adapter_server_config(void) {
     turbo_media_server_config_t config;
     memset(&config, 0, sizeof(config));
     config.max_sources = 4;
+    config.command_capacity = 32;
+    config.max_frame_bytes = 1024u * 1024u;
     config.source_config.max_tracks = 8;
     config.source_config.max_subscribers = 4;
     config.source_config.gop_capacity = 4;

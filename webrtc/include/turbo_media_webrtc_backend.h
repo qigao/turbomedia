@@ -48,8 +48,6 @@ typedef struct {
     size_t turn_server_count;
     int allow_loopback;
     int accept_remote_tracks;
-    size_t event_queue_capacity;
-    size_t event_queue_max_bytes;
     size_t max_rtp_packet_bytes;
     turbo_media_webrtc_backend_state_cb on_state;
     turbo_media_webrtc_backend_ice_cb on_ice_candidate;

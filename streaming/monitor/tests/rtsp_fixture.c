@@ -101,7 +101,8 @@ int main(int argc, char **argv) {
         .bitrate = 200000, .keyframe_interval = 1, .threads = 1
     };
     const turbo_media_server_config_t server = {
-        .max_sources = CAMERAS, .source_config = {.max_tracks = 2, .max_subscribers = 4, .gop_capacity = 4}
+        .max_sources = CAMERAS, .command_capacity = 32, .max_frame_bytes = 65535,
+        .source_config = {.max_tracks = 2, .max_subscribers = 4, .gop_capacity = 4}
     };
     const turbo_rtsp_server_config_t rtsp = {
         .bind_host = "127.0.0.1", .port = port, .client_timeout_ms = 30000,

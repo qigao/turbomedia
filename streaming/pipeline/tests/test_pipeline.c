@@ -638,7 +638,7 @@ static int count_runtime_packets(const turbo_media_frame_t *frame, void *context
 
 static turbo_media_server_runtime_t *pipeline_test_runtime_create(void) {
     const turbo_media_server_config_t config = {
-        .max_sources = 8,
+        .max_sources = 8, .command_capacity = 32, .max_frame_bytes = 1024u * 1024u,
         .source_config = {.max_tracks = 8, .max_subscribers = 8, .gop_capacity = 128}
     };
     return turbo_media_server_runtime_create(&config);
@@ -663,7 +663,7 @@ static int pipeline_test_open_player(turbo_media_server_runtime_t *runtime,
         .protocol = TURBO_MEDIA_PROTOCOL_RTSP,
         .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER,
         .key = *key, .source_generation = generation,
-        .callback = callback, .callback_user_data = context
+        .enqueue = callback, .enqueue_context = context
     };
     return turbo_media_server_protocol_session_open(runtime, &config, session);
 }
@@ -2151,6 +2151,8 @@ suite("turbo_media_pipeline") {
             if (h264_access_unit_size == 0) goto cleanup_local_rtsp;
 
             server_config.max_sources = SOURCE_CAPACITY;
+            server_config.command_capacity = 32;
+            server_config.max_frame_bytes = 1024u * 1024u;
             server_config.source_config.max_tracks = SOURCE_CAPACITY;
             server_config.source_config.max_subscribers = SOURCE_CAPACITY;
             server_config.source_config.gop_capacity = GOP_CAPACITY;

@@ -57,8 +57,8 @@ typedef struct turbo_media_webrtc_session_config_s {
     const char *const *turn_servers;
     size_t turn_server_count;
     int allow_loopback;
-    size_t event_queue_capacity;
-    size_t event_queue_max_bytes;
+    size_t send_queue_capacity; /* Player only; zero uses production default. */
+    size_t send_queue_max_bytes; /* Includes the active send's payload. */
     size_t max_rtp_packet_bytes;
     int replay_cached;
     turbo_media_webrtc_ice_candidate_cb on_ice_candidate;
@@ -80,7 +80,9 @@ typedef struct turbo_media_webrtc_session_config_s {
  *         allocation failure; otherwise a TurboMedia state/resource error.
  *
  * The creating thread owns the session and must call
- * turbo_media_webrtc_session_pump() regularly. Destroy the result with
+ * turbo_media_webrtc_session_pump() regularly to deliver queued RTP packets.
+ * Publisher success means admission into the player queue; a later network
+ * send failure is reported on the player pump. Destroy the result with
  * turbo_media_webrtc_session_destroy().
  */
 TURBO_MEDIA_API int turbo_media_webrtc_session_create(

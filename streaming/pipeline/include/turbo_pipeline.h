@@ -90,10 +90,10 @@ TURBO_MEDIA_API turbo_pipeline_t *turbo_pipeline_create_from_yaml(
  * Bind the ServerRuntime used by media.runtime_source/runtime_sink nodes.
  *
  * The runtime is borrowed and must outlive the pipeline. Binding is accepted
- * only in CREATED state. Keep the referenced Runtime sources alive through
- * destruction. Serialize prepare and destroy with the Runtime owner that
- * manages source subscriptions. The input publisher may continue while run()
- * stops or fails. Quiesce it before destruction.
+ * only in CREATED state. Preparation and subscription closure are synchronous
+ * commands on the dedicated Runtime owner. The publisher may continue while
+ * run() stops or fails. Destruction closes both sessions before releasing
+ * the bounded input queue.
  */
 TURBO_MEDIA_API turbo_pipeline_status_t turbo_pipeline_bind_server_runtime(
     turbo_pipeline_t *pipeline,
@@ -165,8 +165,8 @@ TURBO_MEDIA_API turbo_pipeline_status_t turbo_pipeline_stats(
  *
  * Wait for run() and concurrent stop/state/stat calls to return before freeing
  * the pipeline. Calling destroy while it is running requests stop but does not
- * free it. In Runtime/RTP mode, destroy from the Runtime owner after quiescing
- * the input publisher. Destruction removes the input subscription.
+ * free it. In Runtime/RTP mode, destruction waits for input unsubscription
+ * and output publisher closure before freeing queue storage.
  */
 TURBO_MEDIA_API void turbo_pipeline_destroy(turbo_pipeline_t *pipeline);
 

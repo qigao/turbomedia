@@ -11,9 +11,18 @@
 #define TURBO_MEDIA_RTMP_AUDIO_TRACK_ID 1
 #define TURBO_MEDIA_RTSP_MAX_RUNTIME_CHANNELS 8
 
+typedef struct runtime_command runtime_command_t;
+
 struct turbo_media_server_runtime_s {
     turbo_media_server_config_t config;
     turbo_media_registry_t *registry;
+    sync_thread_t owner;
+    sync_mutex_t command_mutex;
+    sync_cond_t command_changed;
+    runtime_command_t **commands;
+    size_t command_head;
+    size_t command_count;
+    int stopping;
     sync_mutex_t stats_mutex;
     turbo_media_server_stats_t stats;
 };
@@ -27,33 +36,146 @@ struct turbo_media_protocol_session_s {
     uint64_t subscription_id;
 };
 
+typedef enum {
+    RUNTIME_DESCRIBE,
+    RUNTIME_COPY_EXTRADATA,
+    RUNTIME_OPEN,
+    RUNTIME_OPEN_RTMP_PLAYER,
+    RUNTIME_PUBLISH,
+    RUNTIME_CLOSE
+} runtime_command_kind_t;
+
+struct runtime_command {
+    runtime_command_kind_t kind;
+    int done;
+    int result;
+    union {
+        struct {
+            const turbo_media_source_key_t *key;
+            turbo_media_track_metadata_t *tracks;
+            size_t capacity;
+            turbo_media_source_description_t *description;
+        } describe;
+        struct {
+            const turbo_media_source_key_t *key;
+            uint32_t generation;
+            int track_id;
+            uint8_t *buffer;
+            size_t capacity;
+            size_t *written;
+        } extradata;
+        struct {
+            const turbo_media_protocol_session_config_t *config;
+            turbo_media_protocol_session_t **session;
+        } open;
+        struct {
+            turbo_media_protocol_session_t *session;
+            const turbo_media_frame_t *frame;
+        } publish;
+        turbo_media_protocol_session_t *close;
+    } args;
+};
+
+static int runtime_execute(turbo_media_server_runtime_t *runtime,
+                           runtime_command_t *command);
+
+static void runtime_owner_main(void *arg) {
+    turbo_media_server_runtime_t *runtime = arg;
+    sync_mutex_lock(&runtime->command_mutex);
+    for (;;) {
+        while (!runtime->command_count && !runtime->stopping)
+            sync_cond_wait(&runtime->command_changed, &runtime->command_mutex);
+        if (!runtime->command_count) break;
+        runtime_command_t *command = runtime->commands[runtime->command_head];
+        runtime->command_head = (runtime->command_head + 1) % runtime->config.command_capacity;
+        --runtime->command_count;
+        sync_cond_broadcast(&runtime->command_changed);
+        sync_mutex_unlock(&runtime->command_mutex);
+
+        /* Only this owner touches registry/source state. No queue mutex is
+         * held while an enqueue endpoint admits a frame. */
+        int result = runtime_execute(runtime, command);
+
+        sync_mutex_lock(&runtime->command_mutex);
+        command->result = result;
+        command->done = 1;
+        sync_cond_broadcast(&runtime->command_changed);
+    }
+    sync_mutex_unlock(&runtime->command_mutex);
+    turbo_media_registry_destroy(runtime->registry);
+}
+
+/* A stack command is borrowed until settlement. Data publication may reject
+ * a full queue; control operations wait for capacity (especially close).
+ * Runtime lifetime requires callers to join before destroy. */
+static int runtime_submit(turbo_media_server_runtime_t *runtime,
+                          runtime_command_t *command) {
+    sync_mutex_lock(&runtime->command_mutex);
+    while (runtime->command_count == runtime->config.command_capacity) {
+        if (command->kind == RUNTIME_PUBLISH) {
+            sync_mutex_unlock(&runtime->command_mutex);
+            return TURBO_MEDIA_ERR_FULL;
+        }
+        sync_cond_wait(&runtime->command_changed, &runtime->command_mutex);
+    }
+    const size_t tail = (runtime->command_head + runtime->command_count) %
+                        runtime->config.command_capacity;
+    runtime->commands[tail] = command;
+    ++runtime->command_count;
+    sync_cond_broadcast(&runtime->command_changed);
+    while (!command->done)
+        sync_cond_wait(&runtime->command_changed, &runtime->command_mutex);
+    const int result = command->result;
+    sync_mutex_unlock(&runtime->command_mutex);
+    return result;
+}
+
 turbo_media_server_runtime_t *turbo_media_server_runtime_create(
     const turbo_media_server_config_t *config) {
-    if (!config || !config->max_sources || !config->source_config.max_tracks ||
-        !config->source_config.max_subscribers || !config->source_config.gop_capacity)
+    if (!config || !config->max_sources || !config->command_capacity ||
+        !config->max_frame_bytes || !config->source_config.max_tracks ||
+        !config->source_config.max_subscribers || !config->source_config.gop_capacity ||
+        config->command_capacity > SIZE_MAX / sizeof(runtime_command_t *))
         return NULL;
 
     turbo_media_server_runtime_t *runtime = calloc(1, sizeof(*runtime));
     if (!runtime) return NULL;
     runtime->config = *config;
+    runtime->commands = calloc(config->command_capacity, sizeof(*runtime->commands));
+    if (!runtime->commands) goto fail;
     runtime->registry = turbo_media_registry_create(config->max_sources);
-    if (!runtime->registry) {
-        free(runtime);
-        return NULL;
-    }
+    if (!runtime->registry) goto fail;
     sync_mutex_init(&runtime->stats_mutex);
-    if (!runtime->stats_mutex) {
-        turbo_media_registry_destroy(runtime->registry);
-        free(runtime);
-        return NULL;
-    }
+    sync_mutex_init(&runtime->command_mutex);
+    sync_cond_init(&runtime->command_changed);
+    if (!runtime->stats_mutex || !runtime->command_mutex || !runtime->command_changed)
+        goto fail;
+    if (sync_thread_create(&runtime->owner, runtime_owner_main, runtime) != 0)
+        goto fail;
     return runtime;
+
+fail:
+    sync_cond_destroy(&runtime->command_changed);
+    sync_mutex_destroy(&runtime->command_mutex);
+    sync_mutex_destroy(&runtime->stats_mutex);
+    turbo_media_registry_destroy(runtime->registry);
+    free(runtime->commands);
+    free(runtime);
+    return NULL;
 }
 
 void turbo_media_server_runtime_destroy(turbo_media_server_runtime_t *runtime) {
     if (!runtime) return;
-    turbo_media_registry_destroy(runtime->registry);
+    sync_mutex_lock(&runtime->command_mutex);
+    runtime->stopping = 1;
+    sync_cond_broadcast(&runtime->command_changed);
+    sync_mutex_unlock(&runtime->command_mutex);
+    if (sync_thread_join(&runtime->owner) != 0) abort();
+    sync_thread_destroy(&runtime->owner);
+    sync_cond_destroy(&runtime->command_changed);
+    sync_mutex_destroy(&runtime->command_mutex);
     sync_mutex_destroy(&runtime->stats_mutex);
+    free(runtime->commands);
     free(runtime);
 }
 
@@ -61,7 +183,7 @@ void *turbo_media_server_runtime_user_data(const turbo_media_server_runtime_t *r
     return runtime->config.user_data;
 }
 
-int turbo_media_server_runtime_describe_source(
+static int runtime_describe_on_owner(
     turbo_media_server_runtime_t *runtime,
     const turbo_media_source_key_t *key,
     turbo_media_track_metadata_t *tracks,
@@ -94,7 +216,7 @@ int turbo_media_server_runtime_describe_source(
     return TURBO_MEDIA_OK;
 }
 
-int turbo_media_server_runtime_copy_track_extradata(
+static int runtime_copy_extradata_on_owner(
     turbo_media_server_runtime_t *runtime, const turbo_media_source_key_t *key,
     uint32_t generation, int track_id, uint8_t *buffer, size_t capacity,
     size_t *written) {
@@ -135,7 +257,7 @@ static int open_publisher(turbo_media_protocol_session_t *session,
                           const turbo_media_protocol_session_config_t *config) {
     turbo_media_server_runtime_t *runtime = session->runtime;
     if (config->source_generation != 0 || !config->tracks || !config->track_count ||
-        config->callback || config->replay_cached)
+        config->enqueue || config->replay_cached)
         return TURBO_MEDIA_ERR_INVALID;
     if (config->track_count > runtime->config.source_config.max_tracks)
         return TURBO_MEDIA_ERR_FULL;
@@ -147,8 +269,11 @@ static int open_publisher(turbo_media_protocol_session_t *session,
         turbo_media_source_create(&config->key, &runtime->config.source_config);
     if (!source) return TURBO_MEDIA_ERR_NOMEM;
     for (size_t i = 0; i < config->track_count; ++i) {
-        int rc = config->tracks[i].track_id < 0 ? TURBO_MEDIA_ERR_INVALID :
-            turbo_media_source_add_track(source, &config->tracks[i], NULL);
+        int rc;
+        if (config->tracks[i].track_id < 0) rc = TURBO_MEDIA_ERR_INVALID;
+        else if (config->tracks[i].extradata_size > runtime->config.max_frame_bytes)
+            rc = TURBO_MEDIA_ERR_FULL;
+        else rc = turbo_media_source_add_track(source, &config->tracks[i], NULL);
         if (rc != TURBO_MEDIA_OK) {
             turbo_media_source_destroy(source);
             return rc;
@@ -169,13 +294,13 @@ static int open_publisher(turbo_media_protocol_session_t *session,
 
 static int open_player(turbo_media_protocol_session_t *session,
                        const turbo_media_protocol_session_config_t *config) {
-    if (!config->source_generation || !config->callback || config->tracks || config->track_count)
+    if (!config->source_generation || !config->enqueue || config->tracks || config->track_count)
         return TURBO_MEDIA_ERR_INVALID;
     session->generation = config->source_generation;
     turbo_media_source_t *source = session_source(session);
     if (!source) return TURBO_MEDIA_ERR_NOT_FOUND;
-    int rc = turbo_media_source_subscribe(source, config->callback,
-                config->callback_user_data, config->replay_cached, &session->subscription_id);
+    int rc = turbo_media_source_subscribe(source, config->enqueue,
+                config->enqueue_context, config->replay_cached, &session->subscription_id);
     if (rc != TURBO_MEDIA_OK) return rc;
     sync_mutex_lock(&session->runtime->stats_mutex);
     session->runtime->stats.subscriptions_created++;
@@ -183,7 +308,7 @@ static int open_player(turbo_media_protocol_session_t *session,
     return TURBO_MEDIA_OK;
 }
 
-int turbo_media_server_protocol_session_open(
+static int runtime_open_on_owner(
     turbo_media_server_runtime_t *runtime,
     const turbo_media_protocol_session_config_t *config,
     turbo_media_protocol_session_t **session) {
@@ -212,7 +337,7 @@ int turbo_media_server_protocol_session_open(
     return TURBO_MEDIA_OK;
 }
 
-void turbo_media_server_protocol_session_close(turbo_media_protocol_session_t *session) {
+static void runtime_close_on_owner(turbo_media_protocol_session_t *session) {
     turbo_media_server_runtime_t *runtime = session->runtime;
     turbo_media_source_t *source = session_source(session);
     if (source) {
@@ -237,12 +362,14 @@ void turbo_media_server_protocol_session_close(turbo_media_protocol_session_t *s
     free(session);
 }
 
-int turbo_media_server_protocol_session_publish(
+static int runtime_publish_on_owner(
     turbo_media_protocol_session_t *session,
     const turbo_media_frame_t *frame) {
     if (!session || !frame) return TURBO_MEDIA_ERR_INVALID;
     if (session->role != TURBO_MEDIA_PROTOCOL_ROLE_PUBLISHER)
         return TURBO_MEDIA_ERR_STATE;
+    if (frame->size > session->runtime->config.max_frame_bytes)
+        return TURBO_MEDIA_ERR_FULL;
     turbo_media_source_t *source = session_source(session);
     if (!source) return TURBO_MEDIA_ERR_NOT_FOUND;
     int rc = turbo_media_source_publish(source, frame);
@@ -251,6 +378,91 @@ int turbo_media_server_protocol_session_publish(
     session->runtime->stats.frames_published++;
     sync_mutex_unlock(&session->runtime->stats_mutex);
     return TURBO_MEDIA_OK;
+}
+
+static int runtime_execute(turbo_media_server_runtime_t *runtime,
+                           runtime_command_t *command) {
+    switch (command->kind) {
+    case RUNTIME_DESCRIBE:
+        return runtime_describe_on_owner(runtime, command->args.describe.key,
+            command->args.describe.tracks, command->args.describe.capacity,
+            command->args.describe.description);
+    case RUNTIME_COPY_EXTRADATA:
+        return runtime_copy_extradata_on_owner(runtime, command->args.extradata.key,
+            command->args.extradata.generation, command->args.extradata.track_id,
+            command->args.extradata.buffer, command->args.extradata.capacity,
+            command->args.extradata.written);
+    case RUNTIME_OPEN:
+        return runtime_open_on_owner(runtime, command->args.open.config,
+                                     command->args.open.session);
+    case RUNTIME_OPEN_RTMP_PLAYER: {
+        turbo_media_protocol_session_config_t config = *command->args.open.config;
+        *command->args.open.session = NULL;
+        turbo_media_source_t *source = turbo_media_registry_find(runtime->registry, &config.key);
+        if (!source) return TURBO_MEDIA_ERR_NOT_FOUND;
+        config.source_generation = turbo_media_source_generation(source);
+        return runtime_open_on_owner(runtime, &config, command->args.open.session);
+    }
+    case RUNTIME_PUBLISH:
+        return runtime_publish_on_owner(command->args.publish.session,
+                                        command->args.publish.frame);
+    case RUNTIME_CLOSE:
+        runtime_close_on_owner(command->args.close);
+        return TURBO_MEDIA_OK;
+    }
+    abort();
+}
+
+int turbo_media_server_runtime_describe_source(
+    turbo_media_server_runtime_t *runtime, const turbo_media_source_key_t *key,
+    turbo_media_track_metadata_t *tracks, size_t capacity,
+    turbo_media_source_description_t *description) {
+    if (!runtime) return TURBO_MEDIA_ERR_INVALID;
+    runtime_command_t command = {
+        .kind = RUNTIME_DESCRIBE,
+        .args.describe = {key, tracks, capacity, description}
+    };
+    return runtime_submit(runtime, &command);
+}
+
+int turbo_media_server_runtime_copy_track_extradata(
+    turbo_media_server_runtime_t *runtime, const turbo_media_source_key_t *key,
+    uint32_t generation, int track_id, uint8_t *buffer, size_t capacity,
+    size_t *written) {
+    if (!runtime) return TURBO_MEDIA_ERR_INVALID;
+    runtime_command_t command = {
+        .kind = RUNTIME_COPY_EXTRADATA,
+        .args.extradata = {key, generation, track_id, buffer, capacity, written}
+    };
+    return runtime_submit(runtime, &command);
+}
+
+int turbo_media_server_protocol_session_open(
+    turbo_media_server_runtime_t *runtime,
+    const turbo_media_protocol_session_config_t *config,
+    turbo_media_protocol_session_t **session) {
+    if (!runtime) return TURBO_MEDIA_ERR_INVALID;
+    runtime_command_t command = {
+        .kind = RUNTIME_OPEN,
+        .args.open = {config, session}
+    };
+    return runtime_submit(runtime, &command);
+}
+
+int turbo_media_server_protocol_session_publish(
+    turbo_media_protocol_session_t *session, const turbo_media_frame_t *frame) {
+    if (!session) return TURBO_MEDIA_ERR_INVALID;
+    runtime_command_t command = {
+        .kind = RUNTIME_PUBLISH,
+        .args.publish = {session, frame}
+    };
+    return runtime_submit(session->runtime, &command);
+}
+
+void turbo_media_server_protocol_session_close(turbo_media_protocol_session_t *session) {
+    turbo_media_server_runtime_t *runtime = session->runtime;
+    runtime_command_t command = {.kind = RUNTIME_CLOSE, .args.close = session};
+    (void)runtime_submit(runtime, &command);
 }
 
 turbo_media_protocol_t turbo_media_server_protocol_session_protocol(
@@ -306,8 +518,8 @@ static int turbo_media_server_open_session_with_key(
     config.key = *key;
     config.tracks = tracks;
     config.track_count = track_count;
-    config.callback = callback;
-    config.callback_user_data = callback_user_data;
+    config.enqueue = callback;
+    config.enqueue_context = callback_user_data;
     config.replay_cached = replay_cached;
     config.source_generation = source_generation;
     return turbo_media_server_protocol_session_open(runtime, &config, session);
@@ -364,21 +576,16 @@ int turbo_media_server_rtmp_open_play(turbo_media_server_runtime_t *runtime,
     rc = turbo_media_server_rtmp_source_key(vhost, app, stream, &key);
     if (rc != TURBO_MEDIA_OK) return rc;
     if (!runtime || !session) return TURBO_MEDIA_ERR_INVALID;
-    *session = NULL;
-    turbo_media_source_t *source = turbo_media_registry_find(runtime->registry, &key);
-    if (!source) return TURBO_MEDIA_ERR_NOT_FOUND;
-
-    return turbo_media_server_open_session_with_key(runtime,
-                                                    TURBO_MEDIA_PROTOCOL_RTMP,
-                                                    TURBO_MEDIA_PROTOCOL_ROLE_PLAYER,
-                                                    &key,
-                                                    NULL,
-                                                    0,
-                                                    callback,
-                                                    callback_user_data,
-                                                    replay_cached,
-                                                    turbo_media_source_generation(source),
-                                                    session);
+    const turbo_media_protocol_session_config_t config = {
+        .protocol = TURBO_MEDIA_PROTOCOL_RTMP,
+        .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER, .key = key,
+        .enqueue = callback, .enqueue_context = callback_user_data,
+        .replay_cached = replay_cached
+    };
+    runtime_command_t command = {
+        .kind = RUNTIME_OPEN_RTMP_PLAYER, .args.open = {&config, session}
+    };
+    return runtime_submit(runtime, &command);
 }
 
 int turbo_media_server_rtmp_publish_video(turbo_media_protocol_session_t *session,

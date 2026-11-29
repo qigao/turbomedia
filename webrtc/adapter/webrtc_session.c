@@ -1,5 +1,6 @@
 #include "turbo_media_webrtc.h"
 #include "turbo_media_webrtc_backend.h"
+#include <threads/threads.h>
 
 #include <limits.h>
 #include <stdlib.h>
@@ -7,6 +8,20 @@
 
 #define TURBO_MEDIA_WEBRTC_MAX_TRACKS 8
 #define TURBO_MEDIA_WEBRTC_RTP_HEADER_SIZE 12
+
+enum {
+    RTC_DEFAULT_SEND_CAPACITY = 256,
+    RTC_MAX_SEND_CAPACITY = 4096,
+    RTC_DEFAULT_SEND_BYTES = 4 * 1024 * 1024,
+    RTC_MAX_SEND_BYTES = 64 * 1024 * 1024,
+    RTC_MAX_RTP_BYTES = 65535
+};
+
+typedef struct {
+    turbo_media_webrtc_backend_track_t *track;
+    uint8_t *data;
+    size_t size;
+} rtc_send_packet_t;
 
 typedef struct {
     turbo_media_webrtc_backend_track_t *track;
@@ -26,6 +41,17 @@ struct turbo_media_webrtc_session_s {
     int last_error;
     int replay_cached;
     uint32_t source_generation;
+    /* Only the media owner enqueues; only this session's owner pumps.
+     * The byte budget includes an in-flight send until it settles. */
+    sync_mutex_t send_mutex;
+    rtc_send_packet_t *send_queue;
+    size_t send_capacity;
+    size_t send_max_bytes;
+    size_t max_rtp_bytes;
+    size_t send_head;
+    size_t send_count;
+    size_t send_bytes;
+    int send_error;
     int closing;
     turbo_media_webrtc_ice_candidate_cb on_ice_candidate;
     turbo_media_webrtc_state_cb on_state;
@@ -295,22 +321,89 @@ static int rtc_open_publisher(turbo_media_webrtc_session_t *session) {
         session->runtime, &config, &session->protocol_session);
 }
 
-static int rtc_player_frame_cb(const turbo_media_frame_t *frame,
-                               void *user_data) {
-    turbo_media_webrtc_session_t *session = (turbo_media_webrtc_session_t *)user_data;
-    turbo_media_webrtc_track_binding_t *binding;
-    int rc;
-
-    if (!session || session->closing || !frame) return TURBO_MEDIA_ERR_STATE;
-    binding = rtc_find_binding_by_id(session, frame->track_id);
+static int rtc_enqueue_player_packet(const turbo_media_frame_t *frame, void *user_data) {
+    turbo_media_webrtc_session_t *session = user_data;
+    turbo_media_webrtc_track_binding_t *binding =
+        rtc_find_binding_by_id(session, frame->track_id);
     if (!binding) return TURBO_MEDIA_ERR_NOT_FOUND;
+    if (!frame->size || !frame->data) return TURBO_MEDIA_ERR_INVALID;
+    if (frame->size > session->max_rtp_bytes) return TURBO_MEDIA_ERR_FULL;
 
-    rc = session->backend->send_rtp(binding->track, frame->data, frame->size);
-    if (rc != 0) {
-        session->last_error = TURBO_MEDIA_ERR_STATE;
-        return TURBO_MEDIA_ERR_STATE;
+    sync_mutex_lock(&session->send_mutex);
+    if (session->send_error != TURBO_MEDIA_OK) {
+        const int rc = session->send_error;
+        sync_mutex_unlock(&session->send_mutex);
+        return rc;
+    }
+    if (session->send_count == session->send_capacity ||
+        frame->size > session->send_max_bytes - session->send_bytes) {
+        sync_mutex_unlock(&session->send_mutex);
+        return TURBO_MEDIA_ERR_FULL;
+    }
+    uint8_t *copy = malloc(frame->size);
+    if (!copy) {
+        sync_mutex_unlock(&session->send_mutex);
+        return TURBO_MEDIA_ERR_NOMEM;
+    }
+    memcpy(copy, frame->data, frame->size);
+    const size_t tail = (session->send_head + session->send_count) % session->send_capacity;
+    session->send_queue[tail] = (rtc_send_packet_t){binding->track, copy, frame->size};
+    ++session->send_count;
+    session->send_bytes += frame->size;
+    sync_mutex_unlock(&session->send_mutex);
+    return TURBO_MEDIA_OK;
+}
+
+/* Execute sends on the WebRTC owner only. A failed send is terminal, not a
+ * retry or an ambiguous failure retroactively attributed to the publisher. */
+static int rtc_drain_player_packets(turbo_media_webrtc_session_t *session) {
+    for (size_t i = 0; i < session->send_capacity; ++i) {
+        sync_mutex_lock(&session->send_mutex);
+        if (!session->send_count) {
+            sync_mutex_unlock(&session->send_mutex);
+            return TURBO_MEDIA_OK;
+        }
+        rtc_send_packet_t packet = session->send_queue[session->send_head];
+        session->send_head = (session->send_head + 1) % session->send_capacity;
+        --session->send_count;
+        sync_mutex_unlock(&session->send_mutex);
+
+        int rc = session->backend->send_rtp(packet.track, packet.data, packet.size);
+        free(packet.data);
+        sync_mutex_lock(&session->send_mutex);
+        session->send_bytes -= packet.size;
+        if (rc != 0) session->send_error = TURBO_MEDIA_ERR_STATE;
+        sync_mutex_unlock(&session->send_mutex);
+        if (rc != 0) return TURBO_MEDIA_ERR_STATE;
     }
     return TURBO_MEDIA_OK;
+}
+
+static int rtc_initialize_send_queue(turbo_media_webrtc_session_t *session,
+                                     const turbo_media_webrtc_session_config_t *config) {
+    session->send_capacity = config->send_queue_capacity
+        ? config->send_queue_capacity : RTC_DEFAULT_SEND_CAPACITY;
+    session->send_max_bytes = config->send_queue_max_bytes
+        ? config->send_queue_max_bytes : RTC_DEFAULT_SEND_BYTES;
+    if (session->send_capacity > RTC_MAX_SEND_CAPACITY ||
+        session->send_max_bytes > RTC_MAX_SEND_BYTES)
+        return TURBO_MEDIA_ERR_INVALID;
+    session->send_queue = calloc(session->send_capacity, sizeof(*session->send_queue));
+    if (!session->send_queue) return TURBO_MEDIA_ERR_NOMEM;
+    sync_mutex_init(&session->send_mutex);
+    if (!session->send_mutex) return TURBO_MEDIA_ERR_NOMEM;
+    return TURBO_MEDIA_OK;
+}
+
+static void rtc_release_send_queue(turbo_media_webrtc_session_t *session) {
+    /* Unsubscription has settled before this runs, so no producer can
+     * reference the queue. Cancel any unsent admissions; never replay them. */
+    for (size_t i = 0; i < session->send_count; ++i) {
+        const size_t index = (session->send_head + i) % session->send_capacity;
+        free(session->send_queue[index].data);
+    }
+    free(session->send_queue);
+    sync_mutex_destroy(&session->send_mutex);
 }
 
 static int rtc_open_player(turbo_media_webrtc_session_t *session) {
@@ -322,8 +415,8 @@ static int rtc_open_player(turbo_media_webrtc_session_t *session) {
     config.role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER;
     config.key = session->key;
     config.source_generation = session->source_generation;
-    config.callback = rtc_player_frame_cb;
-    config.callback_user_data = session;
+    config.enqueue = rtc_enqueue_player_packet;
+    config.enqueue_context = session;
     config.replay_cached = session->replay_cached;
     return turbo_media_server_protocol_session_open(
         session->runtime, &config, &session->protocol_session);
@@ -473,7 +566,10 @@ int turbo_media_webrtc_session_create_with_backend(
         !answer_sdp || answer_sdp_capacity == 0 || !session ||
         !rtc_backend_valid(backend) ||
         config->stun_server_count > (size_t)INT_MAX ||
-        config->turn_server_count > (size_t)INT_MAX) {
+        config->turn_server_count > (size_t)INT_MAX ||
+        config->max_rtp_packet_bytes > RTC_MAX_RTP_BYTES ||
+        (config->role == TURBO_MEDIA_WEBRTC_ROLE_PUBLISHER &&
+         (config->send_queue_capacity || config->send_queue_max_bytes))) {
         return TURBO_MEDIA_ERR_INVALID;
     }
 
@@ -490,6 +586,13 @@ int turbo_media_webrtc_session_create_with_backend(
     created->on_ice_candidate = config->on_ice_candidate;
     created->on_state = config->on_state;
     created->user_data = config->user_data;
+    created->max_rtp_bytes = config->max_rtp_packet_bytes
+        ? config->max_rtp_packet_bytes : RTC_MAX_RTP_BYTES;
+
+    if (created->role == TURBO_MEDIA_WEBRTC_ROLE_PLAYER) {
+        rc = rtc_initialize_send_queue(created, config);
+        if (rc != TURBO_MEDIA_OK) goto cleanup;
+    }
 
     rc = turbo_media_webrtc_source_key(config->default_vhost,
                                     config->resource_path,
@@ -505,9 +608,7 @@ int turbo_media_webrtc_session_create_with_backend(
     backend_config.allow_loopback = config->allow_loopback;
     backend_config.accept_remote_tracks =
         config->role == TURBO_MEDIA_WEBRTC_ROLE_PUBLISHER;
-    backend_config.event_queue_capacity = config->event_queue_capacity;
-    backend_config.event_queue_max_bytes = config->event_queue_max_bytes;
-    backend_config.max_rtp_packet_bytes = config->max_rtp_packet_bytes;
+    backend_config.max_rtp_packet_bytes = created->max_rtp_bytes;
     backend_config.on_state = rtc_backend_state;
     backend_config.on_ice_candidate = rtc_backend_ice_candidate;
     backend_config.on_remote_track = rtc_backend_remote_track;
@@ -580,6 +681,7 @@ void turbo_media_webrtc_session_destroy(turbo_media_webrtc_session_t *session) {
         session->backend->destroy(session->peer);
         session->peer = NULL;
     }
+    rtc_release_send_queue(session);
     session->state = TURBO_MEDIA_WEBRTC_PEER_CLOSED;
     free(session);
 }
@@ -609,7 +711,19 @@ int turbo_media_webrtc_session_pump(turbo_media_webrtc_session_t *session) {
         }
         return session->last_error;
     }
-    return session->last_error;
+    if (session->last_error != TURBO_MEDIA_OK) return session->last_error;
+    if (session->role == TURBO_MEDIA_WEBRTC_ROLE_PLAYER &&
+        session->state == TURBO_MEDIA_WEBRTC_PEER_CONNECTED) {
+        const int rc = rtc_drain_player_packets(session);
+        if (rc != TURBO_MEDIA_OK) {
+            session->last_error = rc;
+            session->state = TURBO_MEDIA_WEBRTC_PEER_FAILED;
+            if (session->on_state)
+                session->on_state(session, session->state, session->user_data);
+            return rc;
+        }
+    }
+    return TURBO_MEDIA_OK;
 }
 
 turbo_media_webrtc_peer_state_t turbo_media_webrtc_session_state(

@@ -10,11 +10,6 @@
 
 enum {
     RTC_BACKEND_MAX_TRACKS = SDP_MAX_MEDIA_SECTIONS,
-    RTC_BACKEND_DEFAULT_EVENT_CAPACITY = 256,
-    RTC_BACKEND_MAX_EVENT_CAPACITY = 4096,
-    RTC_BACKEND_DEFAULT_QUEUED_BYTES = 4 * 1024 * 1024,
-    RTC_BACKEND_MAX_QUEUED_BYTES = 64 * 1024 * 1024,
-    RTC_BACKEND_DEFAULT_RTP_PACKET_SIZE = 65535,
     RTC_BACKEND_MAX_RTP_PACKET_SIZE = 65535,
     RTC_BACKEND_DEFAULT_AUDIO_BITRATE = 64000,
     RTC_BACKEND_DEFAULT_AUDIO_FRAME_MS = 20,
@@ -261,9 +256,7 @@ static turbo_media_webrtc_backend_peer_t *rtc_backend_create(
     turbo_media_webrtc_backend_peer_t *peer;
     turbo_peer_config_t peer_config;
     turbo_peer_callbacks_t callbacks;
-    size_t event_capacity;
-    size_t queued_bytes;
-    size_t max_rtp_packet_bytes;
+
     size_t i;
 
     if (!config || !config->on_state || !config->on_ice_candidate ||
@@ -281,25 +274,14 @@ static turbo_media_webrtc_backend_peer_t *rtc_backend_create(
         if (!config->turn_servers[i]) return NULL;
     }
 
-    event_capacity = config->event_queue_capacity
-                         ? config->event_queue_capacity
-                         : RTC_BACKEND_DEFAULT_EVENT_CAPACITY;
-    queued_bytes = config->event_queue_max_bytes
-                       ? config->event_queue_max_bytes
-                       : RTC_BACKEND_DEFAULT_QUEUED_BYTES;
-    max_rtp_packet_bytes = config->max_rtp_packet_bytes
-                               ? config->max_rtp_packet_bytes
-                               : RTC_BACKEND_DEFAULT_RTP_PACKET_SIZE;
-    if (event_capacity > RTC_BACKEND_MAX_EVENT_CAPACITY ||
-        queued_bytes > RTC_BACKEND_MAX_QUEUED_BYTES ||
-        max_rtp_packet_bytes > RTC_BACKEND_MAX_RTP_PACKET_SIZE) {
+    if (!config->max_rtp_packet_bytes ||
+        config->max_rtp_packet_bytes > RTC_BACKEND_MAX_RTP_PACKET_SIZE)
         return NULL;
-    }
 
     peer = (turbo_media_webrtc_backend_peer_t *)calloc(1, sizeof(*peer));
     if (!peer) return NULL;
     peer->config = *config;
-    peer->max_rtp_packet_bytes = max_rtp_packet_bytes;
+    peer->max_rtp_packet_bytes = config->max_rtp_packet_bytes;
 
     memset(&peer_config, 0, sizeof(peer_config));
     peer_config.stun_servers = (const char **)config->stun_servers;
