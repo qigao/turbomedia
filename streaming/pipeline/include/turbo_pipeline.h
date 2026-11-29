@@ -136,12 +136,16 @@ TURBO_MEDIA_API turbo_pipeline_status_t turbo_pipeline_prepare(
  * The caller owns the running thread. Only turbo_pipeline_request_stop(),
  * turbo_pipeline_state() and turbo_pipeline_stats() may be called concurrently
  * with this function. A Runtime/RTP graph copies incoming RTP packets into a
- * bounded queue; a full queue is reported to both publisher and runner.
- * Runtime exit seals the input queue. The input subscription remains attached
- * until destroy() and ignores subsequent packets.
+ * bounded queue. An input queue rejection retires that subscription and
+ * wakes the runner with the original mapped error; the publisher still owns
+ * its source and other subscriptions. Every Runtime run exit settles input
+ * and output sessions before returning, including a stop before run.
+ * A source-end or stop fences new work but does not free a claimed frame.
+ * A processing error from already claimed work retains its original result.
  *
- * @return TURBO_PIPELINE_OK at EOF, TURBO_PIPELINE_ESTOPPED after cooperative
- *         cancellation, or a fatal processing error.
+ * @return TURBO_PIPELINE_OK at file EOF, TURBO_PIPELINE_ESTOPPED after
+ *         cooperative cancellation, TURBO_PIPELINE_ESOURCEENDED when a live
+ *         input generation ends, or a fatal processing error.
  */
 TURBO_MEDIA_API turbo_pipeline_status_t turbo_pipeline_run(
     turbo_pipeline_t *pipeline, turbo_pipeline_error_t *error);
