@@ -1,0 +1,46 @@
+name: Build pinned instrumented FFmpeg
+description: Build the exact test-only FFmpeg 6.1.1 decoder with an in-function cancellation gate.
+inputs:
+  compiler:
+    description: Explicit native C compiler, clang or gcc
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Build and verify the pinned cancellation fixture
+      shell: bash
+      env:
+        TM_FF_TEST_COMPILER: ${{ inputs.compiler }}
+      run: |
+        set -euo pipefail
+        case "$TM_FF_TEST_COMPILER" in
+          clang|gcc) ;;
+          *) echo "Unsupported FFmpeg fixture compiler: $TM_FF_TEST_COMPILER" >&2; exit 2 ;;
+        esac
+        source_dir="$RUNNER_TEMP/ffmpeg-exact-src"
+        prefix="$RUNNER_TEMP/ffmpeg-instrumented"
+        # Annotated tag n6.1.1 resolves to this immutable release commit.
+        expected=e38092ef9395d7049f871ef4d5411eb410e283e0
+        git clone --depth 1 --branch n6.1.1 https://github.com/FFmpeg/FFmpeg "$source_dir"
+        test "$(git -C "$source_dir" rev-parse HEAD)" = "$expected"
+        python3 streamgraph/adapters/ffmpeg/tests/instrumented/patch_ffmpeg_send.py \
+          "$source_dir/libavcodec/decode.c"
+        (
+          cd "$source_dir"
+          ./configure \
+            --prefix="$prefix" --libdir="$prefix/lib" \
+            --cc="ccache $TM_FF_TEST_COMPILER" --disable-autodetect --disable-asm \
+            --disable-everything --enable-shared --disable-static \
+            --disable-programs --disable-doc --disable-network \
+            --disable-avdevice --disable-avfilter --disable-avformat \
+            --disable-postproc --disable-swresample --disable-swscale \
+            --enable-avcodec --enable-avutil --enable-pthreads \
+            --enable-decoder=mjpeg --enable-encoder=mjpeg \
+            --enable-decoder=mpeg2video --enable-encoder=mpeg2video
+          make -j4
+          make install
+        )
+        test -f "$prefix/lib/pkgconfig/libavcodec.pc"
+        nm -D --defined-only "$prefix/lib/libavcodec.so" | grep -q avcodec_tm_test_arm_send_packet
+        echo "TM_FF_INSTRUMENTED_PREFIX=$prefix" >> "$GITHUB_ENV"
+        echo "FFmpeg commit: $expected, deliberately patched test-only libavcodec" >> "$GITHUB_STEP_SUMMARY"
