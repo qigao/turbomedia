@@ -462,15 +462,27 @@ TURBO_MEDIA_API turbo_rtsp_session_identity_t turbo_rtsp_session_capture(
 TURBO_MEDIA_API int turbo_rtsp_session_abort(
     const turbo_rtsp_session_identity_t *identity);
 
-/* Snapshot of the live TCP/KCP generation's local queue and actual
- * native admission pressure. Counts are cumulative for this generation;
- * they are admission rejections, not kernel completion errors. WebSocket
- * uses CHttp-owned accounting and returns SALTS_ENOTSUP. */
+/* Snapshot of a TCP/KCP generation's local FIFO and native admission
+ * pressure. Discarded counts describe records removed without native
+ * admission. The native logical-operation settlement fields apply to TCP:
+ * completed means local CNet success, not remote receipt; canceled/failed
+ * do not prove that no wire prefix reached the peer. KCP retains its own
+ * protocol settlement and leaves those fields zero. WS returns ENOTSUP.
+ * A previously captured identity can also read the final settled snapshot
+ * during on_session_close; after retirement it returns ENOENT. */
 typedef struct {
     size_t queued_records;
     size_t queued_bytes;
     uint64_t native_full;
     uint64_t native_busy;
+    uint64_t discarded_records;
+    uint64_t discarded_bytes;
+    size_t native_pending_records;
+    size_t native_pending_bytes;
+    uint64_t native_submitted;
+    uint64_t native_completed;
+    uint64_t native_canceled;
+    uint64_t native_failed;
 } turbo_rtsp_session_send_stats_t;
 
 TURBO_MEDIA_API int turbo_rtsp_session_get_send_stats(

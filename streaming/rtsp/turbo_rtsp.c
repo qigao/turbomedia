@@ -169,6 +169,12 @@ struct turbo_rtsp_session_s {
     size_t send_head, send_tail;
     size_t send_count, send_bytes;
     uint64_t native_full, native_busy;
+    uint64_t discarded_records, discarded_bytes;
+    uint64_t native_submitted, native_completed, native_canceled, native_failed;
+    struct {
+        cnet_operation operation;
+        size_t bytes;
+    } native_writes[TURBO_RTSP_NATIVE_SENDS_PER_PEER];
     char *pending;
     size_t pending_len;
     size_t pending_cap;
@@ -588,8 +594,49 @@ static void turbo_rtsp_server_pop_send_locked(turbo_rtsp_session_t *session) {
 }
 
 static void turbo_rtsp_server_discard_sends_locked(turbo_rtsp_session_t *session) {
+    session->discarded_records += session->send_count;
+    session->discarded_bytes += session->send_bytes;
     while (session->send_head)
         turbo_rtsp_server_pop_send_locked(session);
+}
+
+/* CNet guarantees exactly one terminal callback for every admitted logical
+ * write, before the connection terminal callback. This fixed ledger records
+ * identities, not payload ownership or a second transport queue. */
+static void turbo_rtsp_server_send_complete(void *user, const cnet_send_result *result) {
+    turbo_rtsp_session_t *session = user;
+    turbo_rtsp_server_t *server = session->server;
+    sync_mutex_lock(&server->mutex);
+    if (!session->active || result->connection.slot != session->connection.slot ||
+        result->connection.generation != session->connection.generation)
+        abort();
+    for (size_t i = 0; i < TURBO_RTSP_NATIVE_SENDS_PER_PEER; ++i) {
+        if (session->native_writes[i].operation.id != result->operation.id) continue;
+        if (!result->operation.id || session->native_writes[i].bytes != result->requested_bytes)
+            abort();
+        session->native_writes[i].operation = (cnet_operation){0};
+        session->native_writes[i].bytes = 0;
+        if (result->status == SALTS_OK) ++session->native_completed;
+        else if (result->status == SALTS_ECANCELED) ++session->native_canceled;
+        else ++session->native_failed;
+        sync_mutex_unlock(&server->mutex);
+        return;
+    }
+    abort(); /* Unowned or duplicate CNet terminal. */
+}
+
+static void turbo_rtsp_server_record_native_send_locked(
+    turbo_rtsp_session_t *session, cnet_operation operation, size_t bytes) {
+    if (!operation.id) abort();
+    for (size_t i = 0; i < TURBO_RTSP_NATIVE_SENDS_PER_PEER; ++i) {
+        if (!session->native_writes[i].operation.id) {
+            session->native_writes[i].operation = operation;
+            session->native_writes[i].bytes = bytes;
+            ++session->native_submitted;
+            return;
+        }
+    }
+    abort(); /* CNet's hard two-credit contract was violated. */
 }
 
 static int turbo_rtsp_session_aborting(turbo_rtsp_session_t *session) {
@@ -660,14 +707,28 @@ int turbo_rtsp_session_get_send_stats(const turbo_rtsp_session_identity_t *ident
     int status = SALTS_ENOENT;
     if (identity->slot <= server->connection_capacity) {
         const turbo_rtsp_session_t *session = &server->sessions[identity->slot - 1u];
-        if (session->active && session->generation == identity->generation) {
+        /* io_kind remains published only through terminal notification;
+         * active has already been cleared to fence sends and abort. */
+        if (session->io_kind != TURBO_RTSP_IO_NONE && session->generation == identity->generation) {
             if (session->io_kind == TURBO_RTSP_IO_WEBSOCKET) {
                 status = SALTS_ENOTSUP;
             } else {
                 *out = (turbo_rtsp_session_send_stats_t){
                     .queued_records = session->send_count, .queued_bytes = session->send_bytes,
-                    .native_full = session->native_full, .native_busy = session->native_busy
+                    .native_full = session->native_full, .native_busy = session->native_busy,
+                    .discarded_records = session->discarded_records,
+                    .discarded_bytes = session->discarded_bytes,
+                    .native_submitted = session->native_submitted,
+                    .native_completed = session->native_completed,
+                    .native_canceled = session->native_canceled,
+                    .native_failed = session->native_failed
                 };
+                for (size_t i = 0; i < TURBO_RTSP_NATIVE_SENDS_PER_PEER; ++i) {
+                    if (session->native_writes[i].operation.id) {
+                        ++out->native_pending_records;
+                        out->native_pending_bytes += session->native_writes[i].bytes;
+                    }
+                }
                 status = SALTS_OK;
             }
         }
@@ -1131,6 +1192,10 @@ static void turbo_rtsp_server_session_release(
         sync_mutex_unlock(&server->mutex);
         return;
     }
+    /* The CNet terminal observer follows every admitted write's terminal.
+     * Reusing the slot with a live callback receipt would violate ownership. */
+    for (size_t i = 0; i < TURBO_RTSP_NATIVE_SENDS_PER_PEER; ++i)
+        if (session->native_writes[i].operation.id) abort();
     session->active = 0;
     generation = session->generation;
     turbo_rtsp_server_discard_sends_locked(session);
@@ -1301,16 +1366,25 @@ static int turbo_rtsp_server_drain_sends(turbo_rtsp_server_t *server, size_t *pr
             sync_mutex_unlock(&server->mutex);
 
             int status;
+            cnet_operation operation = {0};
+            const size_t bytes = mem_buffer_used(command.buffer);
             if (session->io_kind == TURBO_RTSP_IO_STREAM) {
-                status = final
-                    ? cnet_send_buffer_and_close(&server->network, session->connection, command.buffer)
-                    : cnet_send_buffer(&server->network, session->connection, command.buffer);
+                mem_slice_t slice = mem_slice(command.buffer, 0u, bytes);
+                const cnet_send_options options = {
+                    .segments = &slice, .segment_count = 1u,
+                    .close_after_send = final != 0,
+                    .complete = turbo_rtsp_server_send_complete, .user = session
+                };
+                status = cnet_send(&server->network, session->connection, &options, &operation, NULL);
+                mem_slice_release(&slice);
             } else {
                 status = cnet_packet_send(&server->packet_endpoint, session->packet_session,
-                    mem_buffer_const_data(command.buffer), mem_buffer_used(command.buffer));
+                    mem_buffer_const_data(command.buffer), bytes);
             }
 
             sync_mutex_lock(&server->mutex);
+            if (status == SALTS_OK && session->io_kind == TURBO_RTSP_IO_STREAM)
+                turbo_rtsp_server_record_native_send_locked(session, operation, bytes);
             if (status == SALTS_EBUSY || status == SALTS_ENOBUFS) {
                 if (status == SALTS_ENOBUFS) ++session->native_full;
                 else ++session->native_busy;

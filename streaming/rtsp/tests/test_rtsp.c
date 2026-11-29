@@ -25,6 +25,7 @@ enum {
     RTSP_TEST_UDP_PORT = 20558,
     RTSP_TEST_RECONNECT_PORT = 20559,
     RTSP_TEST_PEER_QUEUE_PORT = 20616,
+    RTSP_TEST_STALLED_WRITE_PORT = 20617,
     RTSP_TEST_TIMEOUT_MS = 5000
 };
 
@@ -1216,6 +1217,200 @@ static int rtsp_cnet_poll_until_callback(cnet_client *owner,
     }
     return 1;
 }
+/* A real peer advertises a small TCP receive buffer and never submits
+ * receive demand. Healthy OPTIONS round trips drive the actual server owner.
+ * Only a sustained, observed native write ledger plus a nonempty FIFO can
+ * trigger abort. No sleep, fake completion or kernel-buffer-size estimate
+ * establishes success; a real canceled CNet terminal is mandatory. */
+typedef struct {
+    turbo_rtsp_session_t *slow;
+    turbo_rtsp_session_identity_t original, replacement;
+    _Atomic unsigned captured, closed;
+    turbo_rtsp_session_send_stats_t previous, at_abort, terminal;
+    unsigned stalled_visits;
+    int abort_submitted;
+    int error, abort_status, duplicate_status, terminal_status, stale_status, fresh_status;
+} rtsp_stalled_write_case_t;
+
+static int rtsp_stalled_write_options(turbo_rtsp_session_t *session,
+    const turbo_rtsp_request_t *request, turbo_rtsp_response_t *response, void *user) {
+    rtsp_stalled_write_case_t *test = user;
+    if (strcmp(request->uri, "rtsp://127.0.0.1/live/slow") == 0) {
+        test->slow = session;
+        test->original = turbo_rtsp_session_capture(session);
+        atomic_store_explicit(&test->captured, 1u, memory_order_release);
+    } else if (strcmp(request->uri, "rtsp://127.0.0.1/live/replacement") == 0) {
+        static const uint8_t fresh[] = {0x80, 0x60, 0, 7, 0x77};
+        test->replacement = turbo_rtsp_session_capture(session);
+        test->stale_status = turbo_rtsp_session_abort(&test->original);
+        test->fresh_status = turbo_rtsp_session_send_interleaved_frame(
+            session, 2u, fresh, sizeof(fresh));
+    } else if (test->slow && !test->abort_submitted && test->error == SALTS_OK) {
+        turbo_rtsp_session_send_stats_t now = {0};
+        test->error = turbo_rtsp_session_get_send_stats(&test->original, &now);
+        if (test->error != SALTS_OK) return turbo_rtsp_response_options(response, NULL);
+        if (now.native_pending_records == 2u && now.queued_records &&
+            now.native_full > test->previous.native_full &&
+            now.native_completed == test->previous.native_completed &&
+            now.native_submitted == test->previous.native_submitted) {
+            ++test->stalled_visits;
+        } else {
+            test->stalled_visits = 0u;
+        }
+        test->previous = now;
+        if (test->stalled_visits >= 8u) {
+            test->at_abort = now;
+            test->abort_submitted = 1;
+            test->abort_status = turbo_rtsp_session_abort(&test->original);
+            test->duplicate_status = turbo_rtsp_session_abort(&test->original);
+        } else {
+            static const uint8_t payload[60000] = {0x80, 0x60, 0, 1, [59999] = 0x66};
+            for (size_t i = 0; i < 3u; ++i) {
+                const int status = turbo_rtsp_session_send_interleaved_frame(
+                    test->slow, 2u, payload, sizeof(payload));
+                if (status == SALTS_ENOBUFS) break;
+                if (status != SALTS_OK) {
+                    test->error = status;
+                    break;
+                }
+            }
+        }
+    }
+    return turbo_rtsp_response_options(response, NULL);
+}
+
+static void rtsp_stalled_write_close(turbo_rtsp_session_t *session, void *user) {
+    rtsp_stalled_write_case_t *test = user;
+    if (session == test->slow) {
+        test->terminal_status = turbo_rtsp_session_get_send_stats(&test->original, &test->terminal);
+        test->slow = NULL;
+        atomic_fetch_add_explicit(&test->closed, 1u, memory_order_release);
+    }
+}
+
+static void rtsp_test_cancel_stalled_tcp_write(void) {
+    rtsp_stalled_write_case_t test = {0};
+    atomic_init(&test.captured, 0u);
+    atomic_init(&test.closed, 0u);
+    const turbo_rtsp_server_config_t config = {
+        .bind_host = "127.0.0.1", .port = RTSP_TEST_STALLED_WRITE_PORT,
+        .control_transport = TURBO_RTSP_CONTROL_TRANSPORT_TCP,
+        .connection_capacity = 2u, .send_queue_capacity = 8u,
+        .send_queue_bytes = 512u * 1024u, .peer_send_queue_capacity = 3u,
+        .peer_send_queue_bytes = 256u * 1024u, .client_timeout_ms = RTSP_TEST_TIMEOUT_MS
+    };
+    const turbo_rtsp_server_handlers_t handlers = {
+        .on_options = rtsp_stalled_write_options, .on_session_close = rtsp_stalled_write_close
+    };
+    turbo_rtsp_server_t *server = turbo_rtsp_server_create(&config, &handlers, &test);
+    cnet_client slow = {0};
+    rtsp_cnet_pending_fixture peer = {0};
+    turbo_rtsp_client_t *healthy = NULL, *replacement = NULL;
+    mem_buffer_t *request = NULL;
+    cnet_client_config cfg = rtsp_test_chttp_network(1u);
+    cnet_stream_socket_options socket_options = CNET_STREAM_SOCKET_OPTIONS_INIT;
+    socket_options.receive_buffer_bytes = 4096u;
+    const cnet_connect_options options = {
+        .uri = "tcp://127.0.0.1:20617",
+        .observer = {.on_state = rtsp_cnet_pending_state, .user = &peer}
+    };
+    static const char slow_request[] =
+        "OPTIONS rtsp://127.0.0.1/live/slow RTSP/1.0\r\nCSeq: 1\r\n\r\n";
+    static const char healthy_uri[] = "rtsp://127.0.0.1/live/healthy";
+    static const char replacement_uri[] = "rtsp://127.0.0.1/live/replacement";
+    int rc = SALTS_OK;
+    unsigned healthy_rounds = 0;
+    uint8_t channel = 0, received[16];
+    size_t bytes = 0;
+    int replacement_status = -1;
+    if (!server) { rc = SALTS_ENOMEM; goto stalled_cleanup; }
+    if (turbo_rtsp_server_start(server) != 0) { rc = SALTS_EIO; goto stalled_cleanup; }
+    rc = cnet_client_init(&slow, &cfg);
+    if (rc != SALTS_OK) goto stalled_cleanup;
+    rc = cnet_client_set_stream_socket_options(&slow, &socket_options);
+    if (rc != SALTS_OK) goto stalled_cleanup;
+    rc = cnet_connect(&slow, &options, &peer.handle);
+    if (rc != SALTS_OK) goto stalled_cleanup;
+    if (!rtsp_cnet_poll_to(&slow, &peer.connected)) { rc = SALTS_ETIMEDOUT; goto stalled_cleanup; }
+    request = mem_get_buffer(mem_global(), sizeof(slow_request)-1u);
+    if (!request) { rc = SALTS_ENOMEM; goto stalled_cleanup; }
+    memcpy(mem_buffer_data(request), slow_request, sizeof(slow_request)-1u);
+    mem_set_used(request, sizeof(slow_request)-1u);
+    rc = cnet_send_buffer(&slow, peer.handle, request);
+    mem_buffer_release(request); request = NULL;
+    if (rc != SALTS_OK) goto stalled_cleanup;
+    if (!rtsp_cnet_poll_until_callback(&slow, &test.captured)) { rc = SALTS_ETIMEDOUT; goto stalled_cleanup; }
+    /* Never submit receive demand or progress this client again before
+     * server-side retirement. The real kernel receive window stops draining. */
+    healthy = rtsp_test_client_connect(TURBO_RTSP_CONTROL_TRANSPORT_TCP,
+                                        RTSP_TEST_STALLED_WRITE_PORT, NULL);
+    if (!healthy) { rc = SALTS_EIO; goto stalled_cleanup; }
+    const uint64_t started = monotonic_ms();
+    while (!atomic_load_explicit(&test.closed, memory_order_acquire) &&
+           healthy_rounds < 512u && monotonic_ms() - started < RTSP_TEST_TIMEOUT_MS) {
+        if (turbo_rtsp_client_options(healthy, healthy_uri) != 0) {
+            rc = SALTS_EIO;
+            goto stalled_cleanup;
+        }
+        ++healthy_rounds;
+    }
+    if (!atomic_load_explicit(&test.closed, memory_order_acquire)) {
+        rc = SALTS_ETIMEDOUT;
+        goto stalled_cleanup;
+    }
+    /* Another real sibling request crosses the terminal callback boundary. */
+    if (turbo_rtsp_client_options(healthy, healthy_uri) != 0) { rc = SALTS_EIO; goto stalled_cleanup; }
+    replacement = rtsp_test_client_connect(TURBO_RTSP_CONTROL_TRANSPORT_TCP,
+                                            RTSP_TEST_STALLED_WRITE_PORT, NULL);
+    if (!replacement) { rc = SALTS_EIO; goto stalled_cleanup; }
+    if (turbo_rtsp_client_options(replacement, replacement_uri) != 0) { rc = SALTS_EIO; goto stalled_cleanup; }
+    replacement_status = turbo_rtsp_client_recv_interleaved_frame(
+        replacement, &channel, received, sizeof(received), &bytes);
+
+stalled_cleanup:
+    if (request) mem_buffer_release(request);
+    turbo_rtsp_client_destroy(replacement);
+    turbo_rtsp_client_destroy(healthy);
+    if (slow.impl) {
+        check_equal(cnet_client_stop(&slow, RTSP_TEST_TIMEOUT_MS), SALTS_OK);
+        check_equal(cnet_client_destroy(&slow), SALTS_OK);
+    }
+    turbo_rtsp_server_destroy(server);
+    /* All owner-written snapshots are now quiescent. An abort accepted
+     * solely while data was in the RTSP FIFO cannot satisfy these checks. */
+    check_equal(rc, SALTS_OK);
+    check_true(healthy_rounds >= 8u);
+    check_equal(test.error, SALTS_OK);
+    check_equal(test.abort_submitted, 1);
+    check_equal(test.abort_status, SALTS_OK);
+    check_equal(test.duplicate_status, SALTS_EALREADY);
+    check_equal(atomic_load_explicit(&test.closed, memory_order_acquire), 1u);
+    check_equal(test.at_abort.native_pending_records, 2u);
+    check_true(test.at_abort.native_pending_bytes > 0u);
+    check_true(test.at_abort.queued_records > 0u);
+    check_equal(test.terminal_status, SALTS_OK);
+    check_equal(test.terminal.queued_records, 0u);
+    check_equal(test.terminal.queued_bytes, 0u);
+    check_equal(test.terminal.native_pending_records, 0u);
+    check_equal(test.terminal.native_pending_bytes, 0u);
+    check_true(test.terminal.native_canceled > 0u);
+    check_equal(test.terminal.native_failed, 0u);
+    check_true(test.terminal.discarded_records > 0u);
+    check_true(test.terminal.discarded_bytes > 0u);
+    check_equal(test.terminal.native_submitted,
+        test.terminal.native_completed + test.terminal.native_canceled);
+    check_equal(test.replacement.slot, test.original.slot);
+    check_not_equal(test.replacement.generation, test.original.generation);
+    check_equal(test.stale_status, SALTS_ENOENT);
+    check_equal(test.fresh_status, SALTS_OK);
+    check_equal(replacement_status, 0);
+    if (replacement_status == 0) {
+        check_equal(channel, 2u);
+        check_equal(bytes, 5u);
+        check_equal(received[4], 0x77);
+    }
+}
+
 static void rtsp_test_same_cnet_owner_pending_receive_cancel(void) {
     static const char uri[]="tcp://127.0.0.1:20560";
     static const char retired_request[]=
@@ -1606,6 +1801,9 @@ suite("TurboMedia RTSP over Salts") {
     }
     it("abandons pending interleaved RTP on CNet close and fences reconnection") {
         rtsp_test_cancel_with_pending_interleaved_and_reopen();
+    }
+    it("cancels real outstanding TCP writes and pending FIFO while a sibling progresses") {
+        rtsp_test_cancel_stalled_tcp_write();
     }
     it("cancels CNet receive before delayed real RTSP server response and fences reused generation") {
         rtsp_test_same_cnet_owner_pending_receive_cancel();
