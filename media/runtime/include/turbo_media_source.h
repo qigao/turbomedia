@@ -81,6 +81,7 @@ typedef struct {
     uint64_t frames_published;
     uint64_t bytes_published;
     uint64_t frames_delivered;
+    uint64_t subscriptions_failed;
     uint64_t subscriber_count;
     uint64_t gop_cached_frames;
 } turbo_media_source_stats_t;
@@ -92,6 +93,16 @@ typedef struct turbo_media_registry_s turbo_media_registry_t;
  * identifies its source; no mutable source pointer crosses the callback. */
 typedef int (*turbo_media_frame_cb)(const turbo_media_frame_t *frame,
                                     void *user_data);
+/* A live enqueue rejection retires the subscription before this notification.
+ * Both functions execute on the Source owner; neither may reenter mutation.
+ * The original error is delivered exactly once. An open/replay failure is
+ * returned directly to the opener instead (no admitted subscription). */
+typedef void (*turbo_media_delivery_failed_cb)(int error, void *context);
+typedef struct {
+    turbo_media_frame_cb enqueue;
+    turbo_media_delivery_failed_cb failed;
+    void *context;
+} turbo_media_delivery_endpoint_t;
 
 TURBO_MEDIA_API int turbo_media_source_key_init(turbo_media_source_key_t *key,
                                           const char *vhost,
@@ -127,12 +138,14 @@ TURBO_MEDIA_API int turbo_media_source_get_track_at(const turbo_media_source_t *
 
 TURBO_MEDIA_API size_t turbo_media_source_track_count(const turbo_media_source_t *source);
 
+/* Success means the source accepted the frame. Every admitted subscription
+ * receives one enqueue attempt; failures retire only that subscription.
+ * Never retry a frame because an individual endpoint rejected it. */
 TURBO_MEDIA_API int turbo_media_source_publish(turbo_media_source_t *source,
                                          const turbo_media_frame_t *frame);
 
 TURBO_MEDIA_API int turbo_media_source_subscribe(turbo_media_source_t *source,
-                                           turbo_media_frame_cb callback,
-                                           void *user_data,
+                                           const turbo_media_delivery_endpoint_t *endpoint,
                                            int replay_cached,
                                            uint64_t *subscription_id);
 

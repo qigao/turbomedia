@@ -9,6 +9,8 @@
 
 typedef struct {
     int count;
+    int failures;
+    int error;
     uint8_t first_byte[8];
     int keyframe[8];
     int64_t pts[8];
@@ -83,8 +85,15 @@ static int capture_frame_cb(const turbo_media_frame_t *frame,
 static int failing_frame_cb(const turbo_media_frame_t *frame,
                             void *user_data) {
     (void)frame;
-    (void)user_data;
+    frame_capture_t *capture = user_data;
+    ++capture->count;
     return -77;
+}
+
+static void capture_failure(int error, void *context) {
+    frame_capture_t *capture = context;
+    ++capture->failures;
+    capture->error = error;
 }
 
 suite("turbo_media_source") {
@@ -152,10 +161,10 @@ suite("turbo_media_source") {
             check_not_null(source);
 
             check_equal(turbo_media_source_add_track(source, &track, &track_id), TURBO_MEDIA_OK);
-            check_equal(turbo_media_source_subscribe(source,
-                                                    capture_frame_cb,
-                                                    &capture,
-                                                    0,
+            const turbo_media_delivery_endpoint_t endpoint = {
+                capture_frame_cb, capture_failure, &capture
+            };
+            check_equal(turbo_media_source_subscribe(source, &endpoint, 0,
                                                     &subscription_id), TURBO_MEDIA_OK);
             frame = media_frame(track_id, data, sizeof(data), 10, 0);
             check_equal(turbo_media_source_publish(source, &frame), TURBO_MEDIA_OK);
@@ -174,6 +183,49 @@ suite("turbo_media_source") {
             check_equal(turbo_media_source_get_stats(source, &stats), TURBO_MEDIA_OK);
             check_equal(stats.subscriber_count, 0);
 
+            turbo_media_source_destroy(source);
+        }
+
+        it("retires a failing live endpoint without skipping later subscribers") {
+            turbo_media_source_key_t key;
+            turbo_media_source_config_t config = small_source_config();
+            turbo_media_track_info_t track = audio_track();
+            int track_id = -1;
+            frame_capture_t captures[3] = {0};
+            uint64_t ids[3] = {0};
+            check_equal(turbo_media_source_key_init(&key, "default", "live", "isolated"), TURBO_MEDIA_OK);
+            turbo_media_source_t *source = turbo_media_source_create(&key, &config);
+            check_not_null(source);
+            check_equal(turbo_media_source_add_track(source, &track, &track_id), TURBO_MEDIA_OK);
+            for (size_t i = 0; i < 3; ++i) {
+                const turbo_media_delivery_endpoint_t endpoint = {
+                    i == 1 ? failing_frame_cb : capture_frame_cb, capture_failure, &captures[i]
+                };
+                check_equal(turbo_media_source_subscribe(source, &endpoint, 0, &ids[i]), TURBO_MEDIA_OK);
+            }
+            const uint8_t data[] = {0x45};
+            turbo_media_frame_t frame = media_frame(track_id, data, sizeof(data), 10, 0);
+            check_equal(turbo_media_source_publish(source, &frame), TURBO_MEDIA_OK);
+            frame.pts = 20;
+            check_equal(turbo_media_source_publish(source, &frame), TURBO_MEDIA_OK);
+            check_equal(captures[0].count, 2);
+            check_equal(captures[2].count, 2);
+            check_equal(captures[0].pts[1], 20);
+            check_equal(captures[2].pts[1], 20);
+            check_equal(captures[1].count, 1);
+            check_equal(captures[1].failures, 1);
+            check_equal(captures[1].error, -77);
+            check_equal(captures[0].failures, 0);
+            check_equal(captures[2].failures, 0);
+            turbo_media_source_stats_t stats;
+            check_equal(turbo_media_source_get_stats(source, &stats), TURBO_MEDIA_OK);
+            check_equal(stats.frames_published, 2u);
+            check_equal(stats.frames_delivered, 4u);
+            check_equal(stats.subscriptions_failed, 1u);
+            check_equal(stats.subscriber_count, 2u);
+            check_equal(turbo_media_source_unsubscribe(source, ids[1]), TURBO_MEDIA_ERR_NOT_FOUND);
+            check_equal(turbo_media_source_unsubscribe(source, ids[0]), TURBO_MEDIA_OK);
+            check_equal(turbo_media_source_unsubscribe(source, ids[2]), TURBO_MEDIA_OK);
             turbo_media_source_destroy(source);
         }
 
@@ -201,7 +253,10 @@ suite("turbo_media_source") {
             frame = media_frame(track_id, delta, sizeof(delta), 30, 0);
             check_equal(turbo_media_source_publish(source, &frame), TURBO_MEDIA_OK);
 
-            check_equal(turbo_media_source_subscribe(source, capture_frame_cb, &replay, 1, NULL), TURBO_MEDIA_OK);
+            const turbo_media_delivery_endpoint_t endpoint = {
+                capture_frame_cb, capture_failure, &replay
+            };
+            check_equal(turbo_media_source_subscribe(source, &endpoint, 1, NULL), TURBO_MEDIA_OK);
             check_equal(replay.count, 2);
             check_equal(replay.first_byte[0], 0x20);
             check_equal(replay.keyframe[0], 1);
@@ -227,7 +282,15 @@ suite("turbo_media_source") {
             check_equal(turbo_media_source_add_track(source, &track, &track_id), TURBO_MEDIA_OK);
             frame = media_frame(track_id, data, sizeof(data), 1, 0);
             check_equal(turbo_media_source_publish(source, &frame), TURBO_MEDIA_OK);
-            check_equal(turbo_media_source_subscribe(source, failing_frame_cb, NULL, 1, NULL), -77);
+            frame_capture_t rejected = {0};
+            uint64_t subscription = 0;
+            const turbo_media_delivery_endpoint_t endpoint = {
+                failing_frame_cb, capture_failure, &rejected
+            };
+            check_equal(turbo_media_source_subscribe(source, &endpoint, 1, &subscription), -77);
+            check_equal(subscription, 0u);
+            check_equal(rejected.count, 1);
+            check_equal(rejected.failures, 0); /* Open failed, never admitted. */
 
             check_equal(turbo_media_source_get_stats(source, &stats), TURBO_MEDIA_OK);
             check_equal(stats.subscriber_count, 0);

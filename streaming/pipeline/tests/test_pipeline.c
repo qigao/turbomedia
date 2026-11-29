@@ -655,6 +655,13 @@ static int pipeline_test_open_publisher(turbo_media_server_runtime_t *runtime,
     return turbo_media_server_protocol_session_open(runtime, &config, session);
 }
 
+/* Test capture endpoints must never be retired unexpectedly. */
+static void pipeline_test_delivery_failed(int error, void *context) {
+    (void)error;
+    (void)context;
+    abort();
+}
+
 static int pipeline_test_open_player(turbo_media_server_runtime_t *runtime,
     const turbo_media_source_key_t *key, uint32_t generation,
     turbo_media_frame_cb callback, void *context,
@@ -663,7 +670,7 @@ static int pipeline_test_open_player(turbo_media_server_runtime_t *runtime,
         .protocol = TURBO_MEDIA_PROTOCOL_RTSP,
         .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER,
         .key = *key, .source_generation = generation,
-        .enqueue = callback, .enqueue_context = context
+        .delivery = {callback, pipeline_test_delivery_failed, context}
     };
     return turbo_media_server_protocol_session_open(runtime, &config, session);
 }
@@ -2907,7 +2914,7 @@ suite("turbo_media_pipeline") {
         }
 #endif
 
-        it("reports overflow and retains input subscription until owner destroys it") {
+        it("retires an overflowing pipeline while the other player continues") {
             static const char yaml[] =
                 "api_version: turbo.media.pipeline/v1\n"
                 "id: rtc-backpressure\n"
@@ -2982,7 +2989,7 @@ suite("turbo_media_pipeline") {
                          TURBO_MEDIA_OK);
             packet[3]++;
             check_equal(turbo_media_server_protocol_session_publish(input_publisher, &frame),
-                         TURBO_MEDIA_ERR_FULL);
+                         TURBO_MEDIA_OK);
             run_result.pipeline = pipeline;
             check_equal(sync_thread_create(&thread, run_pipeline_thread, &run_result), 0);
             if (!thread) goto backpressure_cleanup;
@@ -2994,12 +3001,15 @@ suite("turbo_media_pipeline") {
             check_equal(turbo_pipeline_state(pipeline),
                          TURBO_PIPELINE_STATE_FAILED);
             check_equal(turbo_media_server_runtime_get_stats(runtime, &source_stats), TURBO_MEDIA_OK);
-            check_equal((source_stats.subscriptions_created - source_stats.subscriptions_removed), 2u);
-            check_equal(delivered, 2u);
+            check_equal((source_stats.subscriptions_created - source_stats.subscriptions_removed), 1u);
+            check_equal(source_stats.subscriptions_failed, 1u);
+            check_equal(source_stats.frames_published, 3u);
+            check_equal(delivered, 3u);
             turbo_pipeline_destroy(pipeline);
             pipeline = NULL;
             check_equal(turbo_media_server_runtime_get_stats(runtime, &source_stats), TURBO_MEDIA_OK);
             check_equal((source_stats.subscriptions_created - source_stats.subscriptions_removed), 1u);
+            check_equal(source_stats.subscriptions_failed, 1u);
 
         backpressure_cleanup:
             turbo_pipeline_destroy(pipeline);

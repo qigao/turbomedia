@@ -50,6 +50,7 @@ typedef struct {
     uint64_t frames_published;
     uint64_t subscriptions_created;
     uint64_t subscriptions_removed;
+    uint64_t subscriptions_failed;
     uint64_t sources_removed;
 } turbo_media_server_stats_t;
 
@@ -62,8 +63,7 @@ typedef struct {
     /* Player endpoint: admit/copy into a bounded protocol-local queue.
      * Called on the media owner. Must not perform network I/O, block on a
      * protocol owner, or call back into runtime commands. */
-    turbo_media_frame_cb enqueue;
-    void *enqueue_context;
+    turbo_media_delivery_endpoint_t delivery;
     int replay_cached;
     /* Publisher: zero; player: the exact generation being negotiated. */
     uint32_t source_generation;
@@ -130,7 +130,9 @@ TURBO_MEDIA_API int turbo_media_server_runtime_get_stats(
 
 /* Synchronous admission on the media owner. One publisher owns a complete
  * source; a player attaches to the exact described generation. The player
- * enqueue endpoint and its context remain valid until close returns. */
+ * delivery endpoint and its context remain valid until close returns.
+ * Both functions are required. Live delivery failure retires the subscription
+ * and notifies its endpoint exactly once, without closing the caller's handle. */
 TURBO_MEDIA_API int turbo_media_server_protocol_session_open(
     turbo_media_server_runtime_t *runtime,
     const turbo_media_protocol_session_config_t *config,
@@ -143,9 +145,10 @@ TURBO_MEDIA_API int turbo_media_server_protocol_session_open(
 TURBO_MEDIA_API void turbo_media_server_protocol_session_close(
     turbo_media_protocol_session_t *session);
 
-/* ERR_FULL means command admission or a downstream queue rejected the
- * frame; a successful publish means queue admission, not network delivery.
- * Frame and payload remain borrowed until this call returns. */
+/* ERR_FULL means command or source admission failed. Success means source
+ * admission, not delivery to every endpoint. A failed player receives its
+ * original error and is retired independently. Frame/payload remain borrowed
+ * until this call returns. */
 TURBO_MEDIA_API int turbo_media_server_protocol_session_publish(
     turbo_media_protocol_session_t *session,
     const turbo_media_frame_t *frame);
@@ -174,8 +177,7 @@ TURBO_MEDIA_API int turbo_media_server_rtmp_open_play(
     const char *vhost,
     const char *app,
     const char *stream,
-    turbo_media_frame_cb enqueue,
-    void *enqueue_context,
+    const turbo_media_delivery_endpoint_t *endpoint,
     int replay_cached,
     turbo_media_protocol_session_t **session);
 
@@ -209,8 +211,7 @@ TURBO_MEDIA_API int turbo_media_server_rtsp_open_play(
     const char *vhost,
     const char *uri,
     uint32_t source_generation,
-    turbo_media_frame_cb enqueue,
-    void *enqueue_context,
+    const turbo_media_delivery_endpoint_t *endpoint,
     int replay_cached,
     turbo_media_protocol_session_t **session);
 

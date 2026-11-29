@@ -34,6 +34,7 @@ struct turbo_media_protocol_session_s {
     turbo_media_source_key_t key;
     uint32_t generation;
     uint64_t subscription_id;
+    turbo_media_delivery_endpoint_t delivery;
 };
 
 typedef enum {
@@ -257,7 +258,8 @@ static int open_publisher(turbo_media_protocol_session_t *session,
                           const turbo_media_protocol_session_config_t *config) {
     turbo_media_server_runtime_t *runtime = session->runtime;
     if (config->source_generation != 0 || !config->tracks || !config->track_count ||
-        config->enqueue || config->replay_cached)
+        config->delivery.enqueue || config->delivery.failed ||
+        config->delivery.context || config->replay_cached)
         return TURBO_MEDIA_ERR_INVALID;
     if (config->track_count > runtime->config.source_config.max_tracks)
         return TURBO_MEDIA_ERR_FULL;
@@ -292,15 +294,36 @@ static int open_publisher(turbo_media_protocol_session_t *session,
     return TURBO_MEDIA_OK;
 }
 
+static int runtime_enqueue_player(const turbo_media_frame_t *frame, void *context) {
+    turbo_media_protocol_session_t *session = context;
+    return session->delivery.enqueue(frame, session->delivery.context);
+}
+
+static void runtime_player_failed(int error, void *context) {
+    turbo_media_protocol_session_t *session = context;
+    session->subscription_id = 0; /* Source has already removed it. */
+    sync_mutex_lock(&session->runtime->stats_mutex);
+    ++session->runtime->stats.subscriptions_removed;
+    ++session->runtime->stats.subscriptions_failed;
+    sync_mutex_unlock(&session->runtime->stats_mutex);
+    session->delivery.failed(error, session->delivery.context);
+}
+
 static int open_player(turbo_media_protocol_session_t *session,
                        const turbo_media_protocol_session_config_t *config) {
-    if (!config->source_generation || !config->enqueue || config->tracks || config->track_count)
+    if (!config->source_generation || !config->delivery.enqueue ||
+        !config->delivery.failed || config->tracks || config->track_count)
         return TURBO_MEDIA_ERR_INVALID;
     session->generation = config->source_generation;
     turbo_media_source_t *source = session_source(session);
     if (!source) return TURBO_MEDIA_ERR_NOT_FOUND;
-    int rc = turbo_media_source_subscribe(source, config->enqueue,
-                config->enqueue_context, config->replay_cached, &session->subscription_id);
+    session->delivery = config->delivery;
+    const turbo_media_delivery_endpoint_t endpoint = {
+        .enqueue = runtime_enqueue_player, .failed = runtime_player_failed,
+        .context = session
+    };
+    int rc = turbo_media_source_subscribe(source, &endpoint,
+                config->replay_cached, &session->subscription_id);
     if (rc != TURBO_MEDIA_OK) return rc;
     sync_mutex_lock(&session->runtime->stats_mutex);
     session->runtime->stats.subscriptions_created++;
@@ -350,7 +373,7 @@ static void runtime_close_on_owner(turbo_media_protocol_session_t *session) {
             runtime->stats.source_count--;
             runtime->stats.sources_removed++;
             sync_mutex_unlock(&runtime->stats_mutex);
-        } else {
+        } else if (session->subscription_id) {
             turbo_media_source_unsubscribe(source, session->subscription_id);
             sync_mutex_lock(&runtime->stats_mutex);
             runtime->stats.subscriptions_removed++;
@@ -503,8 +526,7 @@ static int turbo_media_server_open_session_with_key(
     const turbo_media_source_key_t *key,
     const turbo_media_track_info_t *tracks,
     size_t track_count,
-    turbo_media_frame_cb callback,
-    void *callback_user_data,
+    const turbo_media_delivery_endpoint_t *endpoint,
     int replay_cached,
     uint32_t source_generation,
     turbo_media_protocol_session_t **session) {
@@ -518,8 +540,7 @@ static int turbo_media_server_open_session_with_key(
     config.key = *key;
     config.tracks = tracks;
     config.track_count = track_count;
-    config.enqueue = callback;
-    config.enqueue_context = callback_user_data;
+    if (endpoint) config.delivery = *endpoint;
     config.replay_cached = replay_cached;
     config.source_generation = source_generation;
     return turbo_media_server_protocol_session_open(runtime, &config, session);
@@ -556,7 +577,6 @@ int turbo_media_server_rtmp_open_publish(turbo_media_server_runtime_t *runtime,
                                                     tracks,
                                                     2,
                                                     NULL,
-                                                    NULL,
                                                     0,
                                                     0,
                                                     session);
@@ -566,8 +586,7 @@ int turbo_media_server_rtmp_open_play(turbo_media_server_runtime_t *runtime,
                                       const char *vhost,
                                       const char *app,
                                       const char *stream,
-                                      turbo_media_frame_cb callback,
-                                      void *callback_user_data,
+                                      const turbo_media_delivery_endpoint_t *endpoint,
                                       int replay_cached,
                                       turbo_media_protocol_session_t **session) {
     turbo_media_source_key_t key;
@@ -575,11 +594,11 @@ int turbo_media_server_rtmp_open_play(turbo_media_server_runtime_t *runtime,
 
     rc = turbo_media_server_rtmp_source_key(vhost, app, stream, &key);
     if (rc != TURBO_MEDIA_OK) return rc;
-    if (!runtime || !session) return TURBO_MEDIA_ERR_INVALID;
+    if (!runtime || !session || !endpoint) return TURBO_MEDIA_ERR_INVALID;
     const turbo_media_protocol_session_config_t config = {
         .protocol = TURBO_MEDIA_PROTOCOL_RTMP,
         .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER, .key = key,
-        .enqueue = callback, .enqueue_context = callback_user_data,
+        .delivery = *endpoint,
         .replay_cached = replay_cached
     };
     runtime_command_t command = {
@@ -704,7 +723,6 @@ int turbo_media_server_rtsp_open_record_tracks(
                                                     tracks,
                                                     track_count,
                                                     NULL,
-                                                    NULL,
                                                     0,
                                                     0,
                                                     session);
@@ -714,8 +732,7 @@ int turbo_media_server_rtsp_open_play(turbo_media_server_runtime_t *runtime,
                                       const char *vhost,
                                       const char *uri,
                                       uint32_t source_generation,
-                                      turbo_media_frame_cb callback,
-                                      void *callback_user_data,
+                                      const turbo_media_delivery_endpoint_t *endpoint,
                                       int replay_cached,
                                       turbo_media_protocol_session_t **session) {
     turbo_media_source_key_t key;
@@ -730,8 +747,7 @@ int turbo_media_server_rtsp_open_play(turbo_media_server_runtime_t *runtime,
                                                     &key,
                                                     NULL,
                                                     0,
-                                                    callback,
-                                                    callback_user_data,
+                                                    endpoint,
                                                     replay_cached,
                                                     source_generation,
                                                     session);

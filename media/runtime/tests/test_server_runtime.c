@@ -9,6 +9,8 @@
 
 typedef struct {
     int count;
+    int failures;
+    int error;
     int track_id[8];
     uint8_t first_byte[8];
     int64_t pts[8];
@@ -71,6 +73,12 @@ static int runtime_capture_cb(const turbo_media_frame_t *frame,
     return TURBO_MEDIA_OK;
 }
 
+static void runtime_capture_failure(int error, void *context) {
+    runtime_capture_t *capture = context;
+    ++capture->failures;
+    capture->error = error;
+}
+
 typedef struct runtime_stats_observer {
     turbo_media_server_runtime_t *runtime;
     atomic_uint started;
@@ -117,7 +125,7 @@ static int play_open(turbo_media_server_runtime_t *runtime,
     const turbo_media_protocol_session_config_t config = {
         .protocol = TURBO_MEDIA_PROTOCOL_RTSP, .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER,
         .key = *key, .source_generation = generation, .replay_cached = replay,
-        .enqueue = runtime_capture_cb, .enqueue_context = capture
+        .delivery = {runtime_capture_cb, runtime_capture_failure, capture}
     };
     return turbo_media_server_protocol_session_open(runtime, &config, session);
 }
@@ -174,6 +182,7 @@ static void run_producer(void *arg) {
 typedef struct {
     atomic_uint entered;
     atomic_uint release;
+    int error;
 } saturation_gate_t;
 
 static int stall_test_enqueue(const turbo_media_frame_t *frame, void *context) {
@@ -183,6 +192,11 @@ static int stall_test_enqueue(const turbo_media_frame_t *frame, void *context) {
     while (!atomic_load_explicit(&gate->release, memory_order_acquire))
         sync_thread_yield();
     return TURBO_MEDIA_OK;
+}
+
+static void saturation_delivery_failed(int error, void *context) {
+    saturation_gate_t *gate = context;
+    gate->error = error;
 }
 
 typedef struct {
@@ -270,7 +284,7 @@ suite("turbo_media_server_runtime") {
         turbo_media_protocol_session_t *publishers[3] = {NULL, NULL, NULL}, *player = NULL;
         turbo_media_track_metadata_t metadata[1];
         turbo_media_source_description_t description;
-        saturation_gate_t gate;
+        saturation_gate_t gate = {0};
         atomic_init(&gate.entered, 0u);
         atomic_init(&gate.release, 0u);
         atomic_uint settled;
@@ -290,7 +304,7 @@ suite("turbo_media_server_runtime") {
         const turbo_media_protocol_session_config_t play = {
             .protocol = TURBO_MEDIA_PROTOCOL_RTSP, .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER,
             .key = keys[0], .source_generation = description.generation,
-            .enqueue = stall_test_enqueue, .enqueue_context = &gate
+            .delivery = {stall_test_enqueue, saturation_delivery_failed, &gate}
         };
         check_equal(turbo_media_server_protocol_session_open(runtime, &play, &player), TURBO_MEDIA_OK);
         check_equal(sync_thread_create(&threads[0], publish_once, &ops[0]), SALTS_OK);
@@ -314,6 +328,7 @@ suite("turbo_media_server_runtime") {
             }
         }
         check_equal(ops[0].result, TURBO_MEDIA_OK);
+        check_equal(gate.error, TURBO_MEDIA_OK);
         check_true((ops[1].result == TURBO_MEDIA_OK && ops[2].result == TURBO_MEDIA_ERR_FULL) ||
                    (ops[2].result == TURBO_MEDIA_OK && ops[1].result == TURBO_MEDIA_ERR_FULL));
         turbo_media_server_stats_t stats;
@@ -551,6 +566,54 @@ suite("turbo_media_server_runtime") {
             turbo_media_server_runtime_destroy(runtime);
         }
 
+        it("isolates a full subscriber and settles its handle only once") {
+            turbo_media_server_config_t config = server_config();
+            config.source_config.max_subscribers = 2;
+            turbo_media_server_runtime_t *runtime = turbo_media_server_runtime_create(&config);
+            turbo_media_source_key_t key;
+            turbo_media_track_info_t track = h264_track();
+            turbo_media_track_metadata_t metadata[1];
+            turbo_media_source_description_t description;
+            turbo_media_protocol_session_t *publisher = NULL, *slow = NULL, *healthy = NULL, *fresh = NULL;
+            runtime_capture_t blocked = {0}, good = {0}, replacement = {0};
+            /* The slow endpoint has exhausted its fixed eight-entry capture. */
+            blocked.count = 8;
+            check_equal(turbo_media_source_key_init(&key, "default", "live", "backpressure"), TURBO_MEDIA_OK);
+            check_equal(publish_open(runtime, &key, TURBO_MEDIA_PROTOCOL_RTSP, &track, 1, &publisher), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_runtime_describe_source(runtime, &key, metadata, 1, &description), TURBO_MEDIA_OK);
+            check_equal(play_open(runtime, &key, description.generation, 0, &blocked, &slow), TURBO_MEDIA_OK);
+            check_equal(play_open(runtime, &key, description.generation, 0, &good, &healthy), TURBO_MEDIA_OK);
+            const uint8_t data[] = {0x17};
+            turbo_media_frame_t frame = video_frame(0, data, sizeof(data), 1, 1);
+            check_equal(turbo_media_server_protocol_session_publish(publisher, &frame), TURBO_MEDIA_OK);
+            check_equal(blocked.failures, 1);
+            check_equal(blocked.error, TURBO_MEDIA_ERR_FULL);
+            check_equal(good.count, 1);
+            /* The retired subscription releases capacity immediately. */
+            check_equal(play_open(runtime, &key, description.generation, 0, &replacement, &fresh), TURBO_MEDIA_OK);
+            turbo_media_server_protocol_session_close(slow);
+            frame.pts = 2;
+            check_equal(turbo_media_server_protocol_session_publish(publisher, &frame), TURBO_MEDIA_OK);
+            check_equal(blocked.failures, 1);
+            check_equal(good.count, 2);
+            check_equal(good.pts[1], 2);
+            check_equal(replacement.count, 1);
+            turbo_media_server_stats_t stats;
+            check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
+            check_equal(stats.frames_published, 2u);
+            check_equal(stats.subscriptions_created, 3u);
+            check_equal(stats.subscriptions_removed, 1u);
+            check_equal(stats.subscriptions_failed, 1u);
+            turbo_media_server_protocol_session_close(publisher);
+            turbo_media_server_protocol_session_close(healthy);
+            turbo_media_server_protocol_session_close(fresh);
+            check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
+            check_equal(stats.source_count, 0u);
+            check_equal(stats.subscriptions_removed, 3u);
+            check_equal(stats.subscriptions_failed, 1u);
+            turbo_media_server_runtime_destroy(runtime);
+        }
+
         it("replays the cached GOP to a late player") {
             turbo_media_server_config_t config = server_config();
             turbo_media_server_runtime_t *runtime = turbo_media_server_runtime_create(&config);
@@ -687,8 +750,11 @@ suite("turbo_media_server_runtime") {
             check_equal(key.app, "live");
             check_equal(key.stream, "cam");
             check_equal(turbo_media_server_rtmp_open_publish(runtime, NULL, "live", "cam", &publisher), TURBO_MEDIA_OK);
+            const turbo_media_delivery_endpoint_t endpoint = {
+                runtime_capture_cb, runtime_capture_failure, &capture
+            };
             check_equal(turbo_media_server_rtmp_open_play(runtime, NULL, "live", "cam",
-                runtime_capture_cb, &capture, 0, &player), TURBO_MEDIA_OK);
+                &endpoint, 0, &player), TURBO_MEDIA_OK);
             check_equal(turbo_media_server_rtmp_publish_video(publisher, video_tag, sizeof(video_tag), 40), TURBO_MEDIA_OK);
             check_equal(turbo_media_server_rtmp_publish_audio(publisher, audio_tag, sizeof(audio_tag), 42), TURBO_MEDIA_OK);
             check_equal(capture.count, 2);
@@ -724,8 +790,11 @@ suite("turbo_media_server_runtime") {
             check_equal(turbo_media_server_rtsp_open_record_tracks(runtime, NULL,
                 "rtsp://127.0.0.1/live/cam", tracks, 2, &recorder), TURBO_MEDIA_OK);
             check_equal(turbo_media_server_runtime_describe_source(runtime, &key, metadata, 2, &description), TURBO_MEDIA_OK);
+            const turbo_media_delivery_endpoint_t endpoint = {
+                runtime_capture_cb, runtime_capture_failure, &capture
+            };
             check_equal(turbo_media_server_rtsp_open_play(runtime, NULL, "/live/cam",
-                description.generation, runtime_capture_cb, &capture, 0, &player), TURBO_MEDIA_OK);
+                description.generation, &endpoint, 0, &player), TURBO_MEDIA_OK);
             check_equal(turbo_media_server_rtsp_publish_interleaved(recorder, 1,
                 rtp_payload, sizeof(rtp_payload), 90000), TURBO_MEDIA_OK);
             check_equal(capture.count, 1);
