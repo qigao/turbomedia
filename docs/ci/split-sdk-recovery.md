@@ -130,3 +130,18 @@ remain the published v0.1.9 dependency tree; the FFmpeg test source retains
 its actual in-function instrumentation and is not compiled with TSan. This
 qualification is separate from the full production release SDK closure. No
 TSan failure is treated as acceptance; pending actual runtime CI.
+
+## Full-source TSan findings
+
+Native RTSP source TSan #171 successfully built all five pinned upstream
+SDKs and TurboMedia from source, then found a real race in
+`turbo_media_server_runtime_get_stats` vs the RTSP worker's publish update.
+Publish coherent stats under a dedicated short mutex, never traverse the
+owner-thread registry from a statistics observer, and never hold the mutex
+across a subscriber callback. The original single-owner media registry
+contract is explicit; this change does not add multi-writer registry support.
+The native runtime adds concurrent stats/owner churn coverage and retains the
+real RTSP observer test. TSan remains strict. Exact multi-protocol ownership
+and borrowed source lifetimes still require separate architecture work.
+Media producer #4 fixed FFmpeg ARM64 but exposed the libvpx ARM64 target
+selection bug; use upstream arm64-win64-gcc, not x86 assembly.

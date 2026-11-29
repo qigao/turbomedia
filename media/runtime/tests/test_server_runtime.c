@@ -1,5 +1,7 @@
 #include "turbo_media_server.h"
 #include <tinytest.h>
+#include <threads/threads.h>
+#include <stdatomic.h>
 
 #include <stdint.h>
 #include <string.h>
@@ -68,7 +70,69 @@ static int runtime_capture_cb(turbo_media_source_t *source,
     return TURBO_MEDIA_OK;
 }
 
+typedef struct runtime_stats_observer {
+    turbo_media_server_runtime_t *runtime;
+    atomic_uint started;
+    atomic_uint done;
+    unsigned samples;
+    unsigned failed;
+} runtime_stats_observer;
+
+static void observe_runtime_stats(void *arg) {
+    runtime_stats_observer *observer = arg;
+    turbo_media_server_stats_t previous = {0};
+    atomic_store_explicit(&observer->started, 1u, memory_order_release);
+    do {
+        turbo_media_server_stats_t now = {0};
+        if (turbo_media_server_runtime_get_stats(observer->runtime, &now) != TURBO_MEDIA_OK ||
+            now.frames_published < previous.frames_published ||
+            now.source_count > 1u ||
+            now.subscriptions_removed > now.subscriptions_created ||
+            now.sources_removed < previous.sources_removed) {
+            observer->failed = 1u;
+            return;
+        }
+        previous = now;
+        observer->samples++;
+    } while (!atomic_load_explicit(&observer->done, memory_order_acquire));
+}
+
 suite("turbo_media_server_runtime") {
+    it("observes statistics concurrently with the serialized source owner") {
+        turbo_media_server_config_t config = server_config();
+        turbo_media_server_runtime_t *runtime = turbo_media_server_runtime_create(&config);
+        turbo_media_source_key_t key;
+        turbo_media_track_info_t track = h264_track();
+        const uint8_t data[] = {0x17, 0x01};
+        turbo_media_server_stats_t stats;
+        runtime_stats_observer observer = {0};
+        sync_thread_t thread = NULL;
+        check_not_null(runtime);
+        check_equal(turbo_media_source_key_init(&key, "default", "live", "stats-race"), TURBO_MEDIA_OK);
+        observer.runtime = runtime;
+        atomic_init(&observer.started, 0u);
+        atomic_init(&observer.done, 0u);
+        check_equal(sync_thread_create(&thread, observe_runtime_stats, &observer), SALTS_OK);
+        while (!atomic_load_explicit(&observer.started, memory_order_acquire)) sync_thread_yield();
+        for (unsigned i = 0; i < 100u; ++i) {
+            int id = -1;
+            turbo_media_frame_t frame;
+            check_equal(turbo_media_server_runtime_add_track(runtime, &key, &track, &id), TURBO_MEDIA_OK);
+            frame = video_frame(id, data, sizeof(data), (int64_t)i, 1);
+            check_equal(turbo_media_server_runtime_publish(runtime, &key, &frame), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_runtime_remove_source(runtime, &key), TURBO_MEDIA_OK);
+        }
+        atomic_store_explicit(&observer.done, 1u, memory_order_release);
+        check_equal(sync_thread_join(&thread), SALTS_OK);
+        check_equal(observer.failed, 0u);
+        check_true(observer.samples > 0u);
+        check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
+        check_equal(stats.source_count, 0u);
+        check_equal(stats.frames_published, 100u);
+        check_equal(stats.sources_removed, 100u);
+        turbo_media_server_runtime_destroy(runtime);
+    }
+
     group("lifecycle") {
         it("creates a server facade that owns its runtime") {
             turbo_media_server_config_t config = server_config();

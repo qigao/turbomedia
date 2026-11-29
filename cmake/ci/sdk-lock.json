@@ -381,7 +381,7 @@
     "recipe": {
       "manifest": "3995a9f792a770a4d7891545b43ecb57d3ff20ed",
       "configuration": "d4f42db178613edfd78d5c126a46df1db7dbfe27",
-      "overlays": "d0bbc398f491ac9535052ca989b1ab1c053fd242",
+      "overlays": "eec8cd975112558a1a6c075ce5db2013fff2cff0",
       "triplets": "f19971829656cb17edb56746e23b87b20fc8052e"
     }
   },
