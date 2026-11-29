@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <threads/threads.h>
+#include <core/clock.h>
 #include <core/tlog.h>
 
 typedef struct peer_destroy_gate {
@@ -492,32 +493,64 @@ static void test_terminal_state_publication(int close_from_error) {
   turbo_dc_context_destroy(ctx);
 }
 
+/* A native timer publishes a wake, not proof that the provider's monotonic
+ * deadline has elapsed. In particular the released Windows timer uses a
+ * relative TimerQueue due time while DTLS uses the QPC-based monotonic clock.
+ * Drive only actual timer notifications; never force provider time forward. */
+static void wait_for_retransmit_notification(turbo_dc_peer_t *peer,
+                                             uint64_t limit_ms) {
+  sync_mutex_lock(&peer->operation_mutex);
+  while (!peer->dtls_retransmit_pending) {
+    const uint64_t now = monotonic_ms();
+    assert(now < limit_ms);
+    assert(sync_cond_timedwait(&peer->operation_cond, &peer->operation_mutex,
+                               (limit_ms - now) * UINT64_C(1000000)) == 0);
+  }
+  sync_mutex_unlock(&peer->operation_mutex);
+}
+
 static void retransmit_while_owner_busy(void *arg1, void *arg2) {
   handshake_owner_probe *probe = (handshake_owner_probe *)arg1;
   turbo_dc_peer_t *peer = probe->peer;
   unsigned sends;
+  uint64_t deadline, next_deadline;
   (void)arg2;
   assert(dc_peer_is_on_transport_owner(peer));
   assert(turbo_dc_peer_connect(peer) == 0);
   sends = probe->sends;
   assert(sends > 0u && peer->dtls.retransmit_timer != NULL);
+  crypto_dtls_stream *stream = dtls_session_stream(peer);
+  assert(stream != NULL);
+  assert(crypto_dtls_stream_retransmit_deadline(stream, &deadline) == 0);
 
-  /* Hold the actual owner while the actual native timer expires. The timer
-   * must publish and return without waiting for this owner task. */
-  sync_mutex_lock(&peer->operation_mutex);
-  while (!peer->dtls_retransmit_pending)
-    assert(sync_cond_timedwait(&peer->operation_cond, &peer->operation_mutex,
-                               UINT64_C(5000000000)) == 0);
-  sync_mutex_unlock(&peer->operation_mutex);
-  dtls_poll_retransmit(peer); /* Real timeout retransmission and timer rearm. */
-  assert(probe->sends > sends);
-  sync_mutex_lock(&peer->operation_mutex);
-  while (!peer->dtls_retransmit_pending)
-    assert(sync_cond_timedwait(&peer->operation_cond, &peer->operation_mutex,
-                               UINT64_C(5000000000)) == 0);
-  sync_mutex_unlock(&peer->operation_mutex);
+  /* The actual native timer must notify without waiting for this busy owner.
+   * An early wake is consumed by the production pump, which must preserve
+   * the deadline and arm another actual notification. Once the deadline is
+   * due, the same pump must retransmit immediately. No retries after a due
+   * wake fails and no test-side timer rearming. */
+  const uint64_t limit_ms = deadline + UINT64_C(5000);
+  for (;;) {
+    wait_for_retransmit_notification(peer, limit_ms);
+    const uint64_t now = monotonic_ms();
+    dtls_poll_retransmit(peer);
+    if (probe->sends > sends) {
+      assert(monotonic_ms() >= deadline);
+      break;
+    }
+    fprintf(stderr, "DTLS timer wake without retransmit: now=%llu deadline=%llu sends=%u\n",
+            (unsigned long long)now, (unsigned long long)deadline, probe->sends);
+    assert(now < deadline);
+    assert(crypto_dtls_stream_retransmit_deadline(stream, &next_deadline) == 0);
+    assert(next_deadline == deadline);
+    assert(monotonic_ms() < limit_ms);
+  }
+  assert(crypto_dtls_stream_retransmit_deadline(stream, &next_deadline) == 0);
+  assert(next_deadline > deadline);
+  wait_for_retransmit_notification(peer, next_deadline + UINT64_C(5000));
+  sends = probe->sends;
   peer->dtls.handshake_done = 1;
   dtls_poll_retransmit(peer); /* Completion stops the native timer on owner. */
+  assert(probe->sends == sends);
   assert(!peer->dtls_retransmit_pending);
   dtls_session_cleanup(peer);
   assert(peer->dtls.retransmit_timer == NULL);
