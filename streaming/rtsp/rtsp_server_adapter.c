@@ -4,6 +4,7 @@
 
 #include "turbo_rtsp_sdp.h"
 #include "core/uuid.h"
+#include <core/error_codes.h>
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -316,13 +317,18 @@ static int turbo_media_rtsp_adapter_frame_to_rtsp(
     for (i = 0; i < binding->track_count; ++i) {
         const turbo_media_rtsp_adapter_track_t *track = &binding->tracks[i];
         if (track->setup && track->info.track_id == frame->track_id) {
-            return turbo_rtsp_session_send_interleaved_frame(
-                       binding->rtsp_session,
-                       (uint8_t)track->rtp_channel,
-                       frame->data,
-                       frame->size) == 0
-                       ? TURBO_MEDIA_OK
-                       : TURBO_MEDIA_ERR_STATE;
+            const int status = turbo_rtsp_session_send_interleaved_frame(
+                binding->rtsp_session, (uint8_t)track->rtp_channel,
+                frame->data, frame->size);
+            switch (status) {
+            case SALTS_OK: return TURBO_MEDIA_OK;
+            case SALTS_ENOBUFS:
+            case SALTS_EBUSY:
+            case SALTS_EMSGSIZE: return TURBO_MEDIA_ERR_FULL;
+            case SALTS_ENOMEM: return TURBO_MEDIA_ERR_NOMEM;
+            case SALTS_EINVAL: return TURBO_MEDIA_ERR_INVALID;
+            default: return TURBO_MEDIA_ERR_STATE;
+            }
         }
     }
     return TURBO_MEDIA_OK;

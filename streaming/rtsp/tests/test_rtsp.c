@@ -6,6 +6,7 @@
 #include <chttp_app/application.h>
 #include <threads/threads.h>
 #include <core/clock.h>
+#include <core/error_codes.h>
 #include <memory/buffer.h>
 #include <stdatomic.h>
 #include <tinytest.h>
@@ -23,6 +24,7 @@ enum {
     RTSP_TEST_AUTH_PORT = 20557,
     RTSP_TEST_UDP_PORT = 20558,
     RTSP_TEST_RECONNECT_PORT = 20559,
+    RTSP_TEST_PEER_QUEUE_PORT = 20616,
     RTSP_TEST_TIMEOUT_MS = 5000
 };
 
@@ -599,6 +601,136 @@ static void rtsp_test_play_flow(void) {
     turbo_rtsp_client_destroy(client);
     turbo_rtsp_server_destroy(server);
     rtsp_test_state_destroy(&state);
+}
+
+/* Real TCP control callbacks run on the only consumer. During one callback
+ * no native FIFO drain can run, so the quota checks are deterministic without
+ * sleeps, fake transport hooks, or assumptions about kernel socket buffers. */
+typedef struct {
+    turbo_rtsp_session_t *first;
+    unsigned phase;
+    int results[7];
+} rtsp_peer_queue_case_t;
+
+static int rtsp_peer_queue_options(turbo_rtsp_session_t *session,
+    const turbo_rtsp_request_t *request, turbo_rtsp_response_t *response, void *user) {
+    rtsp_peer_queue_case_t *test = user;
+    (void)request;
+    if (!test->first) {
+        test->first = session;
+    } else if (session != test->first && test->phase == 0u) {
+        const uint8_t a[] = {0x80, 0x60, 0, 1, 0x11};
+        const uint8_t b[] = {0x80, 0x60, 0, 2, 0x22};
+        const uint8_t c[] = {0x80, 0x60, 0, 3, 0x33};
+        test->results[0] = turbo_rtsp_session_send_interleaved_frame(test->first, 2u, a, sizeof(a));
+        test->results[1] = turbo_rtsp_session_send_interleaved_frame(test->first, 2u, b, sizeof(b));
+        test->results[2] = turbo_rtsp_session_send_interleaved_frame(test->first, 2u, c, sizeof(c));
+        test->results[3] = turbo_rtsp_session_send_interleaved_frame(session, 4u, c, sizeof(c));
+        ++test->phase;
+    } else if (session != test->first && test->phase == 1u) {
+        static const uint8_t large[40000] = {
+            0x80, 0x60, 0, 4, [39999] = 0x44
+        };
+        const uint8_t c[] = {0x80, 0x60, 0, 5, 0x55};
+        test->results[4] = turbo_rtsp_session_send_interleaved_frame(
+            test->first, 2u, large, sizeof(large));
+        test->results[5] = turbo_rtsp_session_send_interleaved_frame(
+            test->first, 2u, large, sizeof(large));
+        test->results[6] = turbo_rtsp_session_send_interleaved_frame(
+            session, 4u, c, sizeof(c));
+        ++test->phase;
+    }
+    return turbo_rtsp_response_options(response, NULL);
+}
+
+static void rtsp_peer_queue_close(turbo_rtsp_session_t *session, void *user) {
+    rtsp_peer_queue_case_t *test = user;
+    if (test->first == session) test->first = NULL;
+}
+
+static void rtsp_test_peer_send_quotas(void) {
+    rtsp_peer_queue_case_t test = {0};
+    const turbo_rtsp_server_config_t config = {
+        .bind_host = "127.0.0.1", .port = RTSP_TEST_PEER_QUEUE_PORT,
+        .control_transport = TURBO_RTSP_CONTROL_TRANSPORT_TCP,
+        .connection_capacity = 4u, .send_queue_capacity = 8u,
+        .send_queue_bytes = 256u * 1024u,
+        .peer_send_queue_capacity = 2u,
+        .peer_send_queue_bytes = UINT16_MAX + 4u,
+        .client_timeout_ms = RTSP_TEST_TIMEOUT_MS
+    };
+    const turbo_rtsp_server_handlers_t handlers = {
+        .on_options = rtsp_peer_queue_options,
+        .on_session_close = rtsp_peer_queue_close
+    };
+    turbo_rtsp_server_t *server = turbo_rtsp_server_create(&config, &handlers, &test);
+    turbo_rtsp_client_t *first = NULL, *second = NULL;
+    static const char uri[] = "rtsp://127.0.0.1/live/queue";
+    uint8_t received[40000];
+    uint8_t channel = 0;
+    size_t bytes = 0;
+    check_not_null(server);
+    if (!server) goto peer_queue_cleanup;
+    int rc = turbo_rtsp_server_start(server);
+    check_equal(rc, 0);
+    if (rc) goto peer_queue_cleanup;
+    first = rtsp_test_client_connect(TURBO_RTSP_CONTROL_TRANSPORT_TCP,
+                                     RTSP_TEST_PEER_QUEUE_PORT, NULL);
+    second = rtsp_test_client_connect(TURBO_RTSP_CONTROL_TRANSPORT_TCP,
+                                      RTSP_TEST_PEER_QUEUE_PORT, NULL);
+    check_not_null(first);
+    check_not_null(second);
+    if (!first || !second) goto peer_queue_cleanup;
+    check_equal(turbo_rtsp_client_options(first, uri), 0);
+    check_equal(turbo_rtsp_client_options(second, uri), 0);
+    for (unsigned i = 0; i < 2; ++i) {
+        rc = turbo_rtsp_client_recv_interleaved_frame(first, &channel, received,
+                                                      sizeof(received), &bytes);
+        check_equal(rc, 0);
+        if (rc) goto peer_queue_cleanup;
+        check_equal(channel, 2u);
+        check_equal(bytes, 5u);
+        check_equal(received[4], i == 0 ? 0x11 : 0x22);
+    }
+    rc = turbo_rtsp_client_recv_interleaved_frame(second, &channel, received,
+                                                  sizeof(received), &bytes);
+    check_equal(rc, 0);
+    if (rc) goto peer_queue_cleanup;
+    check_equal(channel, 4u);
+    check_equal(bytes, 5u);
+    check_equal(received[4], 0x33);
+
+    /* The same peer can reuse reclaimed slots. Byte saturation is distinct
+     * from the preceding two-record quota: only one 40K record fits. */
+    check_equal(turbo_rtsp_client_options(second, uri), 0);
+    rc = turbo_rtsp_client_recv_interleaved_frame(first, &channel, received,
+                                                  sizeof(received), &bytes);
+    check_equal(rc, 0);
+    if (rc) goto peer_queue_cleanup;
+    check_equal(channel, 2u);
+    check_equal(bytes, sizeof(received));
+    check_equal(received[39999], 0x44);
+    rc = turbo_rtsp_client_recv_interleaved_frame(second, &channel, received,
+                                                  sizeof(received), &bytes);
+    check_equal(rc, 0);
+    if (rc) goto peer_queue_cleanup;
+    check_equal(channel, 4u);
+    check_equal(bytes, 5u);
+    check_equal(received[4], 0x55);
+
+peer_queue_cleanup:
+    turbo_rtsp_client_destroy(second);
+    turbo_rtsp_client_destroy(first);
+    turbo_rtsp_server_destroy(server);
+    /* Read owner-written results only after join, not on socket timing. */
+    check_equal(test.phase, 2u);
+    check_equal(test.results[0], SALTS_OK);
+    check_equal(test.results[1], SALTS_OK);
+    check_equal(test.results[2], SALTS_ENOBUFS);
+    check_equal(test.results[3], SALTS_OK);
+    check_equal(test.results[4], SALTS_OK);
+    check_equal(test.results[5], SALTS_ENOBUFS);
+    check_equal(test.results[6], SALTS_OK);
 }
 
 static void rtsp_test_record_flow(
@@ -1277,6 +1409,10 @@ static void rtsp_test_restart_and_drain(void) {
 suite("TurboMedia RTSP over Salts") {
     it("runs the complete play control flow over CNet TCP") {
         rtsp_test_play_flow();
+    }
+
+    it("bounds each TCP peer independently and preserves FIFO across shared slots") {
+        rtsp_test_peer_send_quotas();
     }
 
     it("runs RECORD and interleaved media over CNet TCP") {
