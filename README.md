@@ -96,7 +96,9 @@ WebRTC 使用 `Salts::Crypto` 协商 RFC 5764 `use_srtp`、验证 SDP 指纹和�
 拆分 SDK 从 `SALTS_BASE_ROOT`、`CMETA_ROOT`、`SALTS_CNET_ROOT`、
 `SALTS_UTILS_ROOT` 和 `CHTTP_ROOT` 加载，版本由 `.env` 选择。
 完整构建还需要 `SALTSNET_ROOT` 提供以同一拆分 SDK 构建的 ICE 目标。
-`CHTTP_ROOT` 指向带 `WebSocketPeerLease` 组件的 Chttp 0.1.6 SDK。补丁、构建步骤与
+当前匹配版本为 SaltsBase 0.1.11、CMeta 0.1.12、SaltsUtils 0.1.11、SaltsCNet 0.1.24、
+Chttp 0.1.9 和 SaltsNetUtils 0.1.2，继续使用 vcpkg-cache 0.1.9。
+`CHTTP_ROOT` 指向带 generation-bound WebSocket abort 的正式 SDK。历史迁移与
 信令配额生命周期见 [SDK 迁移设计](docs/superpowers/specs/2026-09-05-salts-dependency-refactor-design.md#2026-11-21-拆分-sdk-与共享缓存)。
 IVR schema 由 `salts-idlc` 重新生成，当前协议要求 RoomService 与 worker 同步升级。
 Windows 构建应在 `VsDevCmd.bat -arch=x64 -host_arch=x64` 环境执行。
