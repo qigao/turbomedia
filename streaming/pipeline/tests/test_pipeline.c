@@ -2799,13 +2799,15 @@ suite("turbo_media_pipeline") {
             check_equal(turbo_pipeline_bind_server_runtime(
                              pipeline, runtime, &error),
                          TURBO_PIPELINE_OK);
-            check_equal(turbo_pipeline_set_video_frame_editor(
 #ifdef TURBO_MEDIA_HAS_RTSP
+            check_equal(turbo_pipeline_set_video_frame_editor(
                              pipeline, hold_and_reject_runtime_frame, &gate, &error),
-#else
-                             pipeline, reject_video_frame, NULL, &error),
-#endif
                          TURBO_PIPELINE_OK);
+#else
+            check_equal(turbo_pipeline_set_video_frame_editor(
+                             pipeline, reject_video_frame, NULL, &error),
+                         TURBO_PIPELINE_OK);
+#endif
             check_equal(turbo_pipeline_prepare(pipeline, &error),
                          TURBO_PIPELINE_OK);
             if (turbo_pipeline_state(pipeline) !=
