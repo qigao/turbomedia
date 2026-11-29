@@ -5,6 +5,13 @@ endif()
 
 turbo_media_add_module_test(turbo_media_test_rtsp test_rtsp.c
   TurboMedia::RTSP CHttp::App)
+# Pinned public CHttp P-256 loopback material; never installed or used by a
+# production target. Absolute CMake paths avoid dependence on test CWD.
+set(_rtsp_tls_fixture "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tls")
+target_compile_definitions(turbo_media_test_rtsp PRIVATE
+  RTSP_TEST_TLS_CA_PATH="${_rtsp_tls_fixture}/p256-test-root-cert.pem"
+  RTSP_TEST_TLS_CERT_PATH="${_rtsp_tls_fixture}/p256-test-server-cert.pem"
+  RTSP_TEST_TLS_KEY_PATH="${_rtsp_tls_fixture}/p256-test-server-key.pem")
 turbo_media_add_module_test(turbo_media_test_rtsp_lib test_rtsp_lib.c
   TurboMedia::RTSP)
 if(TURBO_MEDIA_HAS_DESKTOP_SERVICES)
