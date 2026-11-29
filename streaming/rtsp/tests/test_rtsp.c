@@ -615,7 +615,9 @@ typedef struct {
     _Atomic unsigned aborted_closes;
     turbo_rtsp_control_transport_t transport;
     unsigned phase;
-    int results[16];
+    int results[19];
+    int stats_status;
+    turbo_rtsp_session_send_stats_t pressure;
 } rtsp_peer_queue_case_t;
 
 static int rtsp_peer_queue_options(turbo_rtsp_session_t *session,
@@ -636,6 +638,8 @@ static int rtsp_peer_queue_options(turbo_rtsp_session_t *session,
             const uint8_t fresh[] = {0x80, 0x60, 0, 7, 0x77};
             test->replacement = turbo_rtsp_session_capture(session);
             test->results[14] = turbo_rtsp_session_abort(&test->original);
+            turbo_rtsp_session_send_stats_t stale;
+            test->results[18] = turbo_rtsp_session_get_send_stats(&test->original, &stale);
             test->results[15] = turbo_rtsp_session_send_interleaved_frame(
                 session, 2u, fresh, sizeof(fresh));
             ++test->phase;
@@ -646,10 +650,12 @@ static int rtsp_peer_queue_options(turbo_rtsp_session_t *session,
         const uint8_t c[] = {0x80, 0x60, 0, 3, 0x33};
         test->results[0] = turbo_rtsp_session_send_interleaved_frame(test->first, 2u, a, sizeof(a));
         test->results[1] = turbo_rtsp_session_send_interleaved_frame(test->first, 2u, b, sizeof(b));
+        test->results[16] = turbo_rtsp_session_send_interleaved_frame(test->first, 2u, c, sizeof(c));
         test->results[2] = turbo_rtsp_session_send_interleaved_frame(test->first, 2u, c, sizeof(c));
         test->results[3] = turbo_rtsp_session_send_interleaved_frame(session, 4u, c, sizeof(c));
         ++test->phase;
     } else if (session != test->first && test->phase == 1u) {
+        test->stats_status = turbo_rtsp_session_get_send_stats(&test->original, &test->pressure);
         static const uint8_t large[40000] = {
             0x80, 0x60, 0, 4, [39999] = 0x44
         };
@@ -666,6 +672,7 @@ static int rtsp_peer_queue_options(turbo_rtsp_session_t *session,
         if (test->transport != TURBO_RTSP_CONTROL_TRANSPORT_WS) {
             test->results[7] = turbo_rtsp_session_send_interleaved_frame(test->first, 2u, old, sizeof(old));
             test->results[8] = turbo_rtsp_session_send_interleaved_frame(test->first, 2u, old, sizeof(old));
+            test->results[17] = turbo_rtsp_session_send_interleaved_frame(test->first, 2u, old, sizeof(old));
             test->results[9] = turbo_rtsp_session_send_interleaved_frame(test->first, 2u, old, sizeof(old));
         }
         test->results[10] = turbo_rtsp_session_abort(&test->original);
@@ -696,7 +703,7 @@ static void rtsp_test_peer_send_quotas(turbo_rtsp_control_transport_t transport,
         .ws_path = "/rtsp", .ws_subprotocol = "rtsp",
         .connection_capacity = 2u, .send_queue_capacity = 8u,
         .send_queue_bytes = 256u * 1024u,
-        .peer_send_queue_capacity = 2u,
+        .peer_send_queue_capacity = 3u,
         .peer_send_queue_bytes = UINT16_MAX + 4u,
         .client_timeout_ms = RTSP_TEST_TIMEOUT_MS
     };
@@ -727,14 +734,14 @@ static void rtsp_test_peer_send_quotas(turbo_rtsp_control_transport_t transport,
         rc = turbo_rtsp_client_options(second, uri);
         check_equal(rc, 0);
         if (rc) goto peer_queue_cleanup;
-        for (unsigned i = 0; i < 2; ++i) {
+        for (unsigned i = 0; i < 3; ++i) {
             rc = turbo_rtsp_client_recv_interleaved_frame(first, &channel, received,
                                                           sizeof(received), &bytes);
             check_equal(rc, 0);
             if (rc) goto peer_queue_cleanup;
             check_equal(channel, 2u);
             check_equal(bytes, 5u);
-            check_equal(received[4], i == 0 ? 0x11 : 0x22);
+            check_equal(received[4], i == 0 ? 0x11 : i == 1 ? 0x22 : 0x33);
         }
         rc = turbo_rtsp_client_recv_interleaved_frame(second, &channel, received,
                                                       sizeof(received), &bytes);
@@ -745,7 +752,7 @@ static void rtsp_test_peer_send_quotas(turbo_rtsp_control_transport_t transport,
         check_equal(received[4], 0x33);
 
         /* The same peer can reuse reclaimed slots. Byte saturation is distinct
-         * from the preceding two-record quota: only one 40K record fits. */
+         * from the preceding three-record quota: only one 40K record fits. */
         check_equal(turbo_rtsp_client_options(second, uri), 0);
         rc = turbo_rtsp_client_recv_interleaved_frame(first, &channel, received,
                                                       sizeof(received), &bytes);
@@ -826,7 +833,18 @@ peer_queue_cleanup:
         check_equal(test.results[7], SALTS_OK);
         check_equal(test.results[8], SALTS_OK);
         check_equal(test.results[9], SALTS_ENOBUFS);
+        check_equal(test.results[16], SALTS_OK);
+        check_equal(test.results[17], SALTS_OK);
+        check_equal(test.stats_status, SALTS_OK);
+        check_equal(test.pressure.queued_records, 0u);
+        check_equal(test.pressure.queued_bytes, 0u);
+        /* Three queued records, two native credits and no poll between
+         * admissions: the real CNet third admission must reject once.
+         * All three packets subsequently arrived in FIFO order. */
+        if (transport == TURBO_RTSP_CONTROL_TRANSPORT_TCP)
+            check_true(test.pressure.native_full > 0u);
     }
+    check_equal(test.results[18], SALTS_ENOENT);
     check_equal(test.results[10], SALTS_OK);
     check_equal(test.results[11], SALTS_EALREADY);
     check_equal(test.results[12], SALTS_ESHUTDOWN);

@@ -61,6 +61,8 @@
 #define TURBO_RTSP_SERVER_POLL_SLICE_MS 10u
 #define TURBO_RTSP_SERVER_STOP_TIMEOUT_MS 10000u
 #define TURBO_RTSP_SERVER_MIN_QUEUE_CAPACITY 8u
+#define TURBO_RTSP_NATIVE_SENDS_PER_PEER 2u
+#define TURBO_RTSP_NATIVE_SEND_VISIT_BUDGET (TURBO_RTSP_NATIVE_SENDS_PER_PEER + 1u)
 #define TURBO_RTSP_SERVER_WS_WIRE_OVERHEAD_BYTES 64u
 #define TURBO_RTSP_SERVER_WS_HEADER_COUNT 16u
 #define TURBO_RTSP_SERVER_WS_HEADER_BYTES (16u * 1024u)
@@ -166,6 +168,7 @@ struct turbo_rtsp_session_s {
 
     size_t send_head, send_tail;
     size_t send_count, send_bytes;
+    uint64_t native_full, native_busy;
     char *pending;
     size_t pending_len;
     size_t pending_cap;
@@ -179,8 +182,7 @@ struct turbo_rtsp_session_s {
 
 typedef struct turbo_rtsp_server_send_s {
     size_t next; /* Per-peer FIFO or free slot link. */
-    uint8_t *data;
-    size_t size;
+    mem_buffer_t *buffer;
 } turbo_rtsp_server_send_t;
 
 struct turbo_rtsp_client_s {
@@ -539,16 +541,17 @@ static int turbo_rtsp_server_enqueue(
         sync_mutex_unlock(&server->mutex);
         return SALTS_ENOBUFS;
     }
-    uint8_t *copy = malloc(size);
-    if (!copy) {
+    mem_buffer_t *buffer = mem_get_buffer(mem_global(), size);
+    if (!buffer) {
         sync_mutex_unlock(&server->mutex);
         return SALTS_ENOMEM;
     }
-    memcpy(copy, data, size);
+    memcpy(mem_buffer_data(buffer), data, size);
+    mem_set_used(buffer, size);
     const size_t slot = server->free_send;
     turbo_rtsp_server_send_t *command = &server->send_queue[slot - 1u];
     server->free_send = command->next;
-    *command = (turbo_rtsp_server_send_t){.data = copy, .size = size};
+    *command = (turbo_rtsp_server_send_t){.buffer = buffer};
     if (session->send_tail)
         server->send_queue[session->send_tail - 1u].next = slot;
     else
@@ -576,9 +579,10 @@ static void turbo_rtsp_server_pop_send_locked(turbo_rtsp_session_t *session) {
     session->send_head = command->next;
     if (!session->send_head) session->send_tail = 0;
     --session->send_count;
-    session->send_bytes -= command->size;
-    server->send_bytes -= command->size;
-    free(command->data);
+    const size_t size = mem_buffer_used(command->buffer);
+    session->send_bytes -= size;
+    server->send_bytes -= size;
+    mem_buffer_release(command->buffer);
     *command = (turbo_rtsp_server_send_t){.next = server->free_send};
     server->free_send = slot;
 }
@@ -641,6 +645,31 @@ int turbo_rtsp_session_abort(const turbo_rtsp_session_identity_t *identity) {
             else if (session->io_kind == TURBO_RTSP_IO_PACKET && server->packet_initialized)
                 (void)cnet_packet_wake(&server->packet_endpoint);
             status = SALTS_OK;
+        }
+    }
+    sync_mutex_unlock(&server->mutex);
+    return status;
+}
+
+int turbo_rtsp_session_get_send_stats(const turbo_rtsp_session_identity_t *identity,
+                                      turbo_rtsp_session_send_stats_t *out) {
+    if (!identity || !identity->server || !identity->slot ||
+        !identity->generation || !out) return SALTS_EINVAL;
+    turbo_rtsp_server_t *server = identity->server;
+    sync_mutex_lock(&server->mutex);
+    int status = SALTS_ENOENT;
+    if (identity->slot <= server->connection_capacity) {
+        const turbo_rtsp_session_t *session = &server->sessions[identity->slot - 1u];
+        if (session->active && session->generation == identity->generation) {
+            if (session->io_kind == TURBO_RTSP_IO_WEBSOCKET) {
+                status = SALTS_ENOTSUP;
+            } else {
+                *out = (turbo_rtsp_session_send_stats_t){
+                    .queued_records = session->send_count, .queued_bytes = session->send_bytes,
+                    .native_full = session->native_full, .native_busy = session->native_busy
+                };
+                status = SALTS_OK;
+            }
         }
     }
     sync_mutex_unlock(&server->mutex);
@@ -1229,69 +1258,81 @@ static turbo_rtsp_session_t *turbo_rtsp_server_find_websocket_session(
     return NULL;
 }
 
-/* One visit per peer per pass. Backpressure leaves that peer's head
- * intact and does not prevent other peers from advancing. Native progress
- * runs between passes; no recursive drain from send completion callbacks. */
+/* Each TCP peer may fill its small native window before yielding. Stop
+ * that visit at the first CNet rejection; never retry it before polling.
+ * KCP keeps its original one-record visit. The rotating cursor preserves
+ * fairness and the native owner alone consumes or discards FIFO records. */
 static int turbo_rtsp_server_drain_sends(turbo_rtsp_server_t *server, size_t *progressed) {
     *progressed = 0;
     for (size_t checked = 0; checked < server->connection_capacity; ++checked) {
         const size_t index = (server->send_cursor + checked) % server->connection_capacity;
         turbo_rtsp_session_t *session = &server->sessions[index];
-        sync_mutex_lock(&server->mutex);
-        if (!session->active) {
+        const size_t budget = server->control_transport == TURBO_RTSP_CONTROL_TRANSPORT_TCP
+            ? TURBO_RTSP_NATIVE_SEND_VISIT_BUDGET : 1u;
+        for (size_t attempt = 0; attempt < budget; ++attempt) {
+            sync_mutex_lock(&server->mutex);
+            if (!session->active) {
+                sync_mutex_unlock(&server->mutex);
+                break;
+            }
+            if (session->abort_state == RTSP_ABORT_PENDING) {
+                session->abort_state = RTSP_ABORT_DISPATCHED;
+                turbo_rtsp_server_discard_sends_locked(session);
+                const turbo_rtsp_io_kind_t kind = session->io_kind;
+                const cnet_connection connection = session->connection;
+                const cnet_packet_session packet = session->packet_session;
+                sync_mutex_unlock(&server->mutex);
+                /* Packet close may publish a terminal callback inline. */
+                const int status = kind == TURBO_RTSP_IO_STREAM
+                    ? cnet_close(&server->network, connection)
+                    : cnet_packet_session_close(&server->packet_endpoint, packet);
+                if (status != SALTS_OK && status != SALTS_EALREADY) return status;
+                ++*progressed;
+                break;
+            }
+            if (session->abort_state != RTSP_ABORT_NONE || !session->send_head) {
+                sync_mutex_unlock(&server->mutex);
+                break;
+            }
+            /* The worker owns the FIFO reference through admission. A
+             * concurrent abort only publishes intent; it cannot free it. */
+            const turbo_rtsp_server_send_t command = server->send_queue[session->send_head - 1u];
+            const int final = session->close_after_flush && !command.next;
             sync_mutex_unlock(&server->mutex);
-            continue;
-        }
-        if (session->abort_state == RTSP_ABORT_PENDING) {
-            session->abort_state = RTSP_ABORT_DISPATCHED;
-            turbo_rtsp_server_discard_sends_locked(session);
-            const turbo_rtsp_io_kind_t kind = session->io_kind;
-            const cnet_connection connection = session->connection;
+
+            int status;
+            if (session->io_kind == TURBO_RTSP_IO_STREAM) {
+                status = final
+                    ? cnet_send_buffer_and_close(&server->network, session->connection, command.buffer)
+                    : cnet_send_buffer(&server->network, session->connection, command.buffer);
+            } else {
+                status = cnet_packet_send(&server->packet_endpoint, session->packet_session,
+                    mem_buffer_const_data(command.buffer), mem_buffer_used(command.buffer));
+            }
+
+            sync_mutex_lock(&server->mutex);
+            if (status == SALTS_EBUSY || status == SALTS_ENOBUFS) {
+                if (status == SALTS_ENOBUFS) ++session->native_full;
+                else ++session->native_busy;
+                sync_mutex_unlock(&server->mutex);
+                break;
+            }
+            turbo_rtsp_server_pop_send_locked(session);
+            if (status != SALTS_OK && session->abort_state == RTSP_ABORT_NONE)
+                session->abort_state = RTSP_ABORT_PENDING;
+            const int finish_packet = status == SALTS_OK && final &&
+                session->io_kind == TURBO_RTSP_IO_PACKET &&
+                session->abort_state == RTSP_ABORT_NONE;
             const cnet_packet_session packet = session->packet_session;
             sync_mutex_unlock(&server->mutex);
-            /* Packet close may publish a terminal callback inline; never
-             * hold the admission lock or access the slot after dispatch. */
-            const int status = kind == TURBO_RTSP_IO_STREAM
-                ? cnet_close(&server->network, connection)
-                : cnet_packet_session_close(&server->packet_endpoint, packet);
-            if (status != SALTS_OK && status != SALTS_EALREADY) return status;
             ++*progressed;
-            continue;
-        }
-        if (session->abort_state != RTSP_ABORT_NONE || !session->send_head) {
-            sync_mutex_unlock(&server->mutex);
-            continue;
-        }
-        /* The worker claims this head before dropping the lock. Abort only
-         * publishes intent; it cannot free this borrowed record. */
-        const turbo_rtsp_server_send_t command = server->send_queue[session->send_head - 1u];
-        const int final = session->close_after_flush && !command.next;
-        sync_mutex_unlock(&server->mutex);
 
-        int status;
-        if (session->io_kind == TURBO_RTSP_IO_STREAM) {
-            status = turbo_media_cnet_send_copy(&server->network, session->connection,
-                                               command.data, command.size, final);
-        } else {
-            status = cnet_packet_send(&server->packet_endpoint, session->packet_session,
-                                      command.data, command.size);
-        }
-        if (status == SALTS_EBUSY || status == SALTS_ENOBUFS) continue;
-
-        sync_mutex_lock(&server->mutex);
-        turbo_rtsp_server_pop_send_locked(session);
-        if (status != SALTS_OK && session->abort_state == RTSP_ABORT_NONE)
-            session->abort_state = RTSP_ABORT_PENDING;
-        const int finish_packet = status == SALTS_OK && final &&
-            session->io_kind == TURBO_RTSP_IO_PACKET &&
-            session->abort_state == RTSP_ABORT_NONE;
-        const cnet_packet_session packet = session->packet_session;
-        sync_mutex_unlock(&server->mutex);
-        ++*progressed;
-
-        if (finish_packet) {
-            const int close_status = cnet_packet_session_close(&server->packet_endpoint, packet);
-            if (close_status != SALTS_OK && close_status != SALTS_EALREADY) return close_status;
+            if (finish_packet) {
+                const int close_status = cnet_packet_session_close(&server->packet_endpoint, packet);
+                if (close_status != SALTS_OK && close_status != SALTS_EALREADY) return close_status;
+                break;
+            }
+            if (status != SALTS_OK || final) break;
         }
     }
     server->send_cursor = (server->send_cursor + 1u) % server->connection_capacity;
@@ -1511,6 +1552,10 @@ static int turbo_rtsp_server_stream_init(turbo_rtsp_server_t *server) {
     network.backend = turbo_rtsp_backend();
     network.connection_capacity = server->connection_capacity;
     network.command_capacity = queue_capacity;
+    /* Each live peer receives its own share of the native retained-operation
+     * budget. No slow peer can consume the global CNet write capacity. */
+    network.send_limits.operations = server->connection_capacity * TURBO_RTSP_NATIVE_SENDS_PER_PEER;
+    network.send_limits.connection_operations = TURBO_RTSP_NATIVE_SENDS_PER_PEER;
     network.request_capacity = server->connection_capacity * 2u;
     network.completion_batch_capacity =
         network.request_capacity < 256u ? network.request_capacity : 256u;
@@ -2024,7 +2069,8 @@ void turbo_rtsp_server_destroy(turbo_rtsp_server_t *server) {
     }
     if (server->send_queue) {
         for (i = 0; i < server->send_queue_capacity; ++i) {
-            free(server->send_queue[i].data);
+            if (server->send_queue[i].buffer)
+                mem_buffer_release(server->send_queue[i].buffer);
         }
     }
     if (server->sync_initialized) {

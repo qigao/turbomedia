@@ -66,7 +66,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: qigao/salts-cnet
-          ref: 1c0124fad3f99464da5542c621f63e4333cabf2f
+          ref: 11b899cb1887b87bbeb6f3d692162ad613e93f17
           path: build/rtsp-tsan-source/salts-cnet
           persist-credentials: false
           submodules: recursive
@@ -87,7 +87,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: qigao/chttp
-          ref: ddad852e4104aef1b75577e5326e9db1a185cb15
+          ref: 73400b09e429931a320d17f4e943cc295b94941a
           path: build/rtsp-tsan-source/chttp
           persist-credentials: false
           submodules: recursive
