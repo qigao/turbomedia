@@ -162,7 +162,7 @@ static int adapter_capture_delivery(const turbo_media_frame_t *frame, void *cont
     return TURBO_MEDIA_OK;
 }
 
-static void adapter_capture_failure(int error, void *context) {
+static void adapter_capture_terminal(int error, void *context) {
     adapter_delivery_capture_t *capture = context;
     capture->error = error;
 }
@@ -346,7 +346,7 @@ suite("turbo_media_server_rtsp_adapter") {
             const turbo_media_protocol_session_config_t observe = {
                 .protocol = TURBO_MEDIA_PROTOCOL_PIPELINE, .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER,
                 .key = key, .source_generation = description.generation,
-                .delivery = {adapter_capture_delivery, adapter_capture_failure, &capture}
+                .delivery = {adapter_capture_delivery, adapter_capture_terminal, &capture}
             };
             rc = turbo_media_server_protocol_session_open(runtime, &observe, &observer);
             check_equal(rc, TURBO_MEDIA_OK);
@@ -443,7 +443,7 @@ suite("turbo_media_server_rtsp_adapter") {
             turbo_media_server_runtime_destroy(runtime);
         }
 
-        it("shares a runtime across independent TCP owners and rejects stale PLAY") {
+        it("ends an old RTSP player across independent owners and rejects stale PLAY") {
             static const uint8_t a_first[] = {
                 0x80, 0xe0, 0x00, 0x01, 0, 0, 0, 1, 0, 0, 0, 0xa1, 0x65, 0xa1
             };
@@ -464,6 +464,9 @@ suite("turbo_media_server_rtsp_adapter") {
              * is negotiated; retain a bounded, explicit idle lifetime. */
             config_a.client_timeout_ms = 15000u;
             config_b.client_timeout_ms = 15000u;
+            /* pub_b, play_a and negotiated stale occupy all three slots.
+             * A new player requires actual server-side retirement of play_a. */
+            config_b.connection_capacity = 3u;
             const turbo_media_rtsp_server_adapter_config_t bridge_a = adapter_config("owner-a");
             const turbo_media_rtsp_server_adapter_config_t bridge_b = adapter_config("owner-b");
             turbo_media_rtsp_server_adapter_t *server_a = NULL, *server_b = NULL;
@@ -530,6 +533,13 @@ suite("turbo_media_server_rtsp_adapter") {
             pub_a = NULL;
             check_equal(turbo_media_server_runtime_describe_source(
                 runtime, &key_a, metadata, 1u, &after), TURBO_MEDIA_ERR_NOT_FOUND);
+            /* Publisher TEARDOWN is synchronous with Runtime source-end
+             * admission, not necessarily the transport terminal callback. */
+            uint8_t ended_channel = 0, ended_bytes[32];
+            size_t ended_size = 0;
+            check_not_equal(turbo_rtsp_client_recv_interleaved_frame(
+                play_a, &ended_channel, ended_bytes, sizeof(ended_bytes), &ended_size), 0);
+            check_equal(turbo_rtsp_client_teardown(play_a), -1);
 
             replacement = adapter_open_recorder(RTSP_ADAPTER_OWNER_A_PORT,
                 RTSP_OWNER_A_PUBLISH, RTSP_OWNER_A_PUBLISH "/trackID=0");
@@ -550,9 +560,8 @@ suite("turbo_media_server_rtsp_adapter") {
             check_equal(rc_a, 0);
             if (rc_a) goto generation_cleanup;
 
-            /* Close the old active session only after its replacement has
-             * a new subscriber. It must not touch the new generation. */
-            check_equal(turbo_rtsp_client_teardown(play_a), 0);
+            /* The old client object was kept alive through admission of the
+             * replacement. Its delayed destroy cannot touch the new generation. */
             turbo_rtsp_client_destroy(play_a);
             play_a = NULL;
             check_equal(turbo_rtsp_client_send_interleaved_frame(replacement, 0u, a_replaced, sizeof(a_replaced)), 0);
@@ -565,6 +574,8 @@ suite("turbo_media_server_rtsp_adapter") {
             check_equal(stats.tracks_registered, 3u);
             check_equal(stats.subscriptions_created, 3u);
             check_equal(stats.subscriptions_removed, 1u);
+            check_equal(stats.subscriptions_ended, 1u);
+            check_equal(stats.subscriptions_failed, 0u);
             check_equal(stats.sources_removed, 1u);
 
             check_equal(turbo_rtsp_client_teardown(new_player), 0);
@@ -575,6 +586,8 @@ suite("turbo_media_server_rtsp_adapter") {
             check_equal(stats.source_count, 0u);
             check_equal(stats.frames_published, 4u);
             check_equal(stats.subscriptions_removed, 3u);
+            check_equal(stats.subscriptions_ended, 1u);
+            check_equal(stats.subscriptions_failed, 0u);
             check_equal(stats.sources_removed, 3u);
 
         generation_cleanup:

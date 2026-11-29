@@ -258,7 +258,7 @@ static int open_publisher(turbo_media_protocol_session_t *session,
                           const turbo_media_protocol_session_config_t *config) {
     turbo_media_server_runtime_t *runtime = session->runtime;
     if (config->source_generation != 0 || !config->tracks || !config->track_count ||
-        config->delivery.enqueue || config->delivery.failed ||
+        config->delivery.enqueue || config->delivery.terminal ||
         config->delivery.context || config->replay_cached)
         return TURBO_MEDIA_ERR_INVALID;
     if (config->track_count > runtime->config.source_config.max_tracks)
@@ -299,27 +299,30 @@ static int runtime_enqueue_player(const turbo_media_frame_t *frame, void *contex
     return session->delivery.enqueue(frame, session->delivery.context);
 }
 
-static void runtime_player_failed(int error, void *context) {
+static void runtime_player_terminal(int status, void *context) {
     turbo_media_protocol_session_t *session = context;
     session->subscription_id = 0; /* Source has already removed it. */
     sync_mutex_lock(&session->runtime->stats_mutex);
     ++session->runtime->stats.subscriptions_removed;
-    ++session->runtime->stats.subscriptions_failed;
+    if (status == TURBO_MEDIA_OK)
+        ++session->runtime->stats.subscriptions_ended;
+    else
+        ++session->runtime->stats.subscriptions_failed;
     sync_mutex_unlock(&session->runtime->stats_mutex);
-    session->delivery.failed(error, session->delivery.context);
+    session->delivery.terminal(status, session->delivery.context);
 }
 
 static int open_player(turbo_media_protocol_session_t *session,
                        const turbo_media_protocol_session_config_t *config) {
     if (!config->source_generation || !config->delivery.enqueue ||
-        !config->delivery.failed || config->tracks || config->track_count)
+        !config->delivery.terminal || config->tracks || config->track_count)
         return TURBO_MEDIA_ERR_INVALID;
     session->generation = config->source_generation;
     turbo_media_source_t *source = session_source(session);
     if (!source) return TURBO_MEDIA_ERR_NOT_FOUND;
     session->delivery = config->delivery;
     const turbo_media_delivery_endpoint_t endpoint = {
-        .enqueue = runtime_enqueue_player, .failed = runtime_player_failed,
+        .enqueue = runtime_enqueue_player, .terminal = runtime_player_terminal,
         .context = session
     };
     int rc = turbo_media_source_subscribe(source, &endpoint,
@@ -365,11 +368,11 @@ static void runtime_close_on_owner(turbo_media_protocol_session_t *session) {
     turbo_media_source_t *source = session_source(session);
     if (source) {
         if (session->role == TURBO_MEDIA_PROTOCOL_ROLE_PUBLISHER) {
-            turbo_media_source_stats_t stats;
-            turbo_media_source_get_stats(source, &stats);
-            turbo_media_registry_remove(runtime->registry, &session->key);
+            /* Removal invokes each remaining player's terminal callback.
+             * That callback is the only accounting path for retirement. */
+            if (turbo_media_registry_remove(runtime->registry, &session->key) != TURBO_MEDIA_OK)
+                abort();
             sync_mutex_lock(&runtime->stats_mutex);
-            runtime->stats.subscriptions_removed += stats.subscriber_count;
             runtime->stats.source_count--;
             runtime->stats.sources_removed++;
             sync_mutex_unlock(&runtime->stats_mutex);

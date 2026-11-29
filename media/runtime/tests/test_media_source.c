@@ -10,6 +10,7 @@
 typedef struct {
     int count;
     int failures;
+    int ended;
     int error;
     uint8_t first_byte[8];
     int keyframe[8];
@@ -90,10 +91,11 @@ static int failing_frame_cb(const turbo_media_frame_t *frame,
     return -77;
 }
 
-static void capture_failure(int error, void *context) {
+static void capture_terminal(int status, void *context) {
     frame_capture_t *capture = context;
-    ++capture->failures;
-    capture->error = error;
+    if (status == TURBO_MEDIA_OK) ++capture->ended;
+    else ++capture->failures;
+    capture->error = status;
 }
 
 suite("turbo_media_source") {
@@ -162,7 +164,7 @@ suite("turbo_media_source") {
 
             check_equal(turbo_media_source_add_track(source, &track, &track_id), TURBO_MEDIA_OK);
             const turbo_media_delivery_endpoint_t endpoint = {
-                capture_frame_cb, capture_failure, &capture
+                capture_frame_cb, capture_terminal, &capture
             };
             check_equal(turbo_media_source_subscribe(source, &endpoint, 0,
                                                     &subscription_id), TURBO_MEDIA_OK);
@@ -199,7 +201,7 @@ suite("turbo_media_source") {
             check_equal(turbo_media_source_add_track(source, &track, &track_id), TURBO_MEDIA_OK);
             for (size_t i = 0; i < 3; ++i) {
                 const turbo_media_delivery_endpoint_t endpoint = {
-                    i == 1 ? failing_frame_cb : capture_frame_cb, capture_failure, &captures[i]
+                    i == 1 ? failing_frame_cb : capture_frame_cb, capture_terminal, &captures[i]
                 };
                 check_equal(turbo_media_source_subscribe(source, &endpoint, 0, &ids[i]), TURBO_MEDIA_OK);
             }
@@ -225,8 +227,15 @@ suite("turbo_media_source") {
             check_equal(stats.subscriber_count, 2u);
             check_equal(turbo_media_source_unsubscribe(source, ids[1]), TURBO_MEDIA_ERR_NOT_FOUND);
             check_equal(turbo_media_source_unsubscribe(source, ids[0]), TURBO_MEDIA_OK);
-            check_equal(turbo_media_source_unsubscribe(source, ids[2]), TURBO_MEDIA_OK);
+            /* Explicit unsubscribe is silent, failure is never notified
+             * twice, and the remaining live endpoint receives source end. */
             turbo_media_source_destroy(source);
+            check_equal(captures[0].ended, 0);
+            check_equal(captures[1].ended, 0);
+            check_equal(captures[1].failures, 1);
+            check_equal(captures[2].ended, 1);
+            check_equal(captures[2].failures, 0);
+            check_equal(captures[2].error, TURBO_MEDIA_OK);
         }
 
         it("replays cached GOP from the latest video keyframe") {
@@ -254,7 +263,7 @@ suite("turbo_media_source") {
             check_equal(turbo_media_source_publish(source, &frame), TURBO_MEDIA_OK);
 
             const turbo_media_delivery_endpoint_t endpoint = {
-                capture_frame_cb, capture_failure, &replay
+                capture_frame_cb, capture_terminal, &replay
             };
             check_equal(turbo_media_source_subscribe(source, &endpoint, 1, NULL), TURBO_MEDIA_OK);
             check_equal(replay.count, 2);
@@ -264,6 +273,8 @@ suite("turbo_media_source") {
             check_equal(replay.pts[1], 30);
 
             turbo_media_source_destroy(source);
+            check_equal(replay.ended, 1);
+            check_equal(replay.failures, 0);
         }
 
         it("does not leave a subscriber when cached replay fails") {
@@ -285,7 +296,7 @@ suite("turbo_media_source") {
             frame_capture_t rejected = {0};
             uint64_t subscription = 0;
             const turbo_media_delivery_endpoint_t endpoint = {
-                failing_frame_cb, capture_failure, &rejected
+                failing_frame_cb, capture_terminal, &rejected
             };
             check_equal(turbo_media_source_subscribe(source, &endpoint, 1, &subscription), -77);
             check_equal(subscription, 0u);
@@ -296,6 +307,8 @@ suite("turbo_media_source") {
             check_equal(stats.subscriber_count, 0);
 
             turbo_media_source_destroy(source);
+            check_equal(rejected.ended, 0);
+            check_equal(rejected.failures, 0);
         }
     }
 

@@ -655,11 +655,11 @@ static int pipeline_test_open_publisher(turbo_media_server_runtime_t *runtime,
     return turbo_media_server_protocol_session_open(runtime, &config, session);
 }
 
-/* Test capture endpoints must never be retired unexpectedly. */
-static void pipeline_test_delivery_failed(int error, void *context) {
-    (void)error;
+/* These captures explicitly unsubscribe before their publisher closes. */
+static void pipeline_test_delivery_terminal(int status, void *context) {
     (void)context;
-    abort();
+    /* Source end may occur during failure cleanup, but delivery must succeed. */
+    if (status != TURBO_MEDIA_OK) abort();
 }
 
 static int pipeline_test_open_player(turbo_media_server_runtime_t *runtime,
@@ -670,7 +670,7 @@ static int pipeline_test_open_player(turbo_media_server_runtime_t *runtime,
         .protocol = TURBO_MEDIA_PROTOCOL_RTSP,
         .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER,
         .key = *key, .source_generation = generation,
-        .delivery = {callback, pipeline_test_delivery_failed, context}
+        .delivery = {callback, pipeline_test_delivery_terminal, context}
     };
     return turbo_media_server_protocol_session_open(runtime, &config, session);
 }

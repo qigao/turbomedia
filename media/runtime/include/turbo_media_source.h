@@ -24,7 +24,8 @@ typedef enum {
     TURBO_MEDIA_ERR_EXISTS = -3,
     TURBO_MEDIA_ERR_NOT_FOUND = -4,
     TURBO_MEDIA_ERR_FULL = -5,
-    TURBO_MEDIA_ERR_STATE = -6
+    TURBO_MEDIA_ERR_STATE = -6,
+    TURBO_MEDIA_ERR_SOURCE_ENDED = -7
 } turbo_media_result_t;
 
 typedef enum {
@@ -93,14 +94,16 @@ typedef struct turbo_media_registry_s turbo_media_registry_t;
  * identifies its source; no mutable source pointer crosses the callback. */
 typedef int (*turbo_media_frame_cb)(const turbo_media_frame_t *frame,
                                     void *user_data);
-/* A live enqueue rejection retires the subscription before this notification.
- * Both functions execute on the Source owner; neither may reenter mutation.
- * The original error is delivered exactly once. An open/replay failure is
- * returned directly to the opener instead (no admitted subscription). */
-typedef void (*turbo_media_delivery_failed_cb)(int error, void *context);
+/* One terminal notification after retirement of an admitted subscription.
+ * TURBO_MEDIA_OK means its source generation ended; any nonzero status is
+ * the original live enqueue rejection. Explicit unsubscribe is silent;
+ * open/replay failures are returned to the opener, not notified.
+ * Both callbacks execute on the Source owner and must not reenter mutation.
+ * The endpoint context must outlive unsubscription or terminal return. */
+typedef void (*turbo_media_delivery_terminal_cb)(int status, void *context);
 typedef struct {
     turbo_media_frame_cb enqueue;
-    turbo_media_delivery_failed_cb failed;
+    turbo_media_delivery_terminal_cb terminal;
     void *context;
 } turbo_media_delivery_endpoint_t;
 
@@ -116,6 +119,8 @@ TURBO_MEDIA_API turbo_media_source_t *turbo_media_source_create(
     const turbo_media_source_key_t *key,
     const turbo_media_source_config_t *config);
 
+/* Seal the source and notify every remaining admitted endpoint of source
+ * end before freeing its tracks/cache. Registry removal uses this same path. */
 TURBO_MEDIA_API void turbo_media_source_destroy(turbo_media_source_t *source);
 
 TURBO_MEDIA_API const turbo_media_source_key_t *turbo_media_source_key(

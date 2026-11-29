@@ -24,7 +24,8 @@ typedef enum turbo_pipeline_status {
     TURBO_PIPELINE_ESTATE = -7,
     TURBO_PIPELINE_ESTOPPED = -8,
     TURBO_PIPELINE_EBACKPRESSURE = -9,
-    TURBO_PIPELINE_ECALLBACK = -10
+    TURBO_PIPELINE_ECALLBACK = -10,
+    TURBO_PIPELINE_ESOURCEENDED = -11 /* Live Runtime generation retired; not file EOF. */
 } turbo_pipeline_status_t;
 
 typedef enum turbo_pipeline_state {
@@ -92,7 +93,8 @@ TURBO_MEDIA_API turbo_pipeline_t *turbo_pipeline_create_from_yaml(
  * The runtime is borrowed and must outlive the pipeline. Binding is accepted
  * only in CREATED state. Preparation and subscription closure are synchronous
  * commands on the dedicated Runtime owner. The publisher may continue while
- * run() stops or fails. Destruction closes both sessions before releasing
+ * run() stops or fails. Runtime source end also retires the output publisher
+ * before run() returns ESOURCEENDED. Destruction closes any remaining sessions before releasing
  * the bounded input queue.
  */
 TURBO_MEDIA_API turbo_pipeline_status_t turbo_pipeline_bind_server_runtime(

@@ -292,6 +292,17 @@ void turbo_media_source_destroy(turbo_media_source_t *source) {
 
     if (!source) return;
 
+    /* Registry removal has already unpublished this generation. Retire
+     * each remaining subscription before its single source-end callback.
+     * No allocation, replay, or mutation reentry is required. */
+    source->state = TURBO_MEDIA_SOURCE_CLOSED;
+    while (source->subscriber_count) {
+        const turbo_media_delivery_endpoint_t endpoint =
+            source->subscribers[--source->subscriber_count].endpoint;
+        source->stats.subscriber_count = source->subscriber_count;
+        endpoint.terminal(TURBO_MEDIA_OK, endpoint.context);
+    }
+
     if (source->tracks) {
         for (i = 0; i < source->track_count; ++i) {
             turbo_media_free_track(&source->tracks[i]);
@@ -415,7 +426,7 @@ int turbo_media_source_publish(turbo_media_source_t *source,
          * the next subscriber to i, so no healthy endpoint is skipped. */
         remove_subscription_at(source, i);
         ++source->stats.subscriptions_failed;
-        subscriber.endpoint.failed(rc, subscriber.endpoint.context);
+        subscriber.endpoint.terminal(rc, subscriber.endpoint.context);
     }
 
     return TURBO_MEDIA_OK;
@@ -429,7 +440,7 @@ int turbo_media_source_subscribe(turbo_media_source_t *source,
     size_t i;
     int rc;
 
-    if (!source || !endpoint || !endpoint->enqueue || !endpoint->failed)
+    if (!source || !endpoint || !endpoint->enqueue || !endpoint->terminal)
         return TURBO_MEDIA_ERR_INVALID;
     if (source->state == TURBO_MEDIA_SOURCE_CLOSED) return TURBO_MEDIA_ERR_STATE;
     if (source->subscriber_count >= source->config.max_subscribers) {

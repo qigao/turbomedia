@@ -229,9 +229,9 @@ static int rtc_capture_frame(const turbo_media_frame_t *frame,
     return TURBO_MEDIA_OK;
 }
 
-static void rtc_capture_failure(int error, void *context) {
+static void rtc_capture_terminal(int status, void *context) {
     rtc_capture_t *capture = context;
-    capture->error = error;
+    capture->error = status;
 }
 
 typedef struct {
@@ -404,7 +404,7 @@ suite("turbo_media_webrtc") {
             player_config.key = key;
             player_config.source_generation = description.generation;
             player_config.delivery = (turbo_media_delivery_endpoint_t){
-                rtc_capture_frame, rtc_capture_failure, &capture
+                rtc_capture_frame, rtc_capture_terminal, &capture
             };
             check_equal(turbo_media_server_protocol_session_open(
                              runtime, &player_config, &player),
@@ -514,17 +514,34 @@ suite("turbo_media_webrtc") {
             check_equal(rtc_fake.send_count, 2);
             check_equal(rtc_fake.last_sent_byte, 0xAA);
 
-            turbo_media_webrtc_session_destroy(session);
+            /* Leave an admitted packet pending on the player owner. Source
+             * end cancels it, notifies CLOSED once, and releases the peer
+             * without needing to destroy the player wrapper first. */
             packet[sizeof(packet) - 1] = 0xBB;
             check_equal(turbo_media_server_protocol_session_publish(publisher, &frame),
                          TURBO_MEDIA_OK);
-            check_equal(rtc_fake.send_count, 2);
-
             turbo_media_server_protocol_session_close(publisher);
+            check_equal(rtc_fake.send_count, 2);
+            check_equal(turbo_media_webrtc_session_pump(session), TURBO_MEDIA_ERR_SOURCE_ENDED);
+            check_equal(turbo_media_webrtc_session_state(session), TURBO_MEDIA_WEBRTC_PEER_CLOSED);
+            check_equal(turbo_media_webrtc_session_last_error(session), TURBO_MEDIA_ERR_SOURCE_ENDED);
+            check_equal(events.state_count, 2);
+            check_equal(events.last_state, TURBO_MEDIA_WEBRTC_PEER_CLOSED);
+            check_equal(rtc_fake.destroy_count, 1);
+            check_equal(rtc_fake.send_count, 2);
+            check_equal(turbo_media_webrtc_session_pump(session), TURBO_MEDIA_ERR_SOURCE_ENDED);
+            check_equal(events.state_count, 2);
+            turbo_media_webrtc_session_destroy(session);
+            check_equal(rtc_fake.destroy_count, 1);
+            turbo_media_server_stats_t stats;
+            check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
+            check_equal(stats.subscriptions_removed, 1u);
+            check_equal(stats.subscriptions_ended, 1u);
+            check_equal(stats.subscriptions_failed, 0u);
             turbo_media_server_runtime_destroy(runtime);
         }
 
-        it("relays fake WHIP RTP through Pipeline to a fake WHEP player") {
+        it("relays WHIP RTP through Pipeline and propagates source end to WHEP") {
             static const char pipeline_yaml[] =
                 "api_version: turbo.media.pipeline/v1\n"
                 "id: whip-to-whep\n"
@@ -632,12 +649,26 @@ suite("turbo_media_webrtc") {
             check_equal(rtc_fake.last_sent_size, sizeof(idr_packet));
             check_equal(rtc_fake.last_sent_byte, 0x88);
 
-            check_equal(turbo_pipeline_request_stop(pipeline),
-                         TURBO_PIPELINE_OK);
+            /* Terminate the upstream publisher, not the pipeline runner.
+             * The input notification must wake the runner and retire the
+             * output generation before it returns. WHEP settles on pump. */
+            turbo_media_webrtc_session_destroy(whip);
+            whip = NULL;
             check_equal(sync_thread_join(&thread), 0);
             sync_thread_destroy(&thread);
             thread = NULL;
-            check_equal(run.status, TURBO_PIPELINE_ESTOPPED);
+            check_equal(run.status, TURBO_PIPELINE_ESOURCEENDED);
+            check_equal(turbo_pipeline_state(pipeline), TURBO_PIPELINE_STATE_STOPPED);
+            turbo_media_server_stats_t ended;
+            check_equal(turbo_media_server_runtime_get_stats(runtime, &ended), TURBO_MEDIA_OK);
+            check_equal(ended.source_count, 0u);
+            check_equal(ended.sources_removed, 2u);
+            check_equal(ended.subscriptions_removed, 2u);
+            check_equal(ended.subscriptions_ended, 2u);
+            check_equal(ended.subscriptions_failed, 0u);
+            check_equal(turbo_media_webrtc_session_pump(whep), TURBO_MEDIA_ERR_SOURCE_ENDED);
+            check_equal(turbo_media_webrtc_session_state(whep), TURBO_MEDIA_WEBRTC_PEER_CLOSED);
+            check_equal(atomic_load_explicit(&rtc_fake.send_count, memory_order_acquire), 1);
 
         rtc_pipeline_cleanup:
             if (thread) {

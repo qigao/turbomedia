@@ -1680,12 +1680,13 @@ static int pipeline_runtime_on_frame(const turbo_media_frame_t *frame,
     return TURBO_MEDIA_OK;
 }
 
-static void pipeline_runtime_delivery_failed(int error, void *context) {
+static void pipeline_runtime_delivery_terminal(int result, void *context) {
     turbo_pipeline_t *pipeline = context;
     pipeline_runtime_rtp_t *runtime = &pipeline->runtime_rtp;
-    const turbo_pipeline_status_t status = error == TURBO_MEDIA_ERR_FULL
-        ? TURBO_PIPELINE_EBACKPRESSURE
-        : error == TURBO_MEDIA_ERR_NOMEM ? TURBO_PIPELINE_ENOMEM : TURBO_PIPELINE_EIO;
+    const turbo_pipeline_status_t status = result == TURBO_MEDIA_OK
+        ? TURBO_PIPELINE_ESOURCEENDED
+        : result == TURBO_MEDIA_ERR_FULL ? TURBO_PIPELINE_EBACKPRESSURE
+        : result == TURBO_MEDIA_ERR_NOMEM ? TURBO_PIPELINE_ENOMEM : TURBO_PIPELINE_EIO;
     sync_mutex_lock(&runtime->mutex);
     runtime->accepting = 0;
     atomic_store_explicit(&runtime->async_status, status, memory_order_release);
@@ -1942,7 +1943,7 @@ static int pipeline_runtime_prepare(turbo_pipeline_t *pipeline,
         .source_generation = description.generation,
         .delivery = {
             .enqueue = pipeline_runtime_on_frame,
-            .failed = pipeline_runtime_delivery_failed,
+            .terminal = pipeline_runtime_delivery_terminal,
             .context = pipeline
         },
         .replay_cached = runtime->replay_cached
@@ -3484,9 +3485,24 @@ static turbo_pipeline_status_t pipeline_run_runtime_rtp(
             break;
         }
     }
-    /* The Runtime owner removes the subscription after the runner and any
-     * concurrent stop calls have returned. The callback can still be borrowed. */
     pipeline_runtime_seal(runtime);
+    if (status == TURBO_PIPELINE_ESOURCEENDED) {
+        /* Source-end seals admission and the runner discards queued live RTP.
+         * Any packet claimed by the runner has already settled. Propagate the
+         * terminal to our downstream generation on this owner, never from
+         * the borrowed Runtime callback. Keep synchronization storage alive
+         * until all concurrent request_stop callers and destroy have joined. */
+        turbo_media_server_protocol_session_close(runtime->input_player);
+        runtime->input_player = NULL;
+        turbo_media_server_protocol_session_close(runtime->output_publisher);
+        runtime->output_publisher = NULL;
+        atomic_store_explicit(&pipeline->stop_requested, 0, memory_order_release);
+        atomic_store_explicit(&pipeline->state, TURBO_PIPELINE_STATE_STOPPED,
+                              memory_order_release);
+        return pipeline_error_set(error, status, pipeline->nodes[pipeline->source_node].id,
+                                  "Runtime input source generation ended");
+    }
+    /* Other exits retain the prepared owner resources until destroy. */
     if (stopped) {
         atomic_store_explicit(&pipeline->stop_requested, 0,
                               memory_order_release);
