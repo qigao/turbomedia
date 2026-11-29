@@ -162,6 +162,8 @@ struct turbo_rtsp_session_s {
     uint32_t generation;
     int active;
     int close_after_flush; /* Owner writes under admission mutex. */
+    enum { RTSP_ABORT_NONE, RTSP_ABORT_PENDING, RTSP_ABORT_DISPATCHED } abort_state;
+
     size_t send_head, send_tail;
     size_t send_count, send_bytes;
     char *pending;
@@ -513,13 +515,18 @@ static int turbo_rtsp_server_enqueue(
     turbo_rtsp_session_t *session, const void *data, size_t size) {
     if (!session || !session->server || !data || !size) return SALTS_EINVAL;
     turbo_rtsp_server_t *server = session->server;
-    if (session->io_kind == TURBO_RTSP_IO_WEBSOCKET)
-        return chttp_server_websocket_send_binary(&session->websocket_session, data, size);
-
     sync_mutex_lock(&server->mutex);
-    if (!session->active || server->stopping || session->close_after_flush) {
+    if (!session->active || server->stopping || session->close_after_flush ||
+        session->abort_state != RTSP_ABORT_NONE) {
         sync_mutex_unlock(&server->mutex);
         return SALTS_ESHUTDOWN;
+    }
+    if (session->io_kind == TURBO_RTSP_IO_WEBSOCKET) {
+        const chttp_server_websocket_session peer = session->websocket_session;
+        sync_mutex_unlock(&server->mutex);
+        /* CHttp revalidates the captured identity at copied-command admission,
+         * including copies racing its canonical abort. */
+        return chttp_server_websocket_send_binary(&peer, data, size);
     }
     if (size > server->peer_send_queue_bytes) {
         sync_mutex_unlock(&server->mutex);
@@ -579,6 +586,65 @@ static void turbo_rtsp_server_pop_send_locked(turbo_rtsp_session_t *session) {
 static void turbo_rtsp_server_discard_sends_locked(turbo_rtsp_session_t *session) {
     while (session->send_head)
         turbo_rtsp_server_pop_send_locked(session);
+}
+
+static int turbo_rtsp_session_aborting(turbo_rtsp_session_t *session) {
+    turbo_rtsp_server_t *server = session->server;
+    sync_mutex_lock(&server->mutex);
+    const int aborting = session->abort_state != RTSP_ABORT_NONE;
+    sync_mutex_unlock(&server->mutex);
+    return aborting;
+}
+
+turbo_rtsp_session_identity_t turbo_rtsp_session_capture(turbo_rtsp_session_t *session) {
+    if (!session || !session->server) return (turbo_rtsp_session_identity_t){0};
+    turbo_rtsp_server_t *server = session->server;
+    sync_mutex_lock(&server->mutex);
+    turbo_rtsp_session_identity_t identity = {0};
+    if (session->active) {
+        identity.server = server;
+        identity.slot = (size_t)(session - server->sessions) + 1u;
+        identity.generation = session->generation;
+    }
+    sync_mutex_unlock(&server->mutex);
+    return identity;
+}
+
+int turbo_rtsp_session_abort(const turbo_rtsp_session_identity_t *identity) {
+    if (!identity || !identity->server || !identity->slot || !identity->generation)
+        return SALTS_EINVAL;
+    turbo_rtsp_server_t *server = identity->server;
+    sync_mutex_lock(&server->mutex);
+    int status;
+    if (identity->slot > server->connection_capacity) {
+        status = SALTS_ENOENT;
+    } else {
+        turbo_rtsp_session_t *session = &server->sessions[identity->slot - 1u];
+        if (!session->active || session->generation != identity->generation) {
+            status = SALTS_ENOENT;
+        } else if (server->stopping) {
+            status = SALTS_ESHUTDOWN;
+        } else if (session->abort_state != RTSP_ABORT_NONE) {
+            status = SALTS_EALREADY;
+        } else if (session->io_kind == TURBO_RTSP_IO_WEBSOCKET) {
+            /* Admission only: CHttp owns terminal dispatch and copied commands.
+             * The RTSP lock fences peer retirement while capturing admission. */
+            status = chttp_server_websocket_abort(&session->websocket_session);
+            if (status == SALTS_OK || status == SALTS_EALREADY)
+                session->abort_state = RTSP_ABORT_DISPATCHED;
+        } else {
+            session->abort_state = RTSP_ABORT_PENDING;
+            /* A cross-owner abort publishes intent; it never closes NativeIO
+             * or frees a record that the worker has already claimed. */
+            if (session->io_kind == TURBO_RTSP_IO_STREAM && server->network_initialized)
+                (void)cnet_client_wake(&server->network);
+            else if (session->io_kind == TURBO_RTSP_IO_PACKET && server->packet_initialized)
+                (void)cnet_packet_wake(&server->packet_endpoint);
+            status = SALTS_OK;
+        }
+    }
+    sync_mutex_unlock(&server->mutex);
+    return status;
 }
 
 static void turbo_rtsp_session_clear_udp(turbo_rtsp_session_t *session) {
@@ -1046,9 +1112,13 @@ static void turbo_rtsp_server_session_release(
     }
     turbo_rtsp_session_clear_udp(session);
     free(session->pending);
+    /* Only the transport owner allocates/retires slots. The final reset must
+     * also be under the identity admission lock for cross-owner abort. */
+    sync_mutex_lock(&server->mutex);
     memset(session, 0, sizeof(*session));
     session->server = server;
     session->generation = generation;
+    sync_mutex_unlock(&server->mutex);
 }
 
 static int turbo_rtsp_server_session_append(
@@ -1083,6 +1153,7 @@ static int turbo_rtsp_server_session_append(
     session->pending_len += size;
 
     while (offset < session->pending_len) {
+        if (turbo_rtsp_session_aborting(session)) return 0;
         size_t consumed = 0;
         int status = turbo_rtsp_parse_one(
             session,
@@ -1161,16 +1232,38 @@ static turbo_rtsp_session_t *turbo_rtsp_server_find_websocket_session(
 /* One visit per peer per pass. Backpressure leaves that peer's head
  * intact and does not prevent other peers from advancing. Native progress
  * runs between passes; no recursive drain from send completion callbacks. */
-static size_t turbo_rtsp_server_drain_sends(turbo_rtsp_server_t *server) {
-    size_t progressed = 0;
+static int turbo_rtsp_server_drain_sends(turbo_rtsp_server_t *server, size_t *progressed) {
+    *progressed = 0;
     for (size_t checked = 0; checked < server->connection_capacity; ++checked) {
         const size_t index = (server->send_cursor + checked) % server->connection_capacity;
         turbo_rtsp_session_t *session = &server->sessions[index];
         sync_mutex_lock(&server->mutex);
-        if (!session->active || !session->send_head) {
+        if (!session->active) {
             sync_mutex_unlock(&server->mutex);
             continue;
         }
+        if (session->abort_state == RTSP_ABORT_PENDING) {
+            session->abort_state = RTSP_ABORT_DISPATCHED;
+            turbo_rtsp_server_discard_sends_locked(session);
+            const turbo_rtsp_io_kind_t kind = session->io_kind;
+            const cnet_connection connection = session->connection;
+            const cnet_packet_session packet = session->packet_session;
+            sync_mutex_unlock(&server->mutex);
+            /* Packet close may publish a terminal callback inline; never
+             * hold the admission lock or access the slot after dispatch. */
+            const int status = kind == TURBO_RTSP_IO_STREAM
+                ? cnet_close(&server->network, connection)
+                : cnet_packet_session_close(&server->packet_endpoint, packet);
+            if (status != SALTS_OK && status != SALTS_EALREADY) return status;
+            ++*progressed;
+            continue;
+        }
+        if (session->abort_state != RTSP_ABORT_NONE || !session->send_head) {
+            sync_mutex_unlock(&server->mutex);
+            continue;
+        }
+        /* The worker claims this head before dropping the lock. Abort only
+         * publishes intent; it cannot free this borrowed record. */
         const turbo_rtsp_server_send_t command = server->send_queue[session->send_head - 1u];
         const int final = session->close_after_flush && !command.next;
         sync_mutex_unlock(&server->mutex);
@@ -1187,24 +1280,22 @@ static size_t turbo_rtsp_server_drain_sends(turbo_rtsp_server_t *server) {
 
         sync_mutex_lock(&server->mutex);
         turbo_rtsp_server_pop_send_locked(session);
-        if (status != SALTS_OK) {
-            session->close_after_flush = 1;
-            turbo_rtsp_server_discard_sends_locked(session);
-        }
+        if (status != SALTS_OK && session->abort_state == RTSP_ABORT_NONE)
+            session->abort_state = RTSP_ABORT_PENDING;
+        const int finish_packet = status == SALTS_OK && final &&
+            session->io_kind == TURBO_RTSP_IO_PACKET &&
+            session->abort_state == RTSP_ABORT_NONE;
+        const cnet_packet_session packet = session->packet_session;
         sync_mutex_unlock(&server->mutex);
-        ++progressed;
+        ++*progressed;
 
-        /* Retire the local queue independently. Native terminal admission
-         * still has the released CNet close contract. */
-        if (session->io_kind == TURBO_RTSP_IO_STREAM) {
-            if (status != SALTS_OK)
-                (void)cnet_close(&server->network, session->connection);
-        } else if (status != SALTS_OK || final) {
-            (void)cnet_packet_session_close(&server->packet_endpoint, session->packet_session);
+        if (finish_packet) {
+            const int close_status = cnet_packet_session_close(&server->packet_endpoint, packet);
+            if (close_status != SALTS_OK && close_status != SALTS_EALREADY) return close_status;
         }
     }
     server->send_cursor = (server->send_cursor + 1u) % server->connection_capacity;
-    return progressed;
+    return SALTS_OK;
 }
 
 static void turbo_rtsp_server_stream_state(
@@ -1233,11 +1324,12 @@ static void turbo_rtsp_server_stream_receive(
     cnet_connection connection,
     const cnet_receive_view *view) {
     turbo_rtsp_session_t *session = (turbo_rtsp_session_t *)user;
-    if (!session || !session->active || !view ||
-        turbo_rtsp_server_session_append(session, view->data, view->size) != 0) {
-        if (session && session->active && !session->close_after_flush) {
+    if (!session || !session->active || turbo_rtsp_session_aborting(session)) return;
+    const int status = view ? turbo_rtsp_server_session_append(session, view->data, view->size) : -1;
+    if (turbo_rtsp_session_aborting(session)) return;
+    if (status != 0) {
+        if (!session->close_after_flush)
             (void)cnet_close(&session->server->network, connection);
-        }
         return;
     }
     if (!session->close_after_flush &&
@@ -1304,12 +1396,10 @@ static void turbo_rtsp_server_packet_receive(
     turbo_rtsp_session_t *session =
         server ? turbo_rtsp_server_find_packet_session(server, packet) : NULL;
     (void)endpoint;
-    if (!session || !view ||
-        turbo_rtsp_server_session_append(session, view->data, view->size) != 0) {
-        if (session && !session->close_after_flush) {
-            (void)cnet_packet_session_close(&server->packet_endpoint, packet);
-        }
-    }
+    if (!session || turbo_rtsp_session_aborting(session)) return;
+    const int status = view ? turbo_rtsp_server_session_append(session, view->data, view->size) : -1;
+    if (status != 0 && !turbo_rtsp_session_aborting(session) && !session->close_after_flush)
+        (void)cnet_packet_session_close(&server->packet_endpoint, packet);
 }
 
 static void turbo_rtsp_server_packet_error(
@@ -1392,7 +1482,9 @@ int turbo_rtsp_server_websocket_event(void *user, const chttp_websocket_event_vi
         return SALTS_OK;
     }
     if (event->kind == CHTTP_WEBSOCKET_EVENT_MESSAGE) {
+        if (turbo_rtsp_session_aborting(session)) return SALTS_OK;
         if (turbo_rtsp_server_session_append(session, event->data, event->size) != 0) {
+            if (turbo_rtsp_session_aborting(session)) return SALTS_OK;
             return chttp_server_websocket_close(scope->peer, 1002u, NULL, 0u);
         }
     } else if (event->kind == CHTTP_WEBSOCKET_EVENT_CLOSE) {
@@ -1560,8 +1652,10 @@ static void turbo_rtsp_server_worker(void *arg) {
             break;
         }
         sync_mutex_unlock(&server->mutex);
-        const uint32_t wait_ms = turbo_rtsp_server_drain_sends(server)
-            ? 0u : TURBO_RTSP_SERVER_POLL_SLICE_MS;
+        size_t progressed = 0;
+        status = turbo_rtsp_server_drain_sends(server, &progressed);
+        if (status != SALTS_OK) break;
+        const uint32_t wait_ms = progressed ? 0u : TURBO_RTSP_SERVER_POLL_SLICE_MS;
         if (server->control_transport == TURBO_RTSP_CONTROL_TRANSPORT_KCP) {
             status = cnet_packet_poll(&server->packet_endpoint, wait_ms, &events);
         } else {

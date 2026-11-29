@@ -439,6 +439,27 @@ TURBO_MEDIA_API const turbo_rtsp_request_t *turbo_rtsp_session_get_last_request(
 TURBO_MEDIA_API const turbo_rtsp_message_t *turbo_rtsp_session_get_last_message(
     const turbo_rtsp_session_t *session);
 
+/* Capture a live session in its owner callback. This value may cross owners;
+ * it does not retain the server. Keep the server alive through abort admission. */
+typedef struct {
+    turbo_rtsp_server_t *server;
+    size_t slot; /* One-based. Zero is invalid. */
+    uint32_t generation;
+} turbo_rtsp_session_identity_t;
+
+TURBO_MEDIA_API turbo_rtsp_session_identity_t turbo_rtsp_session_capture(
+    turbo_rtsp_session_t *session);
+
+/* Abnormal terminal control, independent of ordinary send capacity.
+ * SALTS_OK seals the captured generation immediately. Only its transport
+ * owner discards unsubmitted records and requests native termination.
+ * Native-accepted work retains its actual transport ownership.
+ * Duplicate: SALTS_EALREADY; stale: SALTS_ENOENT; stopping: SALTS_ESHUTDOWN.
+ * No synchronous terminal callback. The borrowed session is not extended
+ * by this identity, and normal TEARDOWN is a distinct protocol operation. */
+TURBO_MEDIA_API int turbo_rtsp_session_abort(
+    const turbo_rtsp_session_identity_t *identity);
+
 /* Submit a copied interleaved record. Returns Salts status, including
  * SALTS_ENOBUFS, SALTS_EMSGSIZE, SALTS_ENOMEM and SALTS_ESHUTDOWN.
  * The session must remain borrowed through admission. Success does not
