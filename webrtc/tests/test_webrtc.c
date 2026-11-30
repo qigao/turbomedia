@@ -264,7 +264,8 @@ static void rtc_run_pipeline(void *parameter) {
 }
 
 /* SDP is exchanged directly; actual media uses native ICE/DTLS/SRTP. */
-enum { RTC_RTSP_PORT = 20619, RTC_RTSP_REVERSE_PORT = 20620, RTC_NATIVE_TIMEOUT_MS = 10000 };
+enum { RTC_RTSP_PORT = 20619, RTC_RTSP_REVERSE_PORT = 20620,
+       RTC_RTSP_BOUNDED_PORT = 20621, RTC_NATIVE_TIMEOUT_MS = 10000 };
 typedef struct {
     const uint8_t *payload;
     size_t payload_len;
@@ -391,13 +392,15 @@ static turbo_rtsp_client_t *rtc_native_open_rtsp_recorder(
     return client;
 }
 
-/* Prepare one-track RTSP playback, without admitting the subscription yet. */
+/* Prepare RTSP playback without admitting the subscription yet. */
 static turbo_rtsp_client_t *rtc_native_prepare_rtsp_player(
-    const turbo_rtsp_client_config_t *config, const char *uri) {
+    const turbo_rtsp_client_config_t *config, const char *uri, size_t track_count) {
     turbo_rtsp_client_t *client = turbo_rtsp_client_create(config);
     if (!client || turbo_rtsp_client_connect(client) != 0 ||
         turbo_rtsp_client_describe(client, uri) != 0 ||
-        turbo_rtsp_client_get_media_track_count(client) != 1u ||
+        turbo_rtsp_client_get_media_track_count(client) != track_count ||
+        (track_count == 2u &&
+         turbo_rtsp_client_setup_play_interleaved_track_index(client, 1u, 2u, 3u) != 0) ||
         turbo_rtsp_client_setup_play_interleaved_track_index(client, 0u, 6u, 7u) != 0) {
         turbo_rtsp_client_destroy(client);
         return NULL;
@@ -952,7 +955,7 @@ suite("turbo_media_webrtc") {
             turbo_media_server_runtime_destroy(runtime);
         }
 
-        it("isolates native WHIP and RTSP publishers across RTSP disconnect and source replacement") {
+        it("isolates RTSP replay backpressure and mixed publisher generation replacement") {
             static const char uri[] = "rtsp://127.0.0.1:20620/live/whip-production";
             static const uint8_t video_rtp[] = {
                 0x80, 0xe6, 0, 1, 0, 1, 0x5f, 0x90, 1, 2, 3, 4, 0x65, 0x99
@@ -967,6 +970,8 @@ suite("turbo_media_webrtc") {
                 0x80, 0xef, 0, 3, 0, 0, 0xbf, 0x40, 5, 6, 7, 8, 0xf8, 0xff, 0xfe
             };
             static const char other_uri[] = "rtsp://127.0.0.1:20620/live/other";
+            static const char bounded_uri[] = "rtsp://127.0.0.1:20621/live/whip-production";
+            static const char bounded_other_uri[] = "rtsp://127.0.0.1:20621/live/other";
             static const char other_sdp[] =
                 "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=rtsp-source\r\nt=0 0\r\n"
                 "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:trackID=0\r\n";
@@ -977,8 +982,9 @@ suite("turbo_media_webrtc") {
                 0x80, 0xe0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0xb2, 0x65, 0xb2
             };
             turbo_media_server_runtime_t *runtime = rtc_test_runtime_create();
-            turbo_media_rtsp_server_adapter_t *server = NULL;
+            turbo_media_rtsp_server_adapter_t *server = NULL, *bounded_server = NULL;
             turbo_rtsp_client_t *player = NULL;
+            turbo_rtsp_client_t *replay_player = NULL, *rejected = NULL;
             turbo_rtsp_client_t *other_pub = NULL, *other_player = NULL;
             turbo_rtsp_client_t *stale = NULL, *replacement_player = NULL;
             turbo_peer_connection_t *remote = NULL;
@@ -997,7 +1003,13 @@ suite("turbo_media_webrtc") {
                                .timestamp = 48960u, .payload_type = 111u, .marker = 1u}},
                           .expected_count = 2u}
             };
+            rtc_native_capture_t replay_capture = {
+                .video = {.expected_count = 1u}, .audio = {.expected_count = 1u}
+            };
+            replay_capture.video.expected[0] = capture.video.expected[0];
+            replay_capture.audio.expected[0] = capture.audio.expected[0];
             rtc_native_capture_init(&capture);
+            rtc_native_capture_init(&replay_capture);
             const turbo_rtsp_server_config_t rtsp_config = {
                 .bind_host = "127.0.0.1", .port = RTC_RTSP_REVERSE_PORT,
                 .control_transport = TURBO_RTSP_CONTROL_TRANSPORT_TCP,
@@ -1005,7 +1017,24 @@ suite("turbo_media_webrtc") {
                 .send_queue_bytes = 512u * 1024u, .client_timeout_ms = 60000u
             };
             const turbo_media_rtsp_server_adapter_config_t adapter_config = {
-                .vhost = "default", .session_id = "native-whip"
+                .vhost = "default", .session_id = "native-whip", .replay_cached = 1
+            };
+            /* One legal record slot, with normal byte capacity. The owner
+             * handling PLAY cannot drain that FIFO while Runtime replays. */
+            const turbo_rtsp_server_config_t bounded_config = {
+                .bind_host = "127.0.0.1", .port = RTC_RTSP_BOUNDED_PORT,
+                .control_transport = TURBO_RTSP_CONTROL_TRANSPORT_TCP,
+                .connection_capacity = 1u, .send_queue_capacity = 8u,
+                .peer_send_queue_capacity = 1u,
+                .send_queue_bytes = 512u * 1024u, .client_timeout_ms = 60000u
+            };
+            const turbo_media_rtsp_server_adapter_config_t bounded_adapter = {
+                .vhost = "default", .session_id = "native-whip-bounded", .replay_cached = 1
+            };
+            const turbo_rtsp_client_config_t bounded_client = {
+                .host = "127.0.0.1", .port = RTC_RTSP_BOUNDED_PORT,
+                .control_transport = TURBO_RTSP_CONTROL_TRANSPORT_TCP,
+                .timeout_ms = 3000u
             };
             const turbo_rtsp_client_config_t player_config = {
                 .host = "127.0.0.1", .port = RTC_RTSP_REVERSE_PORT,
@@ -1118,8 +1147,8 @@ suite("turbo_media_webrtc") {
                 turbo_media_server_runtime_describe_source(runtime, &other_key, other_metadata, 1u,
                     &other_before) != TURBO_MEDIA_OK || other_before.track_count != 1u)
                 goto native_whip_cleanup;
-            other_player = rtc_native_prepare_rtsp_player(&other_config, other_uri);
-            stale = rtc_native_prepare_rtsp_player(&other_config, other_uri);
+            other_player = rtc_native_prepare_rtsp_player(&other_config, other_uri, 1u);
+            stale = rtc_native_prepare_rtsp_player(&other_config, other_uri, 1u);
             if (!other_player || !stale || turbo_rtsp_client_play(other_player, "npt=0-") != 0 ||
                 turbo_media_server_runtime_get_stats(runtime, &stats) != TURBO_MEDIA_OK ||
                 stats.source_count != 2u || stats.subscriptions_created != 2u)
@@ -1128,11 +1157,44 @@ suite("turbo_media_webrtc") {
             /* Submit on both real transport legs before collecting either output. */
             if (turbo_rtsp_client_send_interleaved_frame(other_pub, 0u, other_first, sizeof(other_first)) != 0 ||
                 turbo_media_track_send_rtp_packet(video_send, video_rtp, sizeof(video_rtp)) != 0 ||
+                rtc_native_wait_publications(runtime, session, remote, 2u, &stats) != TURBO_MEDIA_OK ||
                 turbo_media_track_send_rtp_packet(audio_send, audio_rtp, sizeof(audio_rtp)) != 0 ||
                 rtc_native_wait_publications(runtime, session, remote, 3u, &stats) != TURBO_MEDIA_OK ||
                 rtc_native_read_rtsp_av(player, &capture) != 0 ||
                 rtc_native_read_rtsp_exact(other_player, other_first, sizeof(other_first)) != 0)
                 goto native_whip_cleanup;
+
+            /* The real WHIP keyframe was admitted before audio. A normal
+             * replay subscriber must receive both cached records, proving
+             * the exact same legal media is available to the bounded server. */
+            replay_player = rtc_native_prepare_rtsp_player(&player_config, uri, 2u);
+            if (!replay_player || turbo_rtsp_client_play(replay_player, "npt=0-") != 0 ||
+                rtc_native_read_rtsp_av(replay_player, &replay_capture) != 0 ||
+                atomic_load_explicit(&replay_capture.video.packets, memory_order_acquire) != 1u ||
+                atomic_load_explicit(&replay_capture.audio.packets, memory_order_acquire) != 1u ||
+                atomic_load_explicit(&replay_capture.video.mismatches, memory_order_relaxed) != 0u ||
+                atomic_load_explicit(&replay_capture.audio.mismatches, memory_order_relaxed) != 0u ||
+                turbo_rtsp_client_teardown(replay_player) != 0)
+                goto native_whip_cleanup;
+            turbo_rtsp_client_destroy(replay_player);
+            replay_player = NULL;
+            bounded_server = turbo_media_server_rtsp_adapter_create(runtime, &bounded_config, &bounded_adapter);
+            if (!bounded_server || turbo_media_server_rtsp_adapter_start(bounded_server) != TURBO_MEDIA_OK)
+                goto native_whip_cleanup;
+            rejected = rtc_native_prepare_rtsp_player(&bounded_client, bounded_uri, 2u);
+            if (!rejected ||
+                turbo_rtsp_client_play(rejected, "npt=0-") != -1 ||
+                turbo_rtsp_client_recv_interleaved_frame(rejected, &channel, received,
+                    sizeof(received), &received_size) == 0 ||
+                turbo_rtsp_client_teardown(rejected) != -1 ||
+                turbo_media_server_runtime_get_stats(runtime, &stats) != TURBO_MEDIA_OK ||
+                stats.source_count != 2u || stats.frames_published != 3u ||
+                stats.subscriptions_created != 3u || stats.subscriptions_removed != 1u ||
+                stats.subscriptions_ended != 0u || stats.subscriptions_failed != 0u)
+                goto native_whip_cleanup;
+            /* A partial replay is rejected before live subscription admission.
+             * Its queued prefix must never reach the wire. Keep the rejected
+             * client alive through reuse of the bounded server's sole slot. */
 
             /* Lose the TCP publisher transport without RTSP TEARDOWN. Keep the
              * old players alive to prove retirement and stale generation rejection. */
@@ -1155,7 +1217,7 @@ suite("turbo_media_webrtc") {
                 survivor.generation != source.generation || survivor.track_count != 2u ||
                 turbo_media_server_runtime_get_stats(runtime, &stats) != TURBO_MEDIA_OK ||
                 stats.source_count != 1u || stats.sources_removed != 1u ||
-                stats.subscriptions_removed != 1u || stats.subscriptions_ended != 1u ||
+                stats.subscriptions_removed != 2u || stats.subscriptions_ended != 1u ||
                 stats.subscriptions_failed != 0u)
                 goto native_whip_cleanup;
 
@@ -1166,7 +1228,9 @@ suite("turbo_media_webrtc") {
                 turbo_rtsp_client_play(stale, "npt=0-") != -1 ||
                 turbo_rtsp_client_get_last_response(stale)->status_code != 404)
                 goto native_whip_cleanup;
-            replacement_player = rtc_native_prepare_rtsp_player(&other_config, other_uri);
+            /* The replacement source has no replay records yet. Its live
+             * playback on the same bounded server proves slot retirement. */
+            replacement_player = rtc_native_prepare_rtsp_player(&bounded_client, bounded_other_uri, 1u);
             if (!replacement_player || turbo_rtsp_client_play(replacement_player, "npt=0-") != 0 ||
                 turbo_rtsp_client_send_interleaved_frame(other_pub, 0u,
                     other_replaced, sizeof(other_replaced)) != 0 ||
@@ -1200,10 +1264,13 @@ suite("turbo_media_webrtc") {
             turbo_media_webrtc_session_destroy(session);
             if (remote) turbo_peer_connection_destroy(remote);
             turbo_rtsp_client_destroy(replacement_player);
+            turbo_rtsp_client_destroy(rejected);
+            turbo_rtsp_client_destroy(replay_player);
             turbo_rtsp_client_destroy(stale);
             turbo_rtsp_client_destroy(other_player);
             turbo_rtsp_client_destroy(other_pub);
             turbo_rtsp_client_destroy(player);
+            turbo_media_server_rtsp_adapter_destroy(bounded_server);
             turbo_media_server_rtsp_adapter_destroy(server);
             turbo_media_server_runtime_destroy(runtime);
             check_equal(result, TURBO_MEDIA_OK);
@@ -1214,8 +1281,8 @@ suite("turbo_media_webrtc") {
             check_equal(stats.frames_published, 6u);
             check_equal(stats.source_count, 0u);
             check_equal(stats.sources_removed, 3u);
-            check_equal(stats.subscriptions_created, 3u);
-            check_equal(stats.subscriptions_removed, 3u);
+            check_equal(stats.subscriptions_created, 4u);
+            check_equal(stats.subscriptions_removed, 4u);
             check_equal(stats.subscriptions_ended, 2u);
             check_equal(stats.subscriptions_failed, 0u);
         }
