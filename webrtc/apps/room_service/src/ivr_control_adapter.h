@@ -39,8 +39,8 @@ typedef enum {
     IVR_CONTROL_WORKER_READY = 2,
     IVR_CONTROL_WORKER_DRAINING = 3,
     IVR_CONTROL_WORKER_EXPIRED = 4,
-    /* The worker reported live resources after RoomService lost its route
-       table. It is inventory-readable but cannot receive new sessions. */
+    /* A new worker epoch has live resources or unsettled old route facts.
+       It is inventory-readable but cannot receive new sessions. */
     IVR_CONTROL_WORKER_RECONCILING = 5
 } ivr_control_worker_state_t;
 
@@ -108,6 +108,10 @@ typedef struct {
        A callback must not reenter adapter destruction. */
     ivr_status_t (*on_media_result)(
         void *context, const ivr_media_command_result_t *result);
+    /* Worker-loss observations are retained until IVR_OK (copied/accepted).
+       A loss with an outstanding operation has operation_outcome=unknown
+       and its original message ID/generation/kind and worker instance/epoch
+       in payload_json; this is not an operation completion. */
     ivr_status_t (*on_media_event)(void *context,
                                    const ivr_media_event_t *event);
 } ivr_control_media_observer_ops_t;
@@ -203,9 +207,10 @@ ivr_status_t ivr_control_adapter_create(turbo_room_service_t *service,
                                     ivr_control_adapter_t **out_adapter);
 ivr_status_t ivr_control_adapter_start(ivr_control_adapter_t *adapter);
 ivr_status_t ivr_control_adapter_stop(ivr_control_adapter_t *adapter);
-/* Stop ingress first. If an authenticated result is still retained, return
-   EBUSY without destroying the adapter. The owner must settle the observer
-   and poll before destruction. External callers must quiesce before destroy. */
+/* Stop ingress first. If an authenticated result or worker-loss observation
+   is still retained, return EBUSY without destroying the adapter. The owner
+   must settle the observer and poll before destruction. External callers
+   must quiesce before destroy. */
 ivr_status_t ivr_control_adapter_destroy(ivr_control_adapter_t *adapter);
 
 /* Apply one decoded IVR command to the authoritative aggregate and fill the
@@ -260,14 +265,17 @@ ivr_status_t ivr_control_adapter_rebind_dialog(
     ivr_control_adapter_t *adapter,
     const ivr_worker_inventory_record_t *record);
 
-/* Promote one fenced worker after every reported active resource has either
-   been rebound or closed and confirmed absent. */
+/* Promote one fenced worker only after old route facts are accepted and
+   every current reported active resource has been rebound or explicitly
+   closed. Inventory absence never proves an old remote detach succeeded. */
 ivr_status_t ivr_control_adapter_complete_worker_reconcile(
     ivr_control_adapter_t *adapter, const char *worker_id,
     const char *worker_instance_id, uint64_t worker_epoch);
 
-/* Adopt one inventory-only resource into a private cleanup route and send an
-   idempotent SESSION_CLOSE using operation_generation + 1. Its result updates
+/* Adopt one actual ACTIVE, rebindable inventory record into a private
+   cleanup route and send SESSION_CLOSE using operation_generation + 1.
+   Opening/closing/unrebindable records are rejected, never promoted.
+   Its result updates
    only media-resource bookkeeping and is never forwarded as an Iris command
    completion. The caller must re-query inventory before declaring success. */
 ivr_status_t ivr_control_adapter_close_orphan(

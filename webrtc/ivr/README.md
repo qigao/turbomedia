@@ -91,10 +91,27 @@ connection epoch. A changed epoch with unresolved results, exhausted result
 capacity, or shutdown with unacknowledged results fails explicitly; it does
 not retransmit media commands, claim detach success, or replay old receipts
 over a replacement route. The worker stops on an unresolved delivery fault.
-Cross-epoch reconciliation/terminal inventory, process-restart durability,
-remote cleanup reconciliation, and actual SFU deletion evidence remain in
-#307. RoomService and worker must be updated together; no older wire
-protocol fallback is provided.
+For cross-epoch reconciliation, RoomService retains the old route's
+`provider.media.worker_lost` observation until its observer accepts it. The
+payload carries the original worker instance and epoch. If an operation
+was outstanding, it also carries `operation_outcome: "unknown"`,
+`operation_message_id`, `operation_generation` and the numeric
+`ivr_media_command_kind_t` `operation_kind`. This is not a command result,
+a remote cleanup claim, or a CCXML success event. One delivery is in flight
+per route; callback rejection preserves the same event identity and payload.
+
+A replacement epoch cannot bypass reconciliation by reporting zero active
+resources while old route facts remain. Completion requires accepted old
+facts and current resource accounting. A live SYNCED/RECONCILING worker is
+not lost merely because new work is inadmissible. Orphan cleanup accepts
+only real ACTIVE, rebindable inventory observations; it cannot promote
+OPENING/CLOSING records. These rules preserve explicit unknown outcomes
+without inventing a media terminal.
+
+Recovery of retained actual Worker outcomes across epochs, process-restart
+durability, remote cleanup reconciliation, and actual SFU deletion evidence
+remain in #307. RoomService and worker must be updated together; no older
+wire protocol fallback is provided.
 
 Media callbacks copy events into a bounded MPSC-to-single-consumer queue. The application
 owner loop serializes those events to CHTTP H1 WebSocket. Queue full returns `IVR_ENOSPC`; shutdown
