@@ -80,6 +80,9 @@ void jitter_buffer_reset(jitter_buffer_t *jb) {
   jb->source_ssrc = 0;
   jb->cname_len = 0;
   clear_sender_clock(jb);
+  jb->adaptive_delay_ms = 0;
+  jb->adaptive_last_update_ms = 0;
+  jb->last_packet_ms = 0;
   jb->jitter_q4 = 0;
   jb->last_transit = 0;
   jb->has_transit = 0;
@@ -110,7 +113,8 @@ static int timestamp_position(const jitter_buffer_t *jb, uint32_t timestamp,
 static int timestamp_due(const jitter_buffer_t *jb, int64_t ticks, uint64_t now_ms) {
   if (now_ms < jb->origin_ms) return 0;
   const uint64_t elapsed = now_ms - jb->origin_ms;
-  const uint64_t delay = (uint64_t)jb->target_delay_ms + jb->sync_delay_ms;
+  const uint64_t delay = (uint64_t)jb->target_delay_ms + jb->sync_delay_ms +
+      jb->adaptive_delay_ms;
   if (ticks < 0) {
     if (elapsed >= delay) return 1;
     const uint64_t need_ms = delay - elapsed;
@@ -140,6 +144,7 @@ static void update_jitter(jitter_buffer_t *jb, uint32_t timestamp, uint64_t now_
   }
   jb->last_transit = transit;
   jb->has_transit = 1;
+  jb->last_packet_ms = now_ms;
 }
 
 static int claim_ssrc(jitter_buffer_t *jb, uint32_t ssrc) {
@@ -222,8 +227,8 @@ static int same_group(const jitter_buffer_t *a, const jitter_buffer_t *b) {
       memcmp(a->cname, b->cname, a->cname_len) == 0;
 }
 
-/* Preferred local deadline of the last ordered RTP reference, ignoring
- * any existing sync hold. Round to the next millisecond. */
+/* Preferred nominal deadline of the last ordered RTP reference,
+ * excluding the sync hold and network margin. Round up to milliseconds. */
 static int reference_deadline(const jitter_buffer_t *jb, int64_t *out) {
   if (jb->origin_ms > (uint64_t)INT64_MAX - jb->target_delay_ms) return -1;
   const int64_t origin = (int64_t)(jb->origin_ms + jb->target_delay_ms);
@@ -269,7 +274,8 @@ int jitter_buffer_playout_phase_error_ms(const jitter_buffer_t *jb, int64_t *err
   if (!jb || !error_ms || jb->sync_members < 2u || !eligible(jb)) return -1;
   int64_t candidate;
   if (group_candidate(jb, jb->sync_ntp, &candidate) != 0) return -1;
-  /* Compare the current held schedule to the common origin. */
+  /* Compare the clock-aligned schedule to the common origin. The
+   * shared network margin is intentionally not a clock phase error. */
   if (jb->sync_local_ms < INT64_MIN + (int64_t)jb->sync_delay_ms) return -1;
   const int64_t initial = jb->sync_local_ms - (int64_t)jb->sync_delay_ms;
   if ((initial > 0 && candidate < INT64_MIN + initial) ||
@@ -296,8 +302,10 @@ static void slew_group_member(jitter_buffer_t *jb, uint64_t now_ms) {
     const double innovation = jb->sr_rate_sample_ppm - jb->sr_rate_error_ppm;
     if (jb->has_sr_rate && innovation >= -500.0 && innovation <= 500.0 &&
         jitter_buffer_playout_phase_error_ms(jb, &phase) == 0) {
-      const uint32_t budget = jb->max_delay_ms > jb->target_delay_ms ?
+      const uint32_t headroom = jb->max_delay_ms > jb->target_delay_ms ?
           jb->max_delay_ms - jb->target_delay_ms : 0u;
+      const uint32_t budget = headroom > jb->adaptive_delay_ms ?
+          headroom - jb->adaptive_delay_ms : 0u;
       const int64_t hold = jb->sync_delay_ms;
       /* Clamp before subtraction, including extreme signed residuals. */
       if (phase >= hold)
@@ -325,13 +333,102 @@ static void slew_group_member(jitter_buffer_t *jb, uint64_t now_ms) {
   jb->sync_last_slew_ms = now_ms;
 }
 
+/* Network delay consumes only unreserved capacity. The clock
+ * controller in turn excludes the already applied network margin. */
+static uint32_t adaptive_capacity(const jitter_buffer_t *jb) {
+  const uint32_t reserved = jb->sync_delay_ms > jb->sync_target_delay_ms ?
+      jb->sync_delay_ms : jb->sync_target_delay_ms;
+  const uint32_t headroom = jb->max_delay_ms > jb->target_delay_ms ?
+      jb->max_delay_ms - jb->target_delay_ms : 0u;
+  return headroom > reserved ? headroom - reserved : 0u;
+}
+
+static int adaptive_recent(const jitter_buffer_t *jb, uint64_t now_ms) {
+  return jb->initialized && now_ms >= jb->last_packet_ms &&
+      now_ms - jb->last_packet_ms <= 2000u;
+}
+
+/* Initial policy: the configured delay is the floor. Add margin only
+ * when four times RFC 3550 interarrival jitter exceeds that floor.
+ * This is a variation heuristic, not a measured network quantile. */
+static uint32_t adaptive_demand(const jitter_buffer_t *jb) {
+  const uint64_t desired = (uint64_t)jitter_buffer_get_jitter(jb) * 4u;
+  if (desired <= jb->target_delay_ms) return 0u;
+  const uint64_t extra = desired - jb->target_delay_ms;
+  return extra > UINT32_MAX ? UINT32_MAX : (uint32_t)extra;
+}
+
+static void adapt_delay(jitter_buffer_t *jb, uint32_t demand, uint32_t capacity,
+    int allow_decrease, uint64_t now_ms) {
+  const uint32_t target = demand < capacity ? demand : capacity;
+  if (now_ms < jb->adaptive_last_update_ms) return;
+  const uint64_t elapsed = now_ms - jb->adaptive_last_update_ms;
+  if (jb->adaptive_delay_ms < target && elapsed >= 100u) {
+    const uint32_t difference = target - jb->adaptive_delay_ms;
+    jb->adaptive_delay_ms += difference < 5u ? difference : 5u;
+  } else if (jb->adaptive_delay_ms > target && allow_decrease && elapsed >= 1000u) {
+    --jb->adaptive_delay_ms;
+  } else {
+    return;
+  }
+  jb->adaptive_last_update_ms = now_ms;
+}
+
+static void adapt_local(jitter_buffer_t *jb, uint64_t now_ms) {
+  if (adaptive_recent(jb, now_ms))
+    adapt_delay(jb, adaptive_demand(jb), adaptive_capacity(jb), 1, now_ms);
+}
+
+/* A stable CNAME group has a single applied network margin: the largest
+ * current demand, capped by the smallest unreserved capacity. Stale
+ * members do not drive growth and prevent shrinkage until fresh.
+ * Membership changes explicitly re-establish a common bounded margin. */
+static void adapt_group(jitter_buffer_t *const *buffers, size_t count,
+    size_t first, int formed, uint64_t now_ms) {
+  jitter_buffer_t *leader = buffers[first];
+  uint32_t capacity = UINT32_MAX;
+  uint32_t demand = 0;
+  uint32_t prior = 0;
+  int recent = 0;
+  int all_recent = 1;
+  for (size_t j = first; j < count; ++j) {
+    const jitter_buffer_t *jb = buffers[j];
+    if (!same_group(leader, jb)) continue;
+    const uint32_t available = adaptive_capacity(jb);
+    if (available < capacity) capacity = available;
+    if (jb->adaptive_delay_ms > prior) prior = jb->adaptive_delay_ms;
+    if (adaptive_recent(jb, now_ms)) {
+      const uint32_t needed = adaptive_demand(jb);
+      if (needed > demand) demand = needed;
+      recent = 1;
+    } else {
+      all_recent = 0;
+    }
+  }
+  if (formed) {
+    leader->adaptive_delay_ms = prior < capacity ? prior : capacity;
+    leader->adaptive_last_update_ms = now_ms;
+  } else if (recent) {
+    adapt_delay(leader, demand, capacity, all_recent, now_ms);
+  }
+  for (size_t j = first; j < count; ++j) {
+    jitter_buffer_t *jb = buffers[j];
+    if (!same_group(leader, jb)) continue;
+    jb->adaptive_delay_ms = leader->adaptive_delay_ms;
+    jb->adaptive_last_update_ms = leader->adaptive_last_update_ms;
+  }
+}
+
 size_t jitter_buffer_synchronize(jitter_buffer_t *const *buffers, size_t count,
     uint64_t now_ms) {
   size_t synchronized = 0;
   for (size_t i = 0; i < count; ++i) {
     jitter_buffer_t *leader = buffers[i];
     if (!eligible(leader)) {
-      if (leader) clear_sync(leader);
+      if (leader) {
+        clear_sync(leader);
+        adapt_local(leader, now_ms);
+      }
       continue;
     }
     size_t earlier = 0;
@@ -355,6 +452,7 @@ size_t jitter_buffer_synchronize(jitter_buffer_t *const *buffers, size_t count,
       for (size_t j = i; j < count; ++j) {
         if (same_group(leader, buffers[j])) slew_group_member(buffers[j], now_ms);
       }
+      adapt_group(buffers, count, i, 0, now_ms);
       synchronized += members;
       continue;
     }
@@ -403,8 +501,11 @@ size_t jitter_buffer_synchronize(jitter_buffer_t *const *buffers, size_t count,
           jb->sync_last_slew_ms = now_ms;
           ++synchronized;
         }
+      } else {
+        adapt_local(jb, now_ms);
       }
     }
+    if (valid) adapt_group(buffers, count, i, 1, now_ms);
   }
   return synchronized;
 }
@@ -420,6 +521,7 @@ int jitter_buffer_put(jitter_buffer_t *jb, const rtp_packet_t *pkt, uint64_t now
   if (!jb->initialized) {
     jb->next_seq_out = seq;
     jb->origin_ms = now_ms;
+    jb->adaptive_last_update_ms = now_ms;
     jb->reference_timestamp = ts;
     jb->reference_ticks = 0;
     jb->initialized = 1;
@@ -528,7 +630,9 @@ int jitter_buffer_peek(jitter_buffer_t *jb, uint32_t *timestamp) {
   return 1;
 }
 
-uint32_t jitter_buffer_get_delay(const jitter_buffer_t *jb) { return jb ? jb->target_delay_ms : 0; }
+uint32_t jitter_buffer_get_delay(const jitter_buffer_t *jb) {
+  return jb ? jb->target_delay_ms + jb->sync_delay_ms + jb->adaptive_delay_ms : 0u;
+}
 
 uint32_t jitter_buffer_get_jitter(const jitter_buffer_t *jb) {
   if (!jb) return 0;
@@ -577,4 +681,6 @@ void jitter_buffer_set_delay_bounds(jitter_buffer_t *jb, uint32_t min_ms, uint32
 
   if (jb->target_delay_ms < min_ms) jb->target_delay_ms = min_ms;
   if (jb->target_delay_ms > max_ms) jb->target_delay_ms = max_ms;
+  const uint32_t capacity = adaptive_capacity(jb);
+  if (jb->adaptive_delay_ms > capacity) jb->adaptive_delay_ms = capacity;
 }

@@ -657,6 +657,109 @@ done:
   jitter_buffer_destroy(audio);
 }
 
+void test_jitter_buffer_adaptive_group_delay(void) {
+  const uint64_t ntp = UINT64_C(0x1234567800000000);
+  const uint8_t payload[] = {0x44};
+  jitter_buffer_t *audio = jitter_buffer_create(48000u, 50u, 1500u);
+  jitter_buffer_t *video = jitter_buffer_create(90000u, 50u, 1500u);
+  check_not_null(audio);
+  check_not_null(video);
+  if (!audio || !video) goto done;
+  jitter_buffer_t *buffers[] = {audio, video};
+  jitter_buffer_set_delay_bounds(audio, 10u, 90u);
+  rtp_packet_t a = make_packet(10u, 48000u, payload, sizeof(payload));
+  rtp_packet_t v = make_packet(20u, 90000u, payload, sizeof(payload));
+  a.header.ssrc = 1u;
+  v.header.ssrc = 2u;
+  check_equal(jitter_buffer_put(audio, &a, 1000u), 0);
+  check_equal(jitter_buffer_put(video, &v, 1030u), 0);
+  check_equal(jitter_buffer_record_cname(audio, 1u, "av", 2u), 0);
+  check_equal(jitter_buffer_record_cname(video, 2u, "av", 2u), 0);
+  check_equal(jitter_buffer_record_sender_report(audio, 1u, ntp, 48000u), 0);
+  check_equal(jitter_buffer_record_sender_report(video, 2u, ntp, 90000u), 0);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 1030u), 2u);
+  uint8_t out[16];
+  size_t len;
+  uint32_t ts;
+  int64_t phase;
+  check_equal(jitter_buffer_get(audio, out, sizeof(out), &len, &ts, 1080u), 1);
+  check_equal(jitter_buffer_get(video, out, sizeof(out), &len, &ts, 1080u), 1);
+
+  /* Audio burst raises its RFC jitter; the common margin must fit
+   * audio's 50 + 30 + 10 ms budget and delay video equally. */
+  for (uint32_t i = 0; i < 16u; ++i) {
+    a.header.sequence = (uint16_t)(11u + i);
+    a.header.timestamp = 72000u + i * 4800u;
+    check_equal(jitter_buffer_put(audio, &a, 1100u), 0);
+  }
+  check_true(jitter_buffer_get_jitter(audio) > 20u);
+  check_equal(jitter_buffer_get_jitter(video), 0u);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 1130u), 2u);
+  check_equal(audio->adaptive_delay_ms, 5u);
+  check_equal(video->adaptive_delay_ms, 5u);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 1229u), 2u);
+  check_equal(audio->adaptive_delay_ms, 5u);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 1230u), 2u);
+  check_equal(audio->adaptive_delay_ms, 10u);
+  check_equal(video->adaptive_delay_ms, 10u);
+  check_equal(jitter_buffer_get_delay(audio), 90u);
+  check_equal(jitter_buffer_get_delay(video), 60u);
+  v.header.sequence = 21u;
+  v.header.timestamp = 135000u;
+  check_equal(jitter_buffer_put(video, &v, 1530u), 0);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 1530u), 2u);
+  check_equal(jitter_buffer_playout_phase_error_ms(audio, &phase), 0);
+  check_equal(phase, 0);
+  check_equal(jitter_buffer_playout_phase_error_ms(video, &phase), 0);
+  check_equal(phase, 0);
+  check_equal(jitter_buffer_get(audio, out, sizeof(out), &len, &ts, 1589u), 0);
+  check_equal(jitter_buffer_get(video, out, sizeof(out), &len, &ts, 1589u), 0);
+  check_equal(jitter_buffer_get(audio, out, sizeof(out), &len, &ts, 1590u), 1);
+  check_equal(ts, 72000u);
+  check_equal(jitter_buffer_get(video, out, sizeof(out), &len, &ts, 1590u), 1);
+  check_equal(ts, 135000u);
+
+  /* Stable interarrival spacing reduces the jitter estimate. Keep both
+   * members fresh before releasing the margin at the slower cadence. */
+  for (uint32_t i = 0; i < 80u; ++i) {
+    a.header.sequence = (uint16_t)(27u + i);
+    a.header.timestamp = 148800u + i * 4800u;
+    check_equal(jitter_buffer_put(audio, &a, 1690u + (uint64_t)i * 100u), 0);
+  }
+  v.header.sequence = 22u;
+  v.header.timestamp = 135000u + 8060u * 90u;
+  check_equal(jitter_buffer_put(video, &v, 9590u), 0);
+  check_true(jitter_buffer_get_jitter(audio) < 5u);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 9590u), 2u);
+  check_equal(audio->adaptive_delay_ms, 9u);
+  check_equal(video->adaptive_delay_ms, 9u);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 10589u), 2u);
+  check_equal(audio->adaptive_delay_ms, 9u);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 10590u), 2u);
+  check_equal(audio->adaptive_delay_ms, 8u);
+  check_equal(video->adaptive_delay_ms, 8u);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 12590u), 2u);
+  check_equal(audio->adaptive_delay_ms, 8u);
+  check_equal(video->adaptive_delay_ms, 8u);
+
+  /* No SR is needed for a local track. Reset removes both group and
+   * network history; a new burst grows only the local buffer. */
+  jitter_buffer_reset(audio);
+  a.header.sequence = 1u;
+  a.header.timestamp = 48000u;
+  check_equal(jitter_buffer_put(audio, &a, 14000u), 0);
+  a.header.sequence = 2u;
+  a.header.timestamp += 48000u;
+  check_equal(jitter_buffer_put(audio, &a, 14000u), 0);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 14100u), 0u);
+  check_equal(audio->adaptive_delay_ms, 5u);
+  check_equal(video->adaptive_delay_ms, 8u);
+  check_equal(jitter_buffer_get_delay(audio), 55u);
+done:
+  jitter_buffer_destroy(video);
+  jitter_buffer_destroy(audio);
+}
+
 void test_jitter_buffer_set_delay_bounds(void) {
   jitter_buffer_t *jb = jitter_buffer_create(48000, 50, 1500);
   check_not_null(jb);
@@ -774,6 +877,7 @@ spec("test_jitter_buffer") {
   it("test_jitter_buffer_delay_enforcement") { test_jitter_buffer_delay_enforcement(); };
   it("aligns authenticated CNAME/SR tracks within the playout budget") { test_jitter_buffer_shared_sender_clock(); };
   it("slews fresh SR pairs within the group delay budget") { test_jitter_buffer_bounded_clock_slew(); };
+  it("adapts network delay without changing group clock phase") { test_jitter_buffer_adaptive_group_delay(); };
   it("test_jitter_buffer_set_delay_bounds") { test_jitter_buffer_set_delay_bounds(); };
 
   /* Missing Packets */

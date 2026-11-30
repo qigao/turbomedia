@@ -74,8 +74,11 @@ typedef struct jitter_buffer_s {
   uint64_t sync_target_seen_ms;
   uint64_t sync_last_slew_ms;
 
-  /* Configured delay and RFC 3550 interarrival jitter (Q4 ticks).
-   * The estimate is observational; it does not automatically retime media. */
+  /* Configured floor and separate RFC 3550-driven network margin.
+   * Stable CNAME groups share one network margin, not clock error. */
+  uint32_t adaptive_delay_ms;
+  uint64_t adaptive_last_update_ms;
+  uint64_t last_packet_ms;
   uint32_t target_delay_ms;
   uint32_t min_delay_ms;
   uint32_t max_delay_ms;
@@ -145,14 +148,19 @@ TURBO_MEDIA_API int jitter_buffer_sender_rate_error_ppm(const jitter_buffer_t *j
  * A target expires 30 s after first observation on the receive owner;
  * invalid rates or a latest-sample residual above 500 ppm relative to
  * the filtered estimate cancel the target. No extrapolation.
+ * The same owner poll adapts a separate network margin from 4x
+ * interarrival jitter above the configured floor: grow at most 5 ms
+ * per 100 ms, shrink at most 1 ms per second, use observations no older
+ * than 2 s. A stable group shares the largest demand capped by its
+ * tightest remaining delay capacity. Clock phase excludes this margin.
  * now_ms is the receive owner's monotonic poll clock.
  * Returns the number of currently synchronized tracks. */
 TURBO_MEDIA_API size_t jitter_buffer_synchronize(jitter_buffer_t *const *buffers,
     size_t count, uint64_t now_ms);
 
-/* Observe the current held nominal packet deadline minus the fixed common
- * deadline inferred from the latest SR at the current RTP reference,
- * rounded to milliseconds.
+/* Observe the clock-aligned packet deadline (excluding the common
+ * adaptive network margin) minus the fixed common deadline inferred
+ * from the latest SR at the current RTP reference, rounded to ms.
  * Positive means the local schedule is late; negative means early.
  * Returns 0 with a measurement, -1 when no usable group mapping exists.
  * No deadline is changed. On failure the output is untouched. */
@@ -204,7 +212,7 @@ TURBO_MEDIA_API int jitter_buffer_get_ex(jitter_buffer_t *jb, uint8_t *data, siz
 TURBO_MEDIA_API int jitter_buffer_peek(jitter_buffer_t *jb, uint32_t *timestamp);
 
 /**
- * Get current delay estimate in milliseconds
+ * Get applied total delay (configured floor + sync hold + network margin) in ms
  */
 TURBO_MEDIA_API uint32_t jitter_buffer_get_delay(const jitter_buffer_t *jb);
 
