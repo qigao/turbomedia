@@ -83,6 +83,7 @@ struct turbo_ice_owner_s {
     ice_path_rtt_t cached_path_rtt;
     uint64_t cached_path_rtt_at_ms;
     int has_path_rtt;
+    unsigned path_update_depth;
     ice_candidate_t local_candidates[ICE_MAX_CANDIDATES];
     int local_candidate_count;
 };
@@ -242,11 +243,17 @@ static int turbo_ice_owner_execute_command(
         command == TURBO_ICE_COMMAND_GATHER;
     if (changes_path) {
         sync_mutex_lock(&owner->mutex);
+        ++owner->path_update_depth;
         owner->has_path_rtt = 0;
         sync_mutex_unlock(&owner->mutex);
     }
     const int result = turbo_ice_owner_execute(owner, command, args);
-    if (changes_path) turbo_ice_owner_refresh_path_rtt(owner);
+    if (changes_path) {
+        turbo_ice_owner_refresh_path_rtt(owner);
+        sync_mutex_lock(&owner->mutex);
+        --owner->path_update_depth;
+        sync_mutex_unlock(&owner->mutex);
+    }
     return result;
 }
 
@@ -584,19 +591,24 @@ ice_state_t turbo_ice_owner_get_state(turbo_ice_owner_t *owner) {
     return state;
 }
 
-int turbo_ice_owner_get_path_rtt(turbo_ice_owner_t *owner, ice_path_rtt_t *out) {
-    if (!owner || !out) return -1;
-    int rc = -1;
+turbo_ice_path_status_t turbo_ice_owner_get_path_rtt(
+    turbo_ice_owner_t *owner, ice_path_rtt_t *out) {
+    if (!owner || !out) return TURBO_ICE_PATH_UNAVAILABLE;
+    turbo_ice_path_status_t rc = TURBO_ICE_PATH_UNAVAILABLE;
     sync_mutex_lock(&owner->mutex);
-    const uint64_t now = monotonic_ms();
-    if (owner->has_path_rtt && !owner->close_requested && !owner->stopping &&
-        now >= owner->cached_path_rtt_at_ms) {
-        const uint64_t elapsed = now - owner->cached_path_rtt_at_ms;
-        if (elapsed < TURBO_ICE_PATH_RTT_MAX_AGE_MS &&
-            owner->cached_path_rtt.age_ms < TURBO_ICE_PATH_RTT_MAX_AGE_MS - elapsed) {
-            *out = owner->cached_path_rtt;
-            out->age_ms += (uint32_t)elapsed;
-            rc = 0;
+    if (!owner->close_requested && !owner->stopping && !owner->path_update_depth &&
+        (owner->cached_state == ICE_STATE_CONNECTED ||
+         owner->cached_state == ICE_STATE_COMPLETED)) {
+        rc = TURBO_ICE_PATH_UNMEASURED;
+        const uint64_t now = monotonic_ms();
+        if (owner->has_path_rtt && now >= owner->cached_path_rtt_at_ms) {
+            const uint64_t elapsed = now - owner->cached_path_rtt_at_ms;
+            if (elapsed < TURBO_ICE_PATH_RTT_MAX_AGE_MS &&
+                owner->cached_path_rtt.age_ms < TURBO_ICE_PATH_RTT_MAX_AGE_MS - elapsed) {
+                *out = owner->cached_path_rtt;
+                out->age_ms += (uint32_t)elapsed;
+                rc = TURBO_ICE_PATH_MEASURED;
+            }
         }
     }
     sync_mutex_unlock(&owner->mutex);

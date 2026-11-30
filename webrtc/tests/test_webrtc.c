@@ -1072,6 +1072,249 @@ done:
     return result;
 }
 
+/* Actual native PeerConnection restart, not a WHIP/WHEP signaling
+ * adapter restart (the latter has no restart operation yet). Use the
+ * existing UDP fixture to switch to a distinct proxy endpoint while
+ * retaining the established media tracks and SRTP session. */
+typedef struct {
+    uint32_t timestamps[3];
+    unsigned frames;
+    int error;
+} rtc_restart_pcm_t;
+
+static void rtc_restart_pcm(turbo_media_track_t *track, const uint8_t *data,
+    size_t len, uint64_t timestamp, void *context) {
+    rtc_restart_pcm_t *capture = context;
+    (void)track;
+    (void)data;
+    if (capture->frames >= 3u || len != 3840u ||
+        timestamp != capture->timestamps[capture->frames])
+        capture->error = 1;
+    else
+        ++capture->frames;
+}
+
+static int rtc_restart_exchange(turbo_peer_connection_t *receiver,
+    turbo_peer_connection_t *sender, rtc_whep_proxy_t *proxy,
+    char *offer, char *answer, size_t capacity) {
+    uint16_t receiver_port = 0, sender_port = 0;
+    if (turbo_peer_connection_create_offer(receiver, offer, capacity) <= 0 ||
+        rtc_whep_proxy_rewrite_sdp(offer, capacity, rtc_whep_proxy_port(proxy),
+            &receiver_port) != 0 ||
+        turbo_peer_connection_set_remote_description(sender, "offer", offer) != 0 ||
+        turbo_peer_connection_create_answer(sender, answer, capacity) <= 0 ||
+        rtc_whep_proxy_rewrite_sdp(answer, capacity, rtc_whep_proxy_port(proxy),
+            &sender_port) != 0 ||
+        rtc_whep_proxy_start(proxy, receiver_port, sender_port) != 0 ||
+        turbo_peer_connection_set_remote_description(receiver, "answer", answer) != 0)
+        return -1;
+    return 0;
+}
+
+static int rtc_restart_wait_connected(turbo_peer_connection_t *receiver,
+    turbo_peer_connection_t *sender, rtc_native_capture_t *rcv,
+    rtc_native_capture_t *snd, rtc_whep_proxy_t *proxy, uint64_t deadline) {
+    do {
+        turbo_peer_connection_poll(receiver);
+        turbo_peer_connection_poll(sender);
+        const int a = atomic_load_explicit(&rcv->state, memory_order_acquire);
+        const int b = atomic_load_explicit(&snd->state, memory_order_acquire);
+        if (rtc_whep_proxy_failed(proxy) || a == TURBO_PEER_STATE_FAILED ||
+            b == TURBO_PEER_STATE_FAILED) return -1;
+        if (a == TURBO_PEER_STATE_CONNECTED && b == TURBO_PEER_STATE_CONNECTED)
+            return 0;
+        sleep_ms(1);
+    } while (monotonic_ms() < deadline);
+    return -1;
+}
+
+static int rtc_native_qualify_restart(void) {
+    rtc_native_capture_t rcv = {0}, snd = {0};
+    rtc_native_capture_init(&rcv);
+    rtc_native_capture_init(&snd);
+    const turbo_peer_callbacks_t callbacks = {.on_state_change = rtc_native_state};
+    turbo_peer_config_t config = {.allow_loopback = 1, .disable_datachannel = 1,
+                                  .user_data = &rcv};
+    turbo_peer_connection_t *receiver = turbo_peer_connection_create(&config, &callbacks);
+    config.user_data = &snd;
+    turbo_peer_connection_t *sender = turbo_peer_connection_create(&config, &callbacks);
+    rtc_whep_proxy_t *old_proxy = rtc_whep_proxy_create();
+    rtc_whep_proxy_t *new_proxy = NULL;
+    turbo_dc_peer_t *dc = NULL;
+    turbo_media_track_t *recv = NULL;
+    int result = -1;
+    const char *stage = "initial setup";
+    rtc_whep_wire_t wire;
+    atomic_init(&wire.published, 0u);
+    atomic_init(&wire.overflow, 0);
+    unsigned consumed = 0, original_count = 0;
+    const rtc_whep_datagram_t *original[3] = {0};
+    int repaired = 0;
+    uint32_t old_rtt = 0, rtt = 0, age = 0;
+    uint64_t old_generation = 0, generation = 0;
+    /* 4 s media timestamp gap creates room for the explicit outage and
+     * real connectivity checks; it is not a playout policy change. */
+    rtc_restart_pcm_t pcm = {.timestamps = {48000u, 240000u, 240960u}};
+    char offer[32768], answer[32768];
+
+    if (!receiver || !sender || !old_proxy) goto done;
+    const turbo_media_track_config_t receive_config = {
+        .type = TURBO_RTC_MEDIA_TRACK_AUDIO, .direction = TURBO_MEDIA_DIRECTION_RECVONLY,
+        .codec = TURBO_CODEC_OPUS, .jitter_buffer_ms = 450u,
+        .audio = {.sample_rate = 48000, .channels = 2, .bitrate = 64000, .frame_size_ms = 20}
+    };
+    turbo_media_track_config_t send_config = receive_config;
+    send_config.direction = TURBO_MEDIA_DIRECTION_SENDONLY;
+    recv = turbo_peer_connection_add_track_ex(receiver, &receive_config);
+    turbo_media_track_t *send = turbo_peer_connection_add_track_ex(sender, &send_config);
+    if (!recv || !send) goto done;
+    turbo_media_context_t *ctx = turbo_peer_connection_get_media_context(receiver);
+    dc = turbo_peer_connection_get_dc_peer(receiver);
+    const uint32_t ssrc = turbo_media_track_get_ssrc(send);
+
+    stage = "old path negotiation";
+    if (rtc_restart_exchange(receiver, sender, old_proxy, offer, answer, sizeof(offer)) != 0 ||
+        rtc_restart_wait_connected(receiver, sender, &rcv, &snd, old_proxy,
+            monotonic_ms() + RTC_NATIVE_TIMEOUT_MS) != 0 ||
+        turbo_media_track_start(send) != 0) goto done;
+
+    stage = "old path authenticated RTT";
+    uint64_t deadline = monotonic_ms() + 14000u;
+    do {
+        turbo_peer_connection_poll(receiver);
+        turbo_peer_connection_poll(sender);
+        if (rtc_whep_proxy_failed(old_proxy)) goto done;
+        if (turbo_media_get_path_rtt(ctx, &old_rtt, &age, &old_generation) == 0)
+            break;
+        sleep_ms(1);
+    } while (monotonic_ms() < deadline);
+    if (!old_generation || old_rtt < RTC_WHEP_MIN_RTT_MS || old_rtt >= 400u)
+        goto done;
+
+    /* Capture the actual protected originals before any media timer
+     * sees their gap. The middle original will never enter SRTP replay
+     * state. Only the two neighbors are admitted. */
+    stage = "old path encrypted originals";
+    turbo_dc_peer_set_transport_data_handler(dc, NULL, NULL);
+    turbo_media_track_set_user_data(recv, &pcm);
+    turbo_media_track_on_frame(recv, rtc_restart_pcm);
+    turbo_dc_peer_set_transport_data_handler(dc, rtc_whep_capture_wire, &wire);
+    for (unsigned i = 0; i < 3u; ++i) {
+        const uint32_t ts = pcm.timestamps[i];
+        uint8_t packet[] = {0x80u, 0xefu, 0u, (uint8_t)(1u + i),
+            (uint8_t)(ts >> 24u), (uint8_t)(ts >> 16u), (uint8_t)(ts >> 8u), (uint8_t)ts,
+            1u, 2u, 3u, 4u, 0xf8u, 0xffu, 0xfeu};
+        if (turbo_media_track_send_rtp_packet(send, packet, sizeof(packet), NULL) != 0)
+            goto done;
+    }
+    deadline = monotonic_ms() + 3000u;
+    do {
+        turbo_peer_connection_poll(sender);
+        if (atomic_load_explicit(&wire.overflow, memory_order_acquire) ||
+            rtc_whep_proxy_failed(old_proxy)) goto done;
+        while (consumed < atomic_load_explicit(&wire.published, memory_order_acquire)) {
+            const rtc_whep_datagram_t *pkt = &wire.packets[consumed++];
+            if (pkt->len < 12u || (pkt->bytes[1] >= 192u && pkt->bytes[1] <= 223u))
+                continue;
+            if ((pkt->bytes[1] & 0x7fu) != 111u || original_count >= 3u)
+                goto done;
+            const uint32_t ts = ((uint32_t)pkt->bytes[4] << 24u) |
+                ((uint32_t)pkt->bytes[5] << 16u) |
+                ((uint32_t)pkt->bytes[6] << 8u) | pkt->bytes[7];
+            if (ts != pcm.timestamps[original_count]) goto done;
+            original[original_count++] = pkt;
+        }
+        if (original_count == 3u) break;
+        sleep_ms(1);
+    } while (monotonic_ms() < deadline);
+    if (original_count != 3u ||
+        turbo_media_feed_data(ctx, original[0]->bytes, original[0]->len) != 0 ||
+        turbo_media_feed_data(ctx, original[2]->bytes, original[2]->len) != 0)
+        goto done;
+    const unsigned old_feedback = rtc_whep_proxy_nacks(old_proxy);
+
+    stage = "restart invalidates old path";
+    if (turbo_peer_connection_restart_ice(receiver) != 0) goto done;
+    rtt = 123u;
+    age = 456u;
+    generation = old_generation;
+    if (turbo_media_get_path_rtt(ctx, &rtt, &age, &generation) != -1 ||
+        rtt != 123u || age != 456u || generation != old_generation ||
+        turbo_dc_peer_get_state(dc) != TURBO_DC_STATE_CONNECTED)
+        goto done;
+
+    /* No selected path for more than three unknown-RTT retry intervals.
+     * The still-future gap must remain eligible after reconnection;
+     * consuming three requests during this window would exhaust it. */
+    stage = "disconnected repair budget";
+    deadline = monotonic_ms() + 360u;
+    do {
+        turbo_peer_connection_poll(receiver);
+        if (turbo_media_get_path_rtt(ctx, &rtt, &age, &generation) != -1 ||
+            rtc_whep_proxy_nacks(old_proxy) != old_feedback ||
+            pcm.error) goto done;
+        sleep_ms(1);
+    } while (monotonic_ms() < deadline);
+    if (pcm.frames > 1u) goto done;
+
+    stage = "new path negotiation";
+    new_proxy = rtc_whep_proxy_create();
+    if (!new_proxy || rtc_whep_proxy_port(new_proxy) == rtc_whep_proxy_port(old_proxy))
+        goto done;
+    rtc_whep_proxy_set_delay(new_proxy, 10u);
+    if (rtc_restart_exchange(receiver, sender, new_proxy, offer, answer, sizeof(offer)) != 0 ||
+        rtc_restart_wait_connected(receiver, sender, &rcv, &snd, new_proxy,
+            monotonic_ms() + 3000u) != 0 ||
+        turbo_peer_connection_get_media_context(receiver) != ctx ||
+        turbo_media_get_track(ctx, 0) != recv ||
+        turbo_media_get_track(turbo_peer_connection_get_media_context(sender), 0) != send ||
+        turbo_media_track_get_ssrc(send) != ssrc ||
+        turbo_dc_peer_get_state(dc) != TURBO_DC_STATE_CONNECTED)
+        goto done;
+
+    stage = "new path repair and fresh consent";
+    generation = 0;
+    deadline = monotonic_ms() + 14000u;
+    do {
+        turbo_peer_connection_poll(sender);
+        while (consumed < atomic_load_explicit(&wire.published, memory_order_acquire)) {
+            const rtc_whep_datagram_t *pkt = &wire.packets[consumed++];
+            if (pkt->len < 12u || (pkt->bytes[1] >= 192u && pkt->bytes[1] <= 223u))
+                continue;
+            if (pkt->len != original[1]->len ||
+                memcmp(pkt->bytes, original[1]->bytes, pkt->len) != 0) goto done;
+            if (repaired) continue;
+            if (turbo_media_feed_data(ctx, pkt->bytes, pkt->len) != 0) goto done;
+            repaired = 1;
+        }
+        turbo_peer_connection_poll(receiver);
+        if (rtc_whep_proxy_failed(new_proxy) || pcm.error ||
+            atomic_load_explicit(&wire.overflow, memory_order_acquire)) goto done;
+        if (turbo_media_get_path_rtt(ctx, &rtt, &age, &generation) == 0 &&
+            (generation == old_generation || rtt >= 120u)) goto done;
+        if (repaired && pcm.frames == 3u && generation &&
+            rtc_whep_proxy_nacks(new_proxy) > 0u &&
+            rtc_whep_proxy_nacks(old_proxy) == old_feedback) {
+            result = 0;
+            break;
+        }
+        sleep_ms(1);
+    } while (monotonic_ms() < deadline);
+done:
+    if (dc) turbo_dc_peer_set_transport_data_handler(dc, NULL, NULL);
+    if (recv) turbo_media_track_on_frame(recv, NULL);
+    if (receiver) turbo_peer_connection_destroy(receiver);
+    if (sender) turbo_peer_connection_destroy(sender);
+    rtc_whep_proxy_destroy(new_proxy);
+    rtc_whep_proxy_destroy(old_proxy);
+    if (result != 0)
+        fprintf(stderr, "ICE restart: %s, originals=%u repaired=%d frames=%u "
+            "old RTT=%u new RTT=%u old generation=%llu new generation=%llu\n",
+            stage, original_count, repaired, pcm.frames, old_rtt, rtt,
+            (unsigned long long)old_generation, (unsigned long long)generation);
+    return result;
+}
+
 /* Offer audio before video, opposite to the RTSP source order. */
 static turbo_peer_connection_t *rtc_native_offer_receiver(
     const turbo_media_track_config_t *audio_config,
@@ -2218,6 +2461,10 @@ suite("turbo_media_webrtc") {
             check_equal(stats.subscriptions_removed, 5u);
             check_equal(stats.subscriptions_ended, 2u);
             check_equal(stats.subscriptions_failed, 0u);
+        }
+
+        it("retains a pending RTP repair across real ICE restart and path replacement") {
+            check_equal(rtc_native_qualify_restart(), 0);
         }
 
         it("preserves sender clocks and a unique shared SDP/RTCP CNAME through native WHEP fanout") {
