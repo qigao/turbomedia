@@ -160,18 +160,29 @@ int jitter_buffer_record_sender_report(jitter_buffer_t *jb, uint32_t ssrc,
     const uint64_t advance = ntp - jb->sr_ntp;
     if (!advance || advance >= (UINT64_C(1) << 63u)) return 0;
 
-    /* Two-point observation in the sender's own time domain. Do not
-     * infer a wrap count beyond the forward RTP half-range. An unusable
-     * new interval invalidates the old rate observation but still
-     * supplies the latest admitted SR mapping. */
+    /* Observe the sender's own time domain. Do not infer a wrap count
+     * beyond the forward RTP half-range. Reject implausible intervals
+     * before filtering; they still supply the latest admitted SR map.
+     * A valid interval seeds or updates the sole rate estimate using
+     * its NTP duration, so frequent reports do not get equal weight
+     * with much longer intervals. */
     int64_t ticks;
-    const double expected = ((double)advance / 4294967296.0) * (double)jb->clock_rate;
+    const double seconds = (double)advance / 4294967296.0;
+    const double expected = seconds * (double)jb->clock_rate;
+    const int had_rate = jb->has_sr_rate;
     jb->has_sr_rate = 0;
     if (expected < 2147483648.0 &&
         rtp_timestamp_delta(timestamp, jb->sr_timestamp, &ticks) == 0 &&
         ticks > 0) {
-      jb->sr_rate_error_ppm = ((double)ticks - expected) * 1000000.0 / expected;
-      jb->has_sr_rate = 1;
+      const double sample = ((double)ticks - expected) * 1000000.0 / expected;
+      if (sample >= -2000.0 && sample <= 2000.0) {
+        const double weight = seconds / (seconds + 10.0);
+        jb->sr_rate_error_ppm = had_rate ?
+            jb->sr_rate_error_ppm + weight * (sample - jb->sr_rate_error_ppm) :
+            sample;
+        jb->sr_rate_sample_ppm = sample;
+        jb->has_sr_rate = 1;
+      }
     }
   }
   jb->sr_ntp = ntp;
@@ -279,8 +290,11 @@ static void slew_group_member(jitter_buffer_t *jb, uint64_t now_ms) {
     jb->sync_target_seen_ms = now_ms;
     jb->sync_target_delay_ms = jb->sync_delay_ms;
     int64_t phase;
-    if (jb->has_sr_rate && jb->sr_rate_error_ppm >= -2000.0 &&
-        jb->sr_rate_error_ppm <= 2000.0 &&
+    /* A smoothed value alone cannot qualify a newly inconsistent
+     * report. Cancel its pending hold target until the raw interval and
+     * the filtered estimate agree within the controller's tolerance. */
+    const double innovation = jb->sr_rate_sample_ppm - jb->sr_rate_error_ppm;
+    if (jb->has_sr_rate && innovation >= -500.0 && innovation <= 500.0 &&
         jitter_buffer_playout_phase_error_ms(jb, &phase) == 0) {
       const uint32_t budget = jb->max_delay_ms > jb->target_delay_ms ?
           jb->max_delay_ms - jb->target_delay_ms : 0u;

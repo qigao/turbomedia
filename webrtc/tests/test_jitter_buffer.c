@@ -364,16 +364,19 @@ void test_jitter_buffer_shared_sender_clock(void) {
       ntp + (UINT64_C(2) << 32u), a_ts + 96480u), 0);
   check_equal(jitter_buffer_record_sender_report(video, video_ssrc,
       ntp + (UINT64_C(2) << 32u), 90000u + 179100u), 0);
-  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), 0);
-  check_true(ppm > 9999.99 && ppm < 10000.01);
-  check_equal(jitter_buffer_sender_rate_error_ppm(video, &ppm), 0);
-  check_true(ppm > -5000.01 && ppm < -4999.99);
-  /* Duplicate and older reports do not replace the valid interval. */
+  /* These extreme intervals remain observable as phase offsets,
+   * but no longer qualify as a filtered rate measurement. */
+  ppm = 123.0;
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), -1);
+  check_true(ppm == 123.0);
+  check_equal(jitter_buffer_sender_rate_error_ppm(video, &ppm), -1);
+  check_true(ppm == 123.0);
+  /* Duplicate and older reports cannot revive the invalid estimate. */
   check_equal(jitter_buffer_record_sender_report(video, video_ssrc,
       ntp + (UINT64_C(2) << 32u), 90000u), 0);
   check_equal(jitter_buffer_record_sender_report(video, video_ssrc, ntp, 90000u), 0);
-  check_equal(jitter_buffer_sender_rate_error_ppm(video, &ppm), 0);
-  check_true(ppm > -5000.01 && ppm < -4999.99);
+  check_equal(jitter_buffer_sender_rate_error_ppm(video, &ppm), -1);
+  check_true(ppm == 123.0);
   check_equal(jitter_buffer_synchronize(buffers, 3u, 1030u), 2u);
   check_equal(jitter_buffer_playout_phase_error_ms(audio, &phase), 0);
   check_equal(phase, 10);
@@ -409,9 +412,9 @@ void test_jitter_buffer_shared_sender_clock(void) {
   check_equal(jitter_buffer_sender_rate_error_ppm(video, &ppm), -1);
   check_true(ppm == 123.0);
   check_equal(jitter_buffer_synchronize(buffers, 3u, 1030u), 0u);
-  /* The other track's SR rate is source-local, not group-local. */
-  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), 0);
-  check_true(ppm > 9999.99 && ppm < 10000.01);
+  /* Group loss cannot revive the other track's rejected interval. */
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), -1);
+  check_true(ppm == 123.0);
   check_equal(audio->sync_delay_ms, 0u);
   phase = 123;
   check_equal(jitter_buffer_playout_phase_error_ms(audio, &phase), -1);
@@ -475,6 +478,38 @@ void test_jitter_buffer_shared_sender_clock(void) {
   check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc,
       next_ntp + (UINT64_C(50002) << 32u), last_ts + 96000u), 0);
   check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), -1);
+
+  /* Duration weighting: +100 ppm seeds; +300 over 5 s yields
+   * 166.6667 ppm; -100 over 20 s yields -11.1111 ppm. */
+  jitter_buffer_reset(audio);
+  check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc, ntp, a_ts), 0);
+  check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc,
+      ntp + (UINT64_C(10) << 32u), a_ts + 480048u), 0);
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), 0);
+  check_true(ppm > 99.99 && ppm < 100.01);
+  check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc,
+      ntp + (UINT64_C(15) << 32u), a_ts + 480048u + 240072u), 0);
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), 0);
+  check_true(ppm > 166.65 && ppm < 166.69);
+  const uint32_t filtered_ts = a_ts + 480048u + 240072u + 959904u;
+  const uint64_t filtered_ntp = ntp + (UINT64_C(35) << 32u);
+  check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc,
+      filtered_ntp, filtered_ts), 0);
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), 0);
+  check_true(ppm > -11.13 && ppm < -11.09);
+  check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc,
+      filtered_ntp, filtered_ts + 96000u), 0);
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), 0);
+  check_true(ppm > -11.13 && ppm < -11.09);
+  check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc,
+      filtered_ntp + (UINT64_C(1) << 32u), filtered_ts + 52800u), 0);
+  ppm = 123.0;
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), -1);
+  check_true(ppm == 123.0);
+  check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc,
+      filtered_ntp + (UINT64_C(11) << 32u), filtered_ts + 52800u + 480048u), 0);
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), 0);
+  check_true(ppm > 99.99 && ppm < 100.01);
 done:
   jitter_buffer_destroy(audio);
   jitter_buffer_destroy(video);
@@ -592,20 +627,29 @@ void test_jitter_buffer_bounded_clock_slew(void) {
   check_equal(jitter_buffer_synchronize(buffers, 2u, 131130u), 2u);
   check_equal(audio->sync_delay_ms, 23u);
 
-  /* A newer plausible report resumes correction. A rate outlier
-   * cancels the pending target rather than continuing to chase it. */
+  /* A newer plausible report resumes correction. An in-range but
+   * inconsistent raw sample must not drive the smoothed controller. */
   const uint32_t fresh_ts = a_ts + 11u * 480048u;
   check_equal(jitter_buffer_record_sender_report(audio, 1u,
       ntp + (UINT64_C(110) << 32u), fresh_ts), 0);
   check_equal(jitter_buffer_synchronize(buffers, 2u, 131230u), 2u);
   check_equal(audio->sync_delay_ms, 22u);
   check_equal(jitter_buffer_record_sender_report(audio, 1u,
-      ntp + (UINT64_C(111) << 32u), fresh_ts + 52800u), 0);
+      ntp + (UINT64_C(111) << 32u), fresh_ts + 48048u), 0);
+  double ppm;
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), 0);
+  check_true(ppm > 181.80 && ppm < 181.84);
   check_equal(jitter_buffer_synchronize(buffers, 2u, 131330u), 2u);
   check_equal(jitter_buffer_synchronize(buffers, 2u, 131430u), 2u);
   check_equal(audio->sync_delay_ms, 22u);
+  /* A hard outlier invalidates rather than contaminating the filter. */
+  check_equal(jitter_buffer_record_sender_report(audio, 1u,
+      ntp + (UINT64_C(112) << 32u), fresh_ts + 48048u + 52800u), 0);
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), -1);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 131530u), 2u);
+  check_equal(audio->sync_delay_ms, 22u);
   check_equal(jitter_buffer_record_sender_report(video, 2u, 0u, v_ts), 0);
-  check_equal(jitter_buffer_synchronize(buffers, 2u, 131431u), 0u);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 131531u), 0u);
   check_equal(audio->sync_delay_ms, 0u);
   check_equal(video->sync_delay_ms, 0u);
 done:

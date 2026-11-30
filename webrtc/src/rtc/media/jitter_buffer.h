@@ -60,7 +60,8 @@ typedef struct jitter_buffer_s {
   size_t cname_len;
   int has_sr;
   int has_sr_rate;
-  double sr_rate_error_ppm;
+  double sr_rate_error_ppm;  /* Filtered source-local estimate. */
+  double sr_rate_sample_ppm; /* Latest admitted interval, controller only. */
 
   /* Fixed common group anchor and bounded nonnegative hold in addition
    * to configured delay. New usable SR pairs set a finite hold target. */
@@ -123,11 +124,13 @@ TURBO_MEDIA_API int jitter_buffer_record_sender_report(jitter_buffer_t *jb,
 TURBO_MEDIA_API int jitter_buffer_record_cname(jitter_buffer_t *jb,
     uint32_t ssrc, const char *cname, size_t cname_len);
 
-/* Latest two-point SR rate observation, relative to nominal RTP clock
- * (positive = faster). Requires two accepted nonzero reports with a
- * forward RTP interval and nominal span below half-modulus; assumes
- * actual forward motion is below half a cycle. No group membership,
- * arrival clock or queue retiming is required.
+/* Duration-weighted SR rate estimate relative to nominal RTP clock
+ * (positive = faster). First usable pair seeds; later pairs use weight
+ * interval_seconds / (interval_seconds + 10). Requires a forward RTP
+ * interval below half-modulus (nominal span too), assuming actual
+ * motion below half a cycle. Raw magnitude above 2000 ppm or an
+ * ambiguous/non-forward interval invalidates the estimate; next usable
+ * pair seeds afresh. No arrival clock, group membership or retiming.
  * Returns 0 on success, -1 when unavailable; output untouched on failure. */
 TURBO_MEDIA_API int jitter_buffer_sender_rate_error_ppm(const jitter_buffer_t *jb,
     double *ppm);
@@ -140,7 +143,8 @@ TURBO_MEDIA_API int jitter_buffer_sender_rate_error_ppm(const jitter_buffer_t *j
  * delay budget. Stable groups move toward it by at most 1 ms per poll,
  * at least 100 ms between steps, without banking missed steps.
  * A target expires 30 s after first observation on the receive owner;
- * rate magnitude above 2000 ppm cancels the target. No extrapolation.
+ * invalid rates or a latest-sample residual above 500 ppm relative to
+ * the filtered estimate cancel the target. No extrapolation.
  * now_ms is the receive owner's monotonic poll clock.
  * Returns the number of currently synchronized tracks. */
 TURBO_MEDIA_API size_t jitter_buffer_synchronize(jitter_buffer_t *const *buffers,

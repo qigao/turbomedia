@@ -503,9 +503,11 @@ TURBO_MEDIA_API int turbo_media_track_playout_synchronized(const turbo_media_tra
 TURBO_MEDIA_API int turbo_media_track_playout_phase_error_ms(
     const turbo_media_track_t *track, int64_t *error_ms);
 
-/* Receive/poll owner only: latest two-point RTP rate relative to nominal
+/* Receive/poll owner only: duration-weighted RTP rate relative to nominal
  * clock in parts per million (positive = faster). Based on authenticated
- * SR pairs, not packet arrival or a verified physical oscillator.
+ * SR intervals, not packet arrival or a verified physical oscillator.
+ * Invalid intervals or raw magnitudes above 2000 ppm invalidate the
+ * estimate; the next usable pair seeds afresh.
  * Returns 0 on success, -1 when unavailable; output untouched on failure.
  * Does not require a CNAME group and never changes delivery deadlines. */
 TURBO_MEDIA_API int turbo_media_track_sender_rate_error_ppm(
