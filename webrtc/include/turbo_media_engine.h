@@ -490,12 +490,14 @@ TURBO_MEDIA_API void turbo_media_track_get_stats(turbo_media_track_t *track, tur
 TURBO_MEDIA_API turbo_media_state_t turbo_media_track_get_state(turbo_media_track_t *track);
 
 /* Read on the media receive/poll owner. True only when the track has
- * joined an authenticated SR/CNAME playout group. This describes initial
- * packet delivery alignment, not a device presentation guarantee. */
+ * joined an authenticated SR/CNAME playout group. This describes a
+ * packet delivery alignment group, not zero residual or a device
+ * presentation guarantee. */
 TURBO_MEDIA_API int turbo_media_track_playout_synchronized(const turbo_media_track_t *track);
 
-/* Owner-side observation of the fixed packet playout schedule against the
- * latest authenticated SR mapping, in milliseconds (positive = late).
+/* Owner-side observation of the current held packet playout schedule
+ * against the latest authenticated SR mapping, in milliseconds
+ * (positive = late).
  * Returns 0 with a measurement or -1 when unavailable; output untouched
  * on failure. This is not a clock-rate estimate or hardware A/V offset. */
 TURBO_MEDIA_API int turbo_media_track_playout_phase_error_ms(

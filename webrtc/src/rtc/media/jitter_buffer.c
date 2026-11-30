@@ -49,6 +49,8 @@ static void clear_sync(jitter_buffer_t *jb) {
   jb->sync_ntp = 0;
   jb->sync_local_ms = 0;
   jb->sync_delay_ms = 0;
+  jb->sync_slew_ntp = 0;
+  jb->sync_last_slew_ms = 0;
 }
 
 /* A new sender clock epoch cannot reuse an old rate sample or group. */
@@ -254,9 +256,8 @@ int jitter_buffer_playout_phase_error_ms(const jitter_buffer_t *jb, int64_t *err
   if (!jb || !error_ms || jb->sync_members < 2u || !eligible(jb)) return -1;
   int64_t candidate;
   if (group_candidate(jb, jb->sync_ntp, &candidate) != 0) return -1;
-  /* The initial preferred origin was selected by subtracting the bounded
-   * hold from the common origin. Compare the latest SR against that
-   * fixed schedule, rather than against packet arrival or the poll clock. */
+  /* Compare the current held schedule to the common origin. */
+  if (jb->sync_local_ms < INT64_MIN + (int64_t)jb->sync_delay_ms) return -1;
   const int64_t initial = jb->sync_local_ms - (int64_t)jb->sync_delay_ms;
   if ((initial > 0 && candidate < INT64_MIN + initial) ||
       (initial < 0 && candidate > INT64_MAX + initial)) return -1;
@@ -264,7 +265,30 @@ int jitter_buffer_playout_phase_error_ms(const jitter_buffer_t *jb, int64_t *err
   return 0;
 }
 
-size_t jitter_buffer_synchronize(jitter_buffer_t *const *buffers, size_t count) {
+/* One 1 ms correction per new usable SR pair, at least 100 ms apart.
+ * Raw rate outliers remain observable but cannot drive this controller.
+ * A fixed group anchor and bounded hold leave saturation measurable. */
+static void slew_group_member(jitter_buffer_t *jb, uint64_t now_ms) {
+  if (!jb->has_sr_rate || jb->sync_slew_ntp == jb->sr_ntp ||
+      now_ms < jb->sync_last_slew_ms ||
+      now_ms - jb->sync_last_slew_ms < 100u)
+    return;
+  jb->sync_slew_ntp = jb->sr_ntp;
+  jb->sync_last_slew_ms = now_ms;
+  if (jb->sr_rate_error_ppm < -2000.0 || jb->sr_rate_error_ppm > 2000.0)
+    return;
+  int64_t phase;
+  if (jitter_buffer_playout_phase_error_ms(jb, &phase) != 0) return;
+  const uint32_t budget = jb->max_delay_ms > jb->target_delay_ms ?
+      jb->max_delay_ms - jb->target_delay_ms : 0u;
+  if (phase > 0 && jb->sync_delay_ms > 0u)
+    --jb->sync_delay_ms;
+  else if (phase < 0 && jb->sync_delay_ms < budget)
+    ++jb->sync_delay_ms;
+}
+
+size_t jitter_buffer_synchronize(jitter_buffer_t *const *buffers, size_t count,
+    uint64_t now_ms) {
   size_t synchronized = 0;
   for (size_t i = 0; i < count; ++i) {
     jitter_buffer_t *leader = buffers[i];
@@ -290,6 +314,9 @@ size_t jitter_buffer_synchronize(jitter_buffer_t *const *buffers, size_t count) 
         unchanged = 0;
     }
     if (members >= 2u && unchanged && leader->sync_members == members) {
+      for (size_t j = i; j < count; ++j) {
+        if (same_group(leader, buffers[j])) slew_group_member(buffers[j], now_ms);
+      }
       synchronized += members;
       continue;
     }
@@ -332,6 +359,8 @@ size_t jitter_buffer_synchronize(jitter_buffer_t *const *buffers, size_t count) 
           jb->sync_ntp = group_ntp;
           jb->sync_local_ms = latest;
           jb->sync_delay_ms = (uint32_t)((uint64_t)latest - (uint64_t)candidate);
+          jb->sync_slew_ntp = jb->sr_ntp;
+          jb->sync_last_slew_ms = now_ms;
           ++synchronized;
         }
       }
