@@ -651,19 +651,21 @@ void tearDown(void) {
 
 void test_whip_publish_connect_and_send_audio(void) {
     check_equal(ivr_whip_transport_start(g_transport, &g_call), IVR_OK);
-    /* wait for ICE/DTLS to complete against the SFU */
+    /* ICE/DTLS state and its callback are separate observations: the
+       transport publishes connected before calling the external observer.
+       Await both within the original bound, not a snapshot race. */
     int connected = 0;
-    for (int i = 0; i < 800 && !connected; i++) {
+    media_state_counts_t whip_states = {0};
+    for (int i = 0; i < 800; i++) {
         connected = ivr_whip_transport_connected(g_transport);
-        if (!connected) {
-            proc_sleep(25);
-        }
+        whip_states = media_state_snapshot(&g_whip_states);
+        if (connected && whip_states.connected >= 1) break;
+        proc_sleep(25);
     }
-    if (!connected) {
+    if (!connected || whip_states.connected == 0) {
         print_child_output(g_out_path);
-        check(0, "%s", ("WHIP ICE/DTLS transport did not connect"));
+        check(0, "%s", ("WHIP ICE/DTLS state or connected event missing"));
     }
-    media_state_counts_t whip_states = media_state_snapshot(&g_whip_states);
     check_true(whip_states.connecting >= 1);
     check_true(whip_states.connected >= 1);
     check_equal((uint64_t)(whip_states.invalid_identity), (uint64_t)(0u));
@@ -770,14 +772,14 @@ void test_whep_subscribe_connect_and_stop(void) {
     check_equal(ivr_whep_transport_start(g_whep_transport, &g_call,
                                                "call-42-rx"), IVR_OK);
     int connected = 0;
-    for (int i = 0; i < 800 && !connected; i++) {
+    media_state_counts_t whep_states = {0};
+    for (int i = 0; i < 800; i++) {
         connected = ivr_whep_transport_connected(g_whep_transport);
-        if (!connected) {
-            proc_sleep(25);
-        }
+        whep_states = media_state_snapshot(&g_whep_states);
+        if (connected && whep_states.connected >= 1) break;
+        proc_sleep(25);
     }
     check_true(connected);
-    media_state_counts_t whep_states = media_state_snapshot(&g_whep_states);
     check_true(whep_states.connecting >= 1);
     check_true(whep_states.connected >= 1);
     check_equal((uint64_t)(whep_states.invalid_identity), (uint64_t)(0u));
