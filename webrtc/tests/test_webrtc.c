@@ -1410,6 +1410,12 @@ static int rtc_session_restart_offer(turbo_peer_connection_t *client,
     if (turbo_peer_connection_restart_ice(client) != 0) return -1;
     const int size = turbo_peer_connection_create_local_ice_sdpfrag(client, offer, capacity);
     if (size <= 0) return -1;
+    char too_small[1] = {0};
+    if (turbo_media_webrtc_session_apply_ice_sdpfrag(session, offer,
+            (size_t)size, too_small, sizeof(too_small)) != TURBO_MEDIA_ERR_INVALID ||
+        turbo_media_webrtc_session_state(session) != TURBO_MEDIA_WEBRTC_PEER_CONNECTED ||
+        turbo_media_webrtc_session_last_error(session) != TURBO_MEDIA_OK)
+        return -1;
     return turbo_media_webrtc_session_apply_ice_sdpfrag(session, offer,
         (size_t)size, answer, capacity);
 }

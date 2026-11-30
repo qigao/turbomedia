@@ -1,4 +1,5 @@
 #include "turbo_media_webrtc_backend.h"
+#include "turbo_media_webrtc.h"
 
 #include "turbo_peer_connection.h"
 #include "turbo_sdp.h"
@@ -508,18 +509,20 @@ static int rtc_backend_add_ice_candidate(
 static int rtc_backend_apply_ice_sdpfrag(
     turbo_media_webrtc_backend_peer_t *peer, const char *fragment,
     size_t fragment_len, char *answer, size_t answer_capacity) {
-    if (!peer || !peer->remote_offer_set || peer->failed) return -1;
+    if (!peer || !peer->remote_offer_set || peer->failed)
+        return TURBO_MEDIA_ERR_STATE;
     /* Local candidates and credential lengths are retained by ICE restart.
      * Fail before mutating the peer if the answer buffer cannot fit them. */
     if (turbo_peer_connection_create_local_ice_sdpfrag(peer->peer_connection,
-            answer, answer_capacity) < 0) return -1;
+            answer, answer_capacity) < 0) return TURBO_MEDIA_ERR_INVALID;
     answer[0] = '\0';
     const int changed = turbo_peer_connection_apply_remote_ice_sdpfrag(
         peer->peer_connection, fragment, fragment_len);
-    if (changed < 0 || peer->failed) return -1;
+    if (changed < 0 || peer->failed) return TURBO_MEDIA_ERR_STATE;
     if (!changed) return 0;
-    return turbo_peer_connection_create_local_ice_sdpfrag(peer->peer_connection,
-        answer, answer_capacity);
+    const int bytes = turbo_peer_connection_create_local_ice_sdpfrag(
+        peer->peer_connection, answer, answer_capacity);
+    return bytes > 0 ? bytes : TURBO_MEDIA_ERR_STATE;
 }
 
 static int rtc_backend_start_track(

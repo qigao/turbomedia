@@ -619,6 +619,7 @@ int turbo_media_webrtc_session_apply_ice_sdpfrag(
         fragment, fragment_len, answer, answer_capacity);
     if (rc < 0) {
         answer[0] = '\0';
+        if (rc == TURBO_MEDIA_ERR_INVALID) return rc;
         /* The existing peer operation can fail after mutating ICE.
          * Do not claim rollback or silently recreate the media session. */
         if (session->last_error == TURBO_MEDIA_OK)
