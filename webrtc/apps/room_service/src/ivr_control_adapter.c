@@ -1,6 +1,7 @@
 #include "ivr_control_adapter.h"
 #include "ivr/ivr_acl.h"
 #include "ivr_thread.h"
+#include "ivr_internal.h"
 #include "core/platform.h"
 #include "core/uuid.h"
 #include <core/clock.h>
@@ -102,6 +103,7 @@ typedef struct {
     uint64_t active_input_generation;
     char worker_lost_event_id[128];
     uint64_t worker_lost_occurred_at_ms;
+    int worker_lost_delivering;
     ivr_control_dialog_state_t state;
     int reconciliation_only;
     int valid;
@@ -882,6 +884,23 @@ static void ivr_control_worker_require_reconcile(
     entry->value.requires_reconcile = 1;
 }
 
+/* A zero active-resource count is not evidence that an older operation
+   settled. Keep the worker fenced until old route facts are handed off. */
+static int ivr_control_worker_has_old_routes_locked(
+    const ivr_control_adapter_t *adapter, const char *worker_id,
+    const char *instance_id, uint64_t epoch) {
+    for (uint32_t i = 0u; i < adapter->dialog_capacity; ++i) {
+        const ivr_control_dialog_route_t *route = &adapter->dialogs[i];
+        if (route->valid && strcmp(route->worker_id, worker_id) == 0 &&
+            (strcmp(route->worker_instance_id, instance_id) != 0 ||
+             route->worker_connection_generation != epoch ||
+             route->state == IVR_CONTROL_DIALOG_WORKER_LOST)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static ivr_status_t ivr_control_adapter_register_worker(
     ivr_control_adapter_t *a, const ivr_room_command_t *command) {
     ivr_status_t rc = ivr_control_worker_command_validate(a, command);
@@ -978,10 +997,15 @@ static ivr_status_t ivr_control_adapter_register_worker(
         if (same_instance &&
             command->connection_generation >
                 entry->value.connection_generation) {
+            const int reconcile = entry->value.requires_reconcile ||
+                command->active_sessions != 0 ||
+                ivr_control_worker_has_old_routes_locked(
+                    a, command->worker_id, command->instance_id,
+                    command->connection_generation);
             ivr_control_worker_fill_from_command(a, &entry->value, command,
                                                  now_ms);
             entry->post_reconcile_state = entry->value.state;
-            if (command->active_sessions != 0) {
+            if (reconcile) {
                 ivr_control_worker_require_reconcile(entry);
             }
             entry->lease_expiry_counted = 0;
@@ -999,7 +1023,10 @@ static ivr_status_t ivr_control_adapter_register_worker(
         }
         ivr_control_worker_fill_from_command(a, &entry->value, command, now_ms);
         entry->post_reconcile_state = entry->value.state;
-        if (is_v2 && command->active_sessions != 0) {
+        if (is_v2 && (command->active_sessions != 0 ||
+            ivr_control_worker_has_old_routes_locked(
+                a, command->worker_id, command->instance_id,
+                command->connection_generation))) {
             ivr_control_worker_require_reconcile(entry);
         }
         entry->lease_expiry_counted = 0;
@@ -1022,7 +1049,10 @@ static ivr_status_t ivr_control_adapter_register_worker(
             a->workers[i].post_reconcile_state =
                 a->workers[i].value.state;
             if (ivr_control_worker_command_is_v2(command) &&
-                command->active_sessions != 0) {
+                (command->active_sessions != 0 ||
+                 ivr_control_worker_has_old_routes_locked(
+                     a, command->worker_id, command->instance_id,
+                     command->connection_generation))) {
                 ivr_control_worker_require_reconcile(&a->workers[i]);
             }
             a->workers[i].lease_expiry_counted = 0;
@@ -1251,7 +1281,9 @@ ivr_status_t ivr_control_adapter_complete_worker_reconcile(
             ++bound_count;
         }
     }
-    if (bound_count != worker->value.active_sessions ||
+    if (ivr_control_worker_has_old_routes_locked(
+            adapter, worker_id, worker_instance_id, worker_epoch) ||
+        bound_count != worker->value.active_sessions ||
         worker->value.reserved_sessions != 0) {
         ivr_mutex_unlock(&adapter->seq_lock);
         return IVR_ESTATE;
@@ -1266,7 +1298,6 @@ ivr_status_t ivr_control_adapter_close_orphan(
     ivr_control_adapter_t *adapter,
     const ivr_worker_inventory_record_t *record, const char *message_id,
     uint64_t deadline_timeout_ms) {
-    ivr_worker_inventory_record_t adopted;
     ivr_media_command_t command;
     ivr_control_dialog_route_t *route;
     char worker_id[128];
@@ -1276,10 +1307,9 @@ ivr_status_t ivr_control_adapter_close_orphan(
         record->operation_generation == UINT64_MAX) {
         return IVR_EINVAL;
     }
-    adopted = *record;
-    adopted.state = IVR_WORKER_RESOURCE_ACTIVE;
-    adopted.rebindable = 1;
-    status = ivr_control_adapter_rebind_dialog(adapter, &adopted);
+    /* Inventory is an observation, not permission to promote an opening
+       or closing slot. Rebind validates the actual ACTIVE record. */
+    status = ivr_control_adapter_rebind_dialog(adapter, record);
     if (status != IVR_OK) return status;
 
     ivr_mutex_lock(&adapter->seq_lock);
@@ -2608,137 +2638,118 @@ static void ivr_control_assignment_recover_worker_loss(ivr_control_adapter_t *a,
     ivr_mutex_unlock(&a->seq_lock);
 }
 
-/* Convert a lost worker route into one durable upstream fact before releasing
-   its bounded dialog/worker capacity. The observer runs outside seq_lock. A
-   failed observer admission leaves the stable event on the route for retry. */
+/* A worker-loss observation is not a command result. Preserve the exact
+   unresolved operation for the reconciliation owner, even if the new
+   inventory reports zero resources. */
+static int ivr_control_dialog_make_loss_event(
+    const ivr_control_dialog_route_t *route, ivr_media_event_t *event) {
+    memset(event, 0, sizeof(*event));
+    snprintf(event->event_id, sizeof(event->event_id), "%s",
+             route->worker_lost_event_id);
+    snprintf(event->tenant_id, sizeof(event->tenant_id), "%s", route->tenant_id);
+    snprintf(event->provider_session_id, sizeof(event->provider_session_id),
+             "%s", route->provider_session_id);
+    snprintf(event->dialog_id, sizeof(event->dialog_id), "%s", route->dialog_id);
+    snprintf(event->worker_id, sizeof(event->worker_id), "%s", route->worker_id);
+    snprintf(event->room_id, sizeof(event->room_id), "%s", route->room_id);
+    snprintf(event->call_id, sizeof(event->call_id), "%s", route->call_id);
+    event->call_generation = route->call_generation;
+    event->sequence = route->call_generation;
+    snprintf(event->event_type, sizeof(event->event_type), "%s",
+             "provider.media.worker_lost");
+    event->occurred_at_ms = route->worker_lost_occurred_at_ms;
+
+    ivr_json_builder_t builder;
+    char number[32];
+    ivr_json_builder_init(&builder, event->payload_json,
+                         sizeof(event->payload_json));
+    ivr_json_builder_raw(&builder, "{\"reason\":\"worker_lost\",\"worker_instance_id\":");
+    ivr_json_builder_string_cstr(&builder, route->worker_instance_id);
+    ivr_json_builder_raw(&builder, ",\"worker_epoch\":");
+    snprintf(number, sizeof(number), "%llu",
+             (unsigned long long)route->worker_connection_generation);
+    ivr_json_builder_raw(&builder, number);
+    if (route->pending_operation_kind != 0) {
+        ivr_json_builder_raw(&builder, ",\"operation_outcome\":\"unknown\",\"operation_message_id\":");
+        ivr_json_builder_string_cstr(&builder, route->transition_command_id);
+        ivr_json_builder_raw(&builder, ",\"operation_generation\":");
+        snprintf(number, sizeof(number), "%llu",
+                 (unsigned long long)route->transition_operation_generation);
+        ivr_json_builder_raw(&builder, number);
+        ivr_json_builder_raw(&builder, ",\"operation_kind\":");
+        snprintf(number, sizeof(number), "%u",
+                 (unsigned)route->pending_operation_kind);
+        ivr_json_builder_raw(&builder, number);
+    }
+    ivr_json_builder_raw(&builder, "}");
+    return ivr_json_builder_ok(&builder);
+}
+
+/* Mark and reserve delivery under seq_lock. The observer runs outside it.
+   While admission is FULL, the same immutable loss fact owns this route.
+   Neither a simultaneous poll nor an epoch transition can settle it twice. */
 static void ivr_control_dialog_recover_worker_loss(
     ivr_control_adapter_t *adapter, uint32_t index, uint64_t now_ms) {
-    ivr_control_dialog_route_t snapshot;
-    ivr_control_worker_entry_t *worker;
-    uuid_t event_uuid;
-    char new_event_id[128];
-    uint64_t occurred_at_ms = 0;
-    int worker_available;
-    int marked = 0;
-
-    if (!adapter->media_observer.on_media_event) {
-        return;
-    }
-    memset(&snapshot, 0, sizeof(snapshot));
-    memset(new_event_id, 0, sizeof(new_event_id));
+    if (!adapter->media_observer.on_media_event) return;
 
     ivr_mutex_lock(&adapter->seq_lock);
-    if (index >= adapter->dialog_capacity ||
-        !adapter->dialogs[index].valid ||
-        adapter->dialogs[index].result_pending) {
+    ivr_control_dialog_route_t *route = &adapter->dialogs[index];
+    if (!route->valid || route->result_pending || route->worker_lost_delivering) {
         ivr_mutex_unlock(&adapter->seq_lock);
         return;
     }
-    snapshot = adapter->dialogs[index];
-    worker = ivr_control_worker_find_locked(adapter, snapshot.worker_id);
-    worker_available =
-        worker &&
-        strcmp(worker->value.instance_id, snapshot.worker_instance_id) == 0 &&
-        worker->value.connection_generation ==
-            snapshot.worker_connection_generation &&
-        (ivr_control_worker_effective_state(&worker->value, now_ms) ==
-             IVR_CONTROL_WORKER_READY ||
-         ivr_control_worker_effective_state(&worker->value, now_ms) ==
-             IVR_CONTROL_WORKER_DRAINING);
-    ivr_mutex_unlock(&adapter->seq_lock);
-
-    if (snapshot.state != IVR_CONTROL_DIALOG_WORKER_LOST && worker_available &&
-        (!adapter->bridge || ivr_room_bridge_worker_available(
-                                 adapter->bridge, snapshot.worker_id))) {
-        return;
-    }
-    if (snapshot.state != IVR_CONTROL_DIALOG_WORKER_LOST) {
-        occurred_at_ms = realtime_ms();
+    if (route->state != IVR_CONTROL_DIALOG_WORKER_LOST) {
+        ivr_control_worker_entry_t *worker =
+            ivr_control_worker_find_locked(adapter, route->worker_id);
+        const int same_worker = worker &&
+            strcmp(worker->value.instance_id, route->worker_instance_id) == 0 &&
+            worker->value.connection_generation == route->worker_connection_generation;
+        /* Readiness is not liveness: a healthy registered route can remain
+           SYNCED or RECONCILING while inventory is being processed. */
+        if (same_worker &&
+            ivr_control_worker_effective_state(&worker->value, now_ms) !=
+                IVR_CONTROL_WORKER_EXPIRED &&
+            (!adapter->bridge || ivr_room_bridge_worker_available(
+                 adapter->bridge, route->worker_id))) {
+            ivr_mutex_unlock(&adapter->seq_lock);
+            return;
+        }
+        const uint64_t occurred_at_ms = realtime_ms();
+        uuid_t event_uuid;
         if (occurred_at_ms == 0 ||
             uuid_v4_generate(event_uuid) != SALTS_OK ||
-            uuid_format(event_uuid, new_event_id,
-                              sizeof(new_event_id)) != SALTS_OK) {
+            uuid_format(event_uuid, route->worker_lost_event_id,
+                        sizeof(route->worker_lost_event_id)) != SALTS_OK) {
+            ivr_mutex_unlock(&adapter->seq_lock);
             return;
         }
-
-        ivr_mutex_lock(&adapter->seq_lock);
-        ivr_control_dialog_route_t *route = &adapter->dialogs[index];
-        if (route->valid && !route->result_pending &&
-            route->state != IVR_CONTROL_DIALOG_WORKER_LOST &&
-            strcmp(route->provider_session_id,
-                   snapshot.provider_session_id) == 0 &&
-            strcmp(route->dialog_id, snapshot.dialog_id) == 0 &&
-            strcmp(route->worker_id, snapshot.worker_id) == 0 &&
-            route->worker_connection_generation ==
-                snapshot.worker_connection_generation) {
-            worker = ivr_control_worker_find_locked(adapter, route->worker_id);
-            if (worker &&
-                strcmp(worker->value.instance_id,
-                       route->worker_instance_id) == 0 &&
-                worker->value.connection_generation ==
-                    route->worker_connection_generation) {
-                if (route->state == IVR_CONTROL_DIALOG_OPENING) {
-                    if (worker->value.reserved_sessions > 0) {
-                        worker->value.reserved_sessions--;
-                    }
-                } else if (worker->value.active_sessions > 0) {
-                    worker->value.active_sessions--;
-                }
+        if (same_worker) {
+            if (route->state == IVR_CONTROL_DIALOG_OPENING) {
+                if (worker->value.reserved_sessions > 0)
+                    --worker->value.reserved_sessions;
+            } else if (worker->value.active_sessions > 0) {
+                --worker->value.active_sessions;
             }
-            route->state = IVR_CONTROL_DIALOG_WORKER_LOST;
-            snprintf(route->worker_lost_event_id,
-                     sizeof(route->worker_lost_event_id), "%s",
-                     new_event_id);
-            route->worker_lost_occurred_at_ms = occurred_at_ms;
-            snapshot = *route;
-            marked = 1;
         }
+        route->state = IVR_CONTROL_DIALOG_WORKER_LOST;
+        route->worker_lost_occurred_at_ms = occurred_at_ms;
+    }
+    ivr_media_event_t event;
+    if (!ivr_control_dialog_make_loss_event(route, &event)) {
         ivr_mutex_unlock(&adapter->seq_lock);
-        if (!marked) {
-            return;
-        }
+        return;
     }
+    route->worker_lost_delivering = 1;
+    ivr_mutex_unlock(&adapter->seq_lock);
 
-    {
-        ivr_media_event_t event;
-        memset(&event, 0, sizeof(event));
-        snprintf(event.event_id, sizeof(event.event_id), "%s",
-                 snapshot.worker_lost_event_id);
-        snprintf(event.tenant_id, sizeof(event.tenant_id), "%s",
-                 snapshot.tenant_id);
-        snprintf(event.provider_session_id,
-                 sizeof(event.provider_session_id), "%s",
-                 snapshot.provider_session_id);
-        snprintf(event.dialog_id, sizeof(event.dialog_id), "%s",
-                 snapshot.dialog_id);
-        snprintf(event.worker_id, sizeof(event.worker_id), "%s",
-                 snapshot.worker_id);
-        snprintf(event.room_id, sizeof(event.room_id), "%s",
-                 snapshot.room_id);
-        snprintf(event.call_id, sizeof(event.call_id), "%s",
-                 snapshot.call_id);
-        event.call_generation = snapshot.call_generation;
-        event.sequence = snapshot.call_generation;
-        snprintf(event.event_type, sizeof(event.event_type), "%s",
-                 "provider.media.worker_lost");
-        event.occurred_at_ms = snapshot.worker_lost_occurred_at_ms;
-        snprintf(event.payload_json, sizeof(event.payload_json), "%s",
-                 "{\"reason\":\"worker_lost\"}");
-        if (adapter->media_observer.on_media_event(
-                adapter->media_observer.context, &event) != IVR_OK) {
-            return;
-        }
-    }
-
+    const ivr_status_t status = adapter->media_observer.on_media_event(
+        adapter->media_observer.context, &event);
     ivr_mutex_lock(&adapter->seq_lock);
-    if (adapter->dialogs[index].valid &&
-        adapter->dialogs[index].state == IVR_CONTROL_DIALOG_WORKER_LOST &&
-        strcmp(adapter->dialogs[index].worker_lost_event_id,
-               snapshot.worker_lost_event_id) == 0) {
-        memset(&adapter->dialogs[index], 0, sizeof(adapter->dialogs[index]));
-        if (adapter->dialog_count > 0) {
-            adapter->dialog_count--;
-        }
+    if (status == IVR_OK) {
+        memset(route, 0, sizeof(*route));
+        --adapter->dialog_count;
+    } else {
+        route->worker_lost_delivering = 0;
     }
     ivr_mutex_unlock(&adapter->seq_lock);
 }
@@ -3198,7 +3209,8 @@ ivr_status_t ivr_control_adapter_destroy(ivr_control_adapter_t *adapter) {
         ivr_control_adapter_stop(adapter) != IVR_OK) return IVR_ESTATE;
     ivr_mutex_lock(&adapter->seq_lock);
     for (uint32_t i = 0u; i < adapter->dialog_capacity; ++i) {
-        if (adapter->dialogs[i].result_pending) {
+        if (adapter->dialogs[i].result_pending ||
+            adapter->dialogs[i].state == IVR_CONTROL_DIALOG_WORKER_LOST) {
             ivr_mutex_unlock(&adapter->seq_lock);
             return IVR_EBUSY;
         }

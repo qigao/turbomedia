@@ -486,6 +486,8 @@ static ivr_command_gateway_ops_t g_real_ops;
 static volatile sig_atomic_t g_signal_stop = 0;
 static ivr_atomic_int_t g_running;
 static int g_synced = 0; /* owner-thread state: worker.sync acknowledged */
+static ivr_media_result_outbox_t g_media_results;
+static int g_media_result_fault;
 static DataBind *g_codec = NULL;  /* process-lifetime codec for dispatch decode */
 
 typedef struct {
@@ -1631,11 +1633,46 @@ static void handle_inventory_query(const uint8_t *frame, size_t len) {
     }
 }
 
+static void media_result_owner_fail(const char *reason) {
+    fprintf(stderr, "ivr_worker: unresolved media result delivery: %s (pending=%zu)\n",
+            reason, g_media_results.count);
+    g_media_result_fault = 1;
+    atomic_store_explicit(&g_running, 0, memory_order_release);
+}
+
+static void process_media_results(void) {
+    if (!g_control_state.connected || !g_synced) return;
+    const ivr_media_command_result_t *result =
+        ivr_media_result_outbox_head(&g_media_results,
+                                    g_control_state.connection_generation);
+    if (!result) return;
+    /* One immutable result per owner turn. A successful socket enqueue
+       does not release it; only the matching typed receipt does. */
+    if (ivr_control_gateway_send_media_result(g_gateway, result) != IVR_OK) {
+        fprintf(stderr, "ivr_worker: media result delivery pending message=%s\n",
+                result->message_id);
+    }
+}
+
 static void handle_reply(const uint8_t *frame, size_t len) {
     ivr_frame_info_t info;
     if (ivr_frame_decode(frame, len, &info) != IVR_OK) {
         ivr_worker_metrics_inc(&g_metrics, IVR_WORKER_METRIC_REPLY_INVALID);
         printf("[ivr_worker] reply: malformed frame\n");
+        return;
+    }
+    if (info.kind == IVR_KIND_RESULT &&
+        info.schema_type_id == IVR_TYPE_MEDIA_RESULT_RECEIPT_V1) {
+        ivr_media_command_result_t receipt;
+        DataBind *codec = ensure_codec();
+        if (!g_control_state.connected || !codec ||
+            ivr_media_result_decode(codec, IVR_MEDIA_RESULT_RECEIPT,
+                                    frame, len, &receipt) != IVR_OK ||
+            ivr_media_result_outbox_accept(
+                &g_media_results, g_control_state.connection_generation,
+                &receipt) != IVR_OK) {
+            ivr_worker_metrics_inc(&g_metrics, IVR_WORKER_METRIC_REPLY_INVALID);
+        }
         return;
     }
     if (info.kind == IVR_KIND_COMMAND &&
@@ -1664,13 +1701,26 @@ static void handle_reply(const uint8_t *frame, size_t len) {
         }
         {
             uint64_t received_at_ms = monotonic_ms();
+            ivr_media_command_result_t *result = NULL;
+            if (!g_control_state.connected ||
+                ivr_media_result_outbox_reserve(
+                    &g_media_results, g_control_state.connection_generation,
+                    &command, &result) != IVR_OK) {
+                /* Without reserved result ownership there can be no media
+                   side effect. This is an explicit terminal-delivery fault,
+                   not a fabricated successful or failed media outcome. */
+                media_result_owner_fail("command has no result reservation");
+                return;
+            }
             ivr_status_t rc = execute_media_command(&command, received_at_ms);
-            const char *error_code = rc == IVR_OK ? "" : media_error_code(rc);
-            const char *error_message =
-                rc == IVR_OK ? "" :
-                rc == IVR_EDETACH_UNCONFIRMED
-                    ? "local media retired; remote detach unconfirmed"
-                    : "media command rejected";
+            result->status_code = rc;
+            snprintf(result->error_code, sizeof(result->error_code), "%s",
+                     rc == IVR_OK ? "" : media_error_code(rc));
+            snprintf(result->error_message, sizeof(result->error_message), "%s",
+                     rc == IVR_OK ? "" :
+                     rc == IVR_EDETACH_UNCONFIRMED
+                         ? "local media retired; remote detach unconfirmed"
+                         : "media command rejected");
             if (command.kind == IVR_MEDIA_COMMAND_SESSION_OPEN ||
                 command.kind == IVR_MEDIA_COMMAND_SESSION_CLOSE) {
                 ivr_worker_health_snapshot_t health;
@@ -1678,13 +1728,6 @@ static void handle_reply(const uint8_t *frame, size_t len) {
                     fprintf(stderr,
                             "ivr_worker: media capacity refresh failed\n");
                 }
-            }
-            if (ivr_control_gateway_send_media_result(
-                    g_gateway, &command, rc, error_code, error_message) !=
-                IVR_OK) {
-                fprintf(stderr,
-                        "ivr_worker: media result send failed message=%s\n",
-                        command.message_id);
             }
             printf("[ivr_worker] media command session=%s operation=%llu status=%d\n",
                    command.provider_session_id,
@@ -1816,12 +1859,22 @@ static void process_control_events(void) {
     while ((pop_result = ivr_worker_control_queue_try_pop(g_control_queue,
                                                            &event)) > 0) {
         int previous = g_control_state.connected;
+        const uint64_t previous_epoch = g_control_state.connection_generation;
         if (ivr_worker_control_apply(&g_control_state, &event,
                                      owner_advance_epoch, g_worker) != 0) {
             fprintf(stderr,
                     "ivr_worker: owner control transition failed; stopping\n");
             atomic_store_explicit(&g_running, 0, memory_order_release);
             return;
+        }
+        if (previous_epoch != g_control_state.connection_generation) {
+            g_synced = 0;
+            if (g_media_results.count != 0u) {
+                /* The new route cannot attest to the old route's receipt.
+                   Stop with an explicit unknown delivery outcome. */
+                media_result_owner_fail("connection epoch changed");
+                return;
+            }
         }
         if (event.kind == IVR_WORKER_CONTROL_DRAIN) {
             atomic_store_explicit(&g_running, 0, memory_order_release);
@@ -1844,6 +1897,7 @@ static void process_replies(void) {
     disruptor_cursor_t cursor;
 
     while (g_reply_queue &&
+           atomic_load_explicit(&g_running, memory_order_acquire) &&
            disruptor_worker_try_claim(g_reply_queue, &cursor)) {
         const ivr_worker_reply_entry_t *entry =
             (const ivr_worker_reply_entry_t *)disruptor_show_entry(
@@ -2620,6 +2674,8 @@ int main(int argc, char **argv) {
         process_control_events();
         if (!atomic_load_explicit(&g_running, memory_order_acquire)) break;
         process_replies();
+        if (!atomic_load_explicit(&g_running, memory_order_acquire)) break;
+        process_media_results();
         process_media_events();
         ivr_thread_sleep_ms(100);
         command_connected = g_control_state.connected;
@@ -2681,6 +2737,9 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (g_media_results.count != 0u) {
+        media_result_owner_fail("shutdown with unacknowledged outcomes");
+    }
     printf("ivr_worker: draining\n");
     ivr_worker_metrics_inc(&g_metrics, IVR_WORKER_METRIC_DRAIN);
     health_publish(1, 1, 0, 0, 0, g_remote_configured,
@@ -2706,5 +2765,5 @@ int main(int argc, char **argv) {
     control_queue_destroy();
     ivr_worker_health_destroy(&g_health);
     g_health_initialized = 0;
-    return gateway_destroy_status == IVR_OK ? 0 : 1;
+    return gateway_destroy_status == IVR_OK && !g_media_result_fault ? 0 : 1;
 }

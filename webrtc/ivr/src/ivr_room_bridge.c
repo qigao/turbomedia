@@ -384,7 +384,13 @@ typedef struct {
 typedef struct {
     char worker_id[128];
     ivr_control_ws_route_t route;
+    char worker_instance_id[128];
+    uint64_t worker_epoch;
     int valid;
+    /* Stop-and-wait sender: only the last accepted result on this exact
+       authenticated route can be replayed as a receipt. */
+    int receipt_valid;
+    ivr_media_command_result_t receipt;
 } ivr_route_entry_t;
 
 struct ivr_room_bridge_s {
@@ -423,6 +429,8 @@ struct ivr_room_bridge_s {
     atomic_uint_fast64_t dispatch_result_rejects;
     atomic_uint_fast64_t media_results;
     atomic_uint_fast64_t media_result_rejects;
+    atomic_uint_fast64_t media_result_receipt_replays;
+    atomic_uint_fast64_t media_result_receipt_send_failures;
     atomic_uint_fast64_t media_events;
     atomic_uint_fast64_t media_event_rejects;
     atomic_uint_fast64_t inventory_pages;
@@ -689,65 +697,6 @@ ivr_status_t ivr_room_decode_release_result(DataBind *codec,
     return ivr_room_decode_call_result(codec, frame, len,
                                        IVR_TYPE_CALL_RELEASE_RESULT_V1,
                                        "CallReleaseResultV1", out);
-}
-
-ivr_status_t ivr_room_decode_media_result(
-    DataBind *codec, const uint8_t *frame, size_t len,
-    ivr_media_command_result_t *out) {
-    ivr_frame_info_t info;
-    DataBindError error = DATA_BIND_ERROR_INIT;
-    DataBindObject *object = NULL;
-    const DataBindValue *root;
-    const DataBindValue *status;
-
-    if (!codec || !frame || !out) {
-        return IVR_EINVAL;
-    }
-    memset(out, 0, sizeof(*out));
-    if (ivr_frame_decode(frame, len, &info) != IVR_OK ||
-        info.format != IVR_FMT_BIN || info.kind != IVR_KIND_RESULT ||
-        info.schema_type_id != IVR_TYPE_MEDIA_COMMAND_RESULT_V1 ||
-        data_bind_object_from_bin(codec, "MediaCommandResultV1",
-                                  frame + IVR_FRAME_HEADER_SIZE,
-                                  len - IVR_FRAME_HEADER_SIZE, &object,
-                                  &error) != DATA_BIND_OK) {
-        return IVR_ESTATE;
-    }
-    root = data_bind_object_value(object);
-    status = data_bind_value_get(root, "status_code");
-    if (!field_str_checked(root, "message_id", out->message_id,
-                           sizeof(out->message_id), 1) ||
-        !field_str_checked(root, "tenant_id", out->tenant_id,
-                           sizeof(out->tenant_id), 1) ||
-        !field_str_checked(root, "provider_session_id",
-                           out->provider_session_id,
-                           sizeof(out->provider_session_id), 1) ||
-        !field_str_checked(root, "dialog_id", out->dialog_id,
-                           sizeof(out->dialog_id), 1) ||
-        !field_str_checked(root, "worker_id", out->worker_id,
-                           sizeof(out->worker_id), 1) ||
-        !field_str_checked(root, "room_id", out->room_id,
-                           sizeof(out->room_id), 1) ||
-        !field_str_checked(root, "call_id", out->call_id,
-                           sizeof(out->call_id), 1) ||
-        !field_str_checked(root, "error_code", out->error_code,
-                           sizeof(out->error_code), 0) ||
-        !field_str_checked(root, "error_message", out->error_message,
-                           sizeof(out->error_message), 0)) {
-        data_bind_object_free(object);
-        memset(out, 0, sizeof(*out));
-        return IVR_ESTATE;
-    }
-    out->call_generation = field_u64(root, "call_generation");
-    out->operation_generation = field_u64(root, "operation_generation");
-    out->status_code = status ? data_bind_value_as_int(status) : 1;
-    data_bind_object_free(object);
-    if (out->call_generation == 0 || out->operation_generation == 0 ||
-        out->status_code > 0) {
-        memset(out, 0, sizeof(*out));
-        return IVR_ESTATE;
-    }
-    return IVR_OK;
 }
 
 ivr_status_t ivr_room_decode_media_event(DataBind *codec,
@@ -1630,6 +1579,10 @@ void ivr_room_bridge_get_stats(const ivr_room_bridge_t *bridge,
                                               memory_order_relaxed);
     out->media_result_rejects = atomic_load_explicit(
         &bridge->media_result_rejects, memory_order_relaxed);
+    out->media_result_receipt_replays = atomic_load_explicit(
+        &bridge->media_result_receipt_replays, memory_order_relaxed);
+    out->media_result_receipt_send_failures = atomic_load_explicit(
+        &bridge->media_result_receipt_send_failures, memory_order_relaxed);
     out->media_events = atomic_load_explicit(&bridge->media_events,
                                              memory_order_relaxed);
     out->media_event_rejects = atomic_load_explicit(
@@ -1642,8 +1595,9 @@ void ivr_room_bridge_get_stats(const ivr_room_bridge_t *bridge,
 
 /* Capture/refresh the WebSocket route of a registered worker (called on a
    successful worker.sync so the route is generation-fenced and current). */
-static void route_store(ivr_room_bridge_t *b, const char *worker_id,
+static void route_store(ivr_room_bridge_t *b, const ivr_room_command_t *cmd,
                         ivr_route_message_t *msg) {
+    const char *worker_id = cmd->worker_id;
     ivr_mutex_lock(&b->routes_lock);
     ivr_route_entry_t *entry = route_find_locked(b, worker_id);
     if (!entry && b->route_count < b->route_capacity) {
@@ -1665,6 +1619,15 @@ static void route_store(ivr_room_bridge_t *b, const char *worker_id,
         ivr_mutex_unlock(&b->routes_lock);
         return; /* route table full: dispatch to this worker stays unavailable */
     }
+    if (!entry->valid || !route_equal(entry->route, msg->route) ||
+        strcmp(entry->worker_instance_id, cmd->instance_id) != 0 ||
+        entry->worker_epoch != cmd->connection_generation) {
+        entry->receipt_valid = 0;
+        memset(&entry->receipt, 0, sizeof(entry->receipt));
+    }
+    snprintf(entry->worker_instance_id, sizeof(entry->worker_instance_id),
+             "%s", cmd->instance_id);
+    entry->worker_epoch = cmd->connection_generation;
     entry->route = msg->route;
     entry->valid = 1;
     ivr_mutex_unlock(&b->routes_lock);
@@ -1688,6 +1651,53 @@ static int route_matches_worker(ivr_room_bridge_t *b, const char *worker_id,
     }
     ivr_mutex_unlock(&b->routes_lock);
     return matches;
+}
+
+/* A result receipt is scoped to the registered WebSocket route. The worker
+   sends its next result only after accepting the previous exact receipt, so
+   a single bounded last-result record per route suffices. */
+static int route_receipt_lookup(ivr_room_bridge_t *b,
+                                const ivr_route_message_t *msg,
+                                const ivr_media_command_result_t *result) {
+    int found = -1;
+    ivr_mutex_lock(&b->routes_lock);
+    const ivr_route_entry_t *entry = route_find_locked(b, result->worker_id);
+    if (entry && entry->valid && route_equal(entry->route, msg->route)) {
+        found = 0;
+        if (entry->receipt_valid &&
+            strcmp(entry->receipt.message_id, result->message_id) == 0) {
+            found = ivr_media_result_equal(&entry->receipt, result) ? 1 : -1;
+        }
+    }
+    ivr_mutex_unlock(&b->routes_lock);
+    return found;
+}
+
+static int route_receipt_store(ivr_room_bridge_t *b,
+                               const ivr_route_message_t *msg,
+                               const ivr_media_command_result_t *result) {
+    int stored = 0;
+    ivr_mutex_lock(&b->routes_lock);
+    ivr_route_entry_t *entry = route_find_locked(b, result->worker_id);
+    if (entry && entry->valid && route_equal(entry->route, msg->route)) {
+        entry->receipt = *result;
+        entry->receipt_valid = 1;
+        stored = 1;
+    }
+    ivr_mutex_unlock(&b->routes_lock);
+    return stored;
+}
+
+static void reply_media_receipt(ivr_room_bridge_t *b,
+                                const ivr_route_message_t *msg,
+                                const ivr_media_command_result_t *result) {
+    uint8_t frame[IVR_FRAME_HEADER_SIZE + 4096u];
+    size_t len = 0u;
+    if (ivr_media_result_encode(b->codec, IVR_MEDIA_RESULT_RECEIPT,
+                                result, frame, sizeof(frame), &len) != IVR_OK ||
+        ivr_room_router_send_payload(b, msg->route, frame, len) != IVR_OK) {
+        IVR_BRIDGE_COUNTER_INC(b, media_result_receipt_send_failures);
+    }
 }
 
 ivr_status_t ivr_room_bridge_encode_dispatch(
@@ -2327,17 +2337,34 @@ static void ivr_bridge_handle_request(ivr_room_bridge_t *b,
     if (info.kind == IVR_KIND_RESULT &&
         info.schema_type_id == IVR_TYPE_MEDIA_COMMAND_RESULT_V1) {
         ivr_media_command_result_t media_result;
-        if (ivr_room_decode_media_result(
-                b->codec, (const uint8_t *)msg->payload, msg->payload_size,
+        if (ivr_media_result_decode(
+                b->codec, IVR_MEDIA_RESULT_OUTCOME,
+                (const uint8_t *)msg->payload, msg->payload_size,
                 &media_result) != IVR_OK ||
-            !route_matches_worker(b, media_result.worker_id, msg) ||
-            !b->handler.on_media_result ||
+            !route_matches_worker(b, media_result.worker_id, msg)) {
+            IVR_BRIDGE_COUNTER_INC(b, media_result_rejects);
+            return;
+        }
+        const int replay = route_receipt_lookup(b, msg, &media_result);
+        if (replay > 0) {
+            IVR_BRIDGE_COUNTER_INC(b, media_result_receipt_replays);
+            reply_media_receipt(b, msg, &media_result);
+            return;
+        }
+        if (replay < 0 || !b->handler.on_media_result ||
             b->handler.on_media_result(b->handler.context, &media_result) !=
                 IVR_OK) {
             IVR_BRIDGE_COUNTER_INC(b, media_result_rejects);
             return;
         }
         IVR_BRIDGE_COUNTER_INC(b, media_results);
+        /* The host has accepted ownership. Commit the receipt before trying
+           the wire send, so a lost ACK retries delivery, never the host. */
+        if (route_receipt_store(b, msg, &media_result)) {
+            reply_media_receipt(b, msg, &media_result);
+        } else {
+            IVR_BRIDGE_COUNTER_INC(b, media_result_receipt_send_failures);
+        }
         return;
     }
     if (info.kind == IVR_KIND_RESULT &&
@@ -2454,7 +2481,7 @@ static void ivr_bridge_handle_request(ivr_room_bridge_t *b,
             strcmp(cmd.command, "worker.heartbeat") == 0) {
             /* capture the worker's current WebSocket route for later dispatch
                pushes; re-registration refreshes it after a reconnect */
-            route_store(b, cmd.worker_id, msg);
+            route_store(b, &cmd, msg);
         }
         /* A join event is gated by CallDispatchResultV1 accepted so the
            worker session exists before its first sequenced event arrives. */
@@ -2610,6 +2637,8 @@ ivr_status_t ivr_room_bridge_create(const ivr_room_bridge_config_t *config,
     atomic_init(&b->dispatch_result_rejects, 0u);
     atomic_init(&b->media_results, 0u);
     atomic_init(&b->media_result_rejects, 0u);
+    atomic_init(&b->media_result_receipt_replays, 0u);
+    atomic_init(&b->media_result_receipt_send_failures, 0u);
     atomic_init(&b->media_events, 0u);
     atomic_init(&b->media_event_rejects, 0u);
     atomic_init(&b->inventory_pages, 0u);

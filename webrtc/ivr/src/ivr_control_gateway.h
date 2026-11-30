@@ -212,6 +212,61 @@ typedef struct {
     char reason[128];
 } ivr_media_command_t;
 
+/* One owning outcome, shared by the result and receipt wire messages. */
+typedef struct {
+    char message_id[128];
+    char tenant_id[IVR_MEDIA_ID_CAPACITY];
+    char provider_session_id[IVR_MEDIA_ID_CAPACITY];
+    char dialog_id[IVR_MEDIA_ID_CAPACITY];
+    char worker_id[128];
+    char room_id[IVR_MEDIA_ID_CAPACITY];
+    char call_id[IVR_MEDIA_ID_CAPACITY];
+    uint64_t call_generation;
+    uint64_t operation_generation;
+    int status_code;
+    char error_code[64];
+    char error_message[128];
+} ivr_media_command_result_t;
+
+typedef enum {
+    IVR_MEDIA_RESULT_OUTCOME = 1,
+    IVR_MEDIA_RESULT_RECEIPT = 2
+} ivr_media_result_kind_t;
+
+void ivr_media_result_init(ivr_media_command_result_t *result,
+                           const ivr_media_command_t *command);
+int ivr_media_result_same_operation(const ivr_media_command_result_t *left,
+                                    const ivr_media_command_result_t *right);
+int ivr_media_result_equal(const ivr_media_command_result_t *left,
+                           const ivr_media_command_result_t *right);
+ivr_status_t ivr_media_result_encode(
+    DataBind *codec, ivr_media_result_kind_t kind,
+    const ivr_media_command_result_t *result,
+    uint8_t *frame, size_t capacity, size_t *out_size);
+ivr_status_t ivr_media_result_decode(
+    DataBind *codec, ivr_media_result_kind_t kind,
+    const uint8_t *frame, size_t size, ivr_media_command_result_t *out);
+
+/* Owner-thread, bounded ordered delivery. Reserve before executing an effect;
+   fill the reserved outcome before sending. Only an exact receipt for the
+   current head and epoch releases it. No media command is replayed. */
+#define IVR_MEDIA_RESULT_OUTBOX_CAPACITY 64u
+typedef struct {
+    ivr_media_command_result_t entries[IVR_MEDIA_RESULT_OUTBOX_CAPACITY];
+    size_t head;
+    size_t count;
+    uint64_t epoch;
+} ivr_media_result_outbox_t;
+
+ivr_status_t ivr_media_result_outbox_reserve(
+    ivr_media_result_outbox_t *outbox, uint64_t epoch,
+    const ivr_media_command_t *command, ivr_media_command_result_t **out_result);
+const ivr_media_command_result_t *ivr_media_result_outbox_head(
+    const ivr_media_result_outbox_t *outbox, uint64_t epoch);
+ivr_status_t ivr_media_result_outbox_accept(
+    ivr_media_result_outbox_t *outbox, uint64_t epoch,
+    const ivr_media_command_result_t *receipt);
+
 typedef struct {
     char message_id[128];
     char worker_id[128];
@@ -231,8 +286,7 @@ ivr_status_t ivr_control_gateway_decode_media_command(
     DataBind *codec, const uint8_t *frame, size_t len,
     ivr_media_command_t *out);
 ivr_status_t ivr_control_gateway_send_media_result(
-    ivr_control_gateway_t *gateway, const ivr_media_command_t *command,
-    int status_code, const char *error_code, const char *error_message);
+    ivr_control_gateway_t *gateway, const ivr_media_command_result_t *result);
 ivr_status_t ivr_control_gateway_send_media_event(
     ivr_control_gateway_t *gateway, const char *worker_id,
     const ivr_event_view_t *event, uint64_t occurred_at_ms);

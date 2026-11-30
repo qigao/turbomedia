@@ -7,6 +7,7 @@
 #include "ivr_room_bridge.h"
 #include "turbomedia_ivr_v2.h"
 #include "tinytest.h"
+#include <stdio.h>
 #include <string.h>
 
 static DataBind *g_codec = NULL;
@@ -891,6 +892,68 @@ void test_worker_inventory_rejects_unknown_version_and_oversize(void) {
                           &frame_size), IVR_EINVAL);
 }
 
+void test_media_outcome_receipt_roundtrip_and_ordered_retention(void) {
+    ivr_media_result_outbox_t outbox = {0};
+    ivr_media_command_t command = {
+        .kind = IVR_MEDIA_COMMAND_SESSION_CLOSE,
+        .message_id = "close-1", .tenant_id = "tenant-1",
+        .provider_session_id = "session-1", .dialog_id = "dialog-1",
+        .worker_id = "worker-1", .room_id = "room-1", .call_id = "call-1",
+        .call_generation = 7u, .operation_generation = 9u};
+    ivr_media_command_result_t *entry = NULL;
+    check_equal(ivr_media_result_outbox_reserve(&outbox, 11u, &command, &entry), IVR_OK);
+    check_not_null(entry);
+    entry->status_code = IVR_EDETACH_UNCONFIRMED;
+    snprintf(entry->error_code, sizeof(entry->error_code), "media.detach_unconfirmed");
+    snprintf(entry->error_message, sizeof(entry->error_message), "remote \"detach\" unconfirmed");
+    const ivr_media_command_result_t original = *entry;
+    check_equal(ivr_media_result_outbox_reserve(&outbox, 11u, &command, &entry), IVR_EBUSY);
+    check_equal(ivr_media_result_outbox_reserve(&outbox, 12u, &command, &entry), IVR_ESTALE);
+    snprintf(command.message_id, sizeof(command.message_id), "close-2");
+    snprintf(command.dialog_id, sizeof(command.dialog_id), "dialog-2");
+    check_equal(ivr_media_result_outbox_reserve(&outbox, 11u, &command, &entry), IVR_OK);
+    const ivr_media_command_result_t next = *entry;
+    check_true(ivr_media_result_equal(ivr_media_result_outbox_head(&outbox, 11u), &original));
+    check_null(ivr_media_result_outbox_head(&outbox, 12u));
+
+    uint8_t frame[IVR_FRAME_HEADER_SIZE + 4096u];
+    size_t size = 0u;
+    ivr_media_command_result_t decoded;
+    check_equal(ivr_media_result_encode(g_codec, IVR_MEDIA_RESULT_OUTCOME,
+                &original, frame, sizeof(frame), &size), IVR_OK);
+    check_equal(ivr_media_result_decode(g_codec, IVR_MEDIA_RESULT_OUTCOME,
+                frame, size, &decoded), IVR_OK);
+    check_true(ivr_media_result_equal(&original, &decoded));
+    check_equal(ivr_media_result_decode(g_codec, IVR_MEDIA_RESULT_RECEIPT,
+                frame, size, &decoded), IVR_ESTATE);
+    check_equal(ivr_media_result_encode(g_codec, IVR_MEDIA_RESULT_RECEIPT,
+                &original, frame, sizeof(frame), &size), IVR_OK);
+    check_equal(ivr_media_result_decode(g_codec, IVR_MEDIA_RESULT_RECEIPT,
+                frame, size, &decoded), IVR_OK);
+    check_true(ivr_media_result_equal(&original, &decoded));
+    check_equal(ivr_media_result_outbox_accept(&outbox, 12u, &decoded), IVR_ESTALE);
+    decoded.status_code = IVR_OK;
+    check_equal(ivr_media_result_outbox_accept(&outbox, 11u, &decoded), IVR_ESTALE);
+    check_equal(ivr_media_result_outbox_accept(&outbox, 11u, &next), IVR_ESTALE);
+    check_equal(outbox.count, (size_t)2u);
+    check_equal(ivr_media_result_outbox_accept(&outbox, 11u, &original), IVR_OK);
+    check_true(ivr_media_result_equal(ivr_media_result_outbox_head(&outbox, 11u), &next));
+    check_equal(ivr_media_result_outbox_accept(&outbox, 11u, &original), IVR_ESTALE);
+    check_equal(ivr_media_result_outbox_accept(&outbox, 11u, &next), IVR_OK);
+    check_null(ivr_media_result_outbox_head(&outbox, 11u));
+
+    /* Fixed capacity is reserved before an effect. It never evicts an
+       unacknowledged outcome to make room for another command. */
+    for (size_t i = 0; i < IVR_MEDIA_RESULT_OUTBOX_CAPACITY; ++i) {
+        snprintf(command.message_id, sizeof(command.message_id), "op-%zu", i);
+        command.operation_generation = i + 1u;
+        check_equal(ivr_media_result_outbox_reserve(&outbox, 12u, &command, &entry), IVR_OK);
+    }
+    check_equal(ivr_media_result_outbox_reserve(&outbox, 12u, &command, &entry), IVR_ENOSPC);
+    check_null(entry);
+    check_equal(outbox.count, (size_t)IVR_MEDIA_RESULT_OUTBOX_CAPACITY);
+}
+
 spec("test_ivr_control") {
   before_each() { setUp(); }
   after_each() { tearDown(); }
@@ -918,6 +981,7 @@ spec("test_ivr_control") {
   it("test_decode_result_rejects_command_frame") { test_decode_result_rejects_command_frame(); };
   it("test_dispatch_deadline_ok") { test_dispatch_deadline_ok(); };
   it("test_media_commands_roundtrip") { test_media_commands_roundtrip(); };
+  it("test_media_outcome_receipt_roundtrip_and_ordered_retention") { test_media_outcome_receipt_roundtrip_and_ordered_retention(); };
   it("test_media_cancel_v1_is_rejected_without_fallback") { test_media_cancel_v1_is_rejected_without_fallback(); };
   it("test_media_command_encoder_rejects_invalid_fields") { test_media_command_encoder_rejects_invalid_fields(); };
   it("test_worker_inventory_query_and_page_roundtrip") { test_worker_inventory_query_and_page_roundtrip(); };

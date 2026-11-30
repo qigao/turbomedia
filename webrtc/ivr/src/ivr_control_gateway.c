@@ -1042,59 +1042,210 @@ ivr_status_t ivr_control_gateway_send_frame(ivr_control_gateway_t *gateway,
     return IVR_OK;
 }
 
-ivr_status_t ivr_control_gateway_send_media_result(
-    ivr_control_gateway_t *gateway, const ivr_media_command_t *command,
-    int status_code, const char *error_code, const char *error_message) {
-    char json[2048];
-    char number[32];
-    uint8_t frame[IVR_FRAME_HEADER_SIZE + 4096u];
-    size_t frame_size = 0;
-    ivr_json_builder_t builder;
-    ivr_status_t status;
+void ivr_media_result_init(ivr_media_command_result_t *result,
+                           const ivr_media_command_t *command) {
+    memset(result, 0, sizeof(*result));
+    memcpy(result->message_id, command->message_id, sizeof(result->message_id));
+    memcpy(result->tenant_id, command->tenant_id, sizeof(result->tenant_id));
+    memcpy(result->provider_session_id, command->provider_session_id,
+           sizeof(result->provider_session_id));
+    memcpy(result->dialog_id, command->dialog_id, sizeof(result->dialog_id));
+    memcpy(result->worker_id, command->worker_id, sizeof(result->worker_id));
+    memcpy(result->room_id, command->room_id, sizeof(result->room_id));
+    memcpy(result->call_id, command->call_id, sizeof(result->call_id));
+    result->call_generation = command->call_generation;
+    result->operation_generation = command->operation_generation;
+}
 
-    if (!gateway || !gateway->endpoint || !command || !error_code ||
-        !error_message) {
-        return IVR_EINVAL;
+int ivr_media_result_same_operation(const ivr_media_command_result_t *a,
+                                    const ivr_media_command_result_t *b) {
+    return a->call_generation == b->call_generation &&
+           a->operation_generation == b->operation_generation &&
+           strcmp(a->message_id, b->message_id) == 0 &&
+           strcmp(a->tenant_id, b->tenant_id) == 0 &&
+           strcmp(a->provider_session_id, b->provider_session_id) == 0 &&
+           strcmp(a->dialog_id, b->dialog_id) == 0 &&
+           strcmp(a->worker_id, b->worker_id) == 0 &&
+           strcmp(a->room_id, b->room_id) == 0 &&
+           strcmp(a->call_id, b->call_id) == 0;
+}
+
+int ivr_media_result_equal(const ivr_media_command_result_t *a,
+                           const ivr_media_command_result_t *b) {
+    return ivr_media_result_same_operation(a, b) &&
+           a->status_code == b->status_code &&
+           strcmp(a->error_code, b->error_code) == 0 &&
+           strcmp(a->error_message, b->error_message) == 0;
+}
+
+static int media_result_valid(const ivr_media_command_result_t *result) {
+    if (!result || result->call_generation == 0u ||
+        result->operation_generation == 0u || result->status_code > 0) return 0;
+#define RESULT_FIELD_VALID(field, required) \
+    (memchr(result->field, '\0', sizeof(result->field)) != NULL && \
+     (!(required) || result->field[0] != '\0'))
+    return RESULT_FIELD_VALID(message_id, 1) &&
+           RESULT_FIELD_VALID(tenant_id, 1) &&
+           RESULT_FIELD_VALID(provider_session_id, 1) &&
+           RESULT_FIELD_VALID(dialog_id, 1) &&
+           RESULT_FIELD_VALID(worker_id, 1) &&
+           RESULT_FIELD_VALID(room_id, 1) &&
+           RESULT_FIELD_VALID(call_id, 1) &&
+           RESULT_FIELD_VALID(error_code, 0) &&
+           RESULT_FIELD_VALID(error_message, 0);
+#undef RESULT_FIELD_VALID
+}
+
+static uint16_t media_result_type(ivr_media_result_kind_t kind) {
+    switch (kind) {
+    case IVR_MEDIA_RESULT_OUTCOME: return IVR_TYPE_MEDIA_COMMAND_RESULT_V1;
+    case IVR_MEDIA_RESULT_RECEIPT: return IVR_TYPE_MEDIA_RESULT_RECEIPT_V1;
+    default: return 0u;
     }
+}
+
+ivr_status_t ivr_media_result_encode(
+    DataBind *codec, ivr_media_result_kind_t kind,
+    const ivr_media_command_result_t *result,
+    uint8_t *frame, size_t capacity, size_t *out_size) {
+    char json[8192];
+    char number[32];
+    ivr_json_builder_t builder;
+    const uint16_t type = media_result_type(kind);
+    if (!media_result_valid(result) || !type) return IVR_EINVAL;
     ivr_json_builder_init(&builder, json, sizeof(json));
-#define MEDIA_RESULT_STRING(name, value)                                      \
-    do {                                                                       \
-        ivr_json_builder_raw(&builder, ",\"" name "\":");                \
-        ivr_json_builder_string_cstr(&builder, (value));                       \
+#define MEDIA_RESULT_STRING(name) \
+    do { \
+        ivr_json_builder_raw(&builder, ",\"" #name "\":"); \
+        ivr_json_builder_string_cstr(&builder, result->name); \
     } while (0)
     ivr_json_builder_raw(&builder, "{\"message_id\":");
-    ivr_json_builder_string_cstr(&builder, command->message_id);
-    MEDIA_RESULT_STRING("tenant_id", command->tenant_id);
-    MEDIA_RESULT_STRING("provider_session_id", command->provider_session_id);
-    MEDIA_RESULT_STRING("dialog_id", command->dialog_id);
-    MEDIA_RESULT_STRING("worker_id", command->worker_id);
-    MEDIA_RESULT_STRING("room_id", command->room_id);
-    MEDIA_RESULT_STRING("call_id", command->call_id);
+    ivr_json_builder_string_cstr(&builder, result->message_id);
+    MEDIA_RESULT_STRING(tenant_id);
+    MEDIA_RESULT_STRING(provider_session_id);
+    MEDIA_RESULT_STRING(dialog_id);
+    MEDIA_RESULT_STRING(worker_id);
+    MEDIA_RESULT_STRING(room_id);
+    MEDIA_RESULT_STRING(call_id);
     ivr_json_builder_raw(&builder, ",\"call_generation\":");
     snprintf(number, sizeof(number), "%llu",
-             (unsigned long long)command->call_generation);
+             (unsigned long long)result->call_generation);
     ivr_json_builder_raw(&builder, number);
     ivr_json_builder_raw(&builder, ",\"operation_generation\":");
     snprintf(number, sizeof(number), "%llu",
-             (unsigned long long)command->operation_generation);
+             (unsigned long long)result->operation_generation);
     ivr_json_builder_raw(&builder, number);
     ivr_json_builder_raw(&builder, ",\"status_code\":");
-    snprintf(number, sizeof(number), "%d", status_code);
+    snprintf(number, sizeof(number), "%d", result->status_code);
     ivr_json_builder_raw(&builder, number);
-    MEDIA_RESULT_STRING("error_code", error_code);
-    MEDIA_RESULT_STRING("error_message", error_message);
+    MEDIA_RESULT_STRING(error_code);
+    MEDIA_RESULT_STRING(error_message);
     ivr_json_builder_raw(&builder, "}");
 #undef MEDIA_RESULT_STRING
-    if (!ivr_json_builder_ok(&builder)) {
-        return IVR_ENOSPC;
+    if (!ivr_json_builder_ok(&builder)) return IVR_ENOSPC;
+    return encode_typed_frame(codec, ivr_frame_type_name(type), type,
+                              IVR_KIND_RESULT, json, frame, capacity, out_size);
+}
+
+ivr_status_t ivr_media_result_decode(
+    DataBind *codec, ivr_media_result_kind_t kind,
+    const uint8_t *frame, size_t size, ivr_media_command_result_t *out) {
+    const uint16_t type = media_result_type(kind);
+    ivr_frame_info_t info;
+    DataBindError error = DATA_BIND_ERROR_INIT;
+    DataBindObject *object = NULL;
+    if (!codec || !frame || !out || !type) return IVR_EINVAL;
+    memset(out, 0, sizeof(*out));
+    if (ivr_frame_decode(frame, size, &info) != IVR_OK ||
+        info.format != IVR_FMT_BIN || info.kind != IVR_KIND_RESULT ||
+        info.schema_type_id != type ||
+        data_bind_object_from_bin(codec, ivr_frame_type_name(type),
+                                  frame + IVR_FRAME_HEADER_SIZE,
+                                  size - IVR_FRAME_HEADER_SIZE, &object,
+                                  &error) != DATA_BIND_OK) {
+        return IVR_ESTATE;
     }
-    status = encode_typed_frame(
-        gateway->codec, "MediaCommandResultV1",
-        IVR_TYPE_MEDIA_COMMAND_RESULT_V1, IVR_KIND_RESULT, json, frame,
-        sizeof(frame), &frame_size);
-    if (status != IVR_OK) {
-        return status;
+    const DataBindValue *root = data_bind_object_value(object);
+    const DataBindValue *status = data_bind_value_get(root, "status_code");
+#define RESULT_COPY(field, required) \
+    (copy_schema_string(root, #field, out->field, sizeof(out->field), required) == 0)
+    const int copied = RESULT_COPY(message_id, 1) &&
+        RESULT_COPY(tenant_id, 1) && RESULT_COPY(provider_session_id, 1) &&
+        RESULT_COPY(dialog_id, 1) && RESULT_COPY(worker_id, 1) &&
+        RESULT_COPY(room_id, 1) && RESULT_COPY(call_id, 1) &&
+        RESULT_COPY(error_code, 0) && RESULT_COPY(error_message, 0);
+#undef RESULT_COPY
+    out->call_generation = dispatch_u64(root, "call_generation");
+    out->operation_generation = dispatch_u64(root, "operation_generation");
+    out->status_code = status ? data_bind_value_as_int(status) : 1;
+    data_bind_object_free(object);
+    if (!copied || !media_result_valid(out)) {
+        memset(out, 0, sizeof(*out));
+        return IVR_ESTATE;
     }
+    return IVR_OK;
+}
+
+ivr_status_t ivr_media_result_outbox_reserve(
+    ivr_media_result_outbox_t *outbox, uint64_t epoch,
+    const ivr_media_command_t *command, ivr_media_command_result_t **out_result) {
+    if (!outbox || !command || !out_result || epoch == 0u) return IVR_EINVAL;
+    *out_result = NULL;
+    if (outbox->count != 0u && outbox->epoch != epoch) return IVR_ESTALE;
+    if (outbox->count == IVR_MEDIA_RESULT_OUTBOX_CAPACITY) return IVR_ENOSPC;
+    ivr_media_command_result_t result;
+    ivr_media_result_init(&result, command);
+    if (!media_result_valid(&result)) return IVR_EINVAL;
+    for (size_t i = 0u; i < outbox->count; ++i) {
+        const ivr_media_command_result_t *pending = &outbox->entries[
+            (outbox->head + i) % IVR_MEDIA_RESULT_OUTBOX_CAPACITY];
+        if (strcmp(pending->message_id, result.message_id) == 0 ||
+            (pending->call_generation == result.call_generation &&
+             pending->operation_generation == result.operation_generation &&
+             strcmp(pending->tenant_id, result.tenant_id) == 0 &&
+             strcmp(pending->provider_session_id, result.provider_session_id) == 0 &&
+             strcmp(pending->dialog_id, result.dialog_id) == 0))
+            return IVR_EBUSY;
+    }
+    const size_t index =
+        (outbox->head + outbox->count) % IVR_MEDIA_RESULT_OUTBOX_CAPACITY;
+    outbox->entries[index] = result;
+    outbox->epoch = epoch;
+    ++outbox->count;
+    *out_result = &outbox->entries[index];
+    return IVR_OK;
+}
+
+const ivr_media_command_result_t *ivr_media_result_outbox_head(
+    const ivr_media_result_outbox_t *outbox, uint64_t epoch) {
+    return outbox && outbox->count != 0u && outbox->epoch == epoch
+        ? &outbox->entries[outbox->head] : NULL;
+}
+
+ivr_status_t ivr_media_result_outbox_accept(
+    ivr_media_result_outbox_t *outbox, uint64_t epoch,
+    const ivr_media_command_result_t *receipt) {
+    if (!outbox || !receipt) return IVR_EINVAL;
+    if (outbox->count == 0u) return IVR_ENOTFOUND;
+    const ivr_media_command_result_t *head =
+        ivr_media_result_outbox_head(outbox, epoch);
+    if (!head || !media_result_valid(receipt) ||
+        !ivr_media_result_equal(head, receipt)) return IVR_ESTALE;
+    memset(&outbox->entries[outbox->head], 0, sizeof(outbox->entries[0]));
+    outbox->head = (outbox->head + 1u) % IVR_MEDIA_RESULT_OUTBOX_CAPACITY;
+    --outbox->count;
+    return IVR_OK;
+}
+
+ivr_status_t ivr_control_gateway_send_media_result(
+    ivr_control_gateway_t *gateway, const ivr_media_command_result_t *result) {
+    uint8_t frame[IVR_FRAME_HEADER_SIZE + 4096u];
+    size_t frame_size = 0u;
+    if (!gateway || !gateway->endpoint) return IVR_EINVAL;
+    ivr_status_t status = ivr_media_result_encode(
+        gateway->codec, IVR_MEDIA_RESULT_OUTCOME, result, frame, sizeof(frame),
+        &frame_size);
+    if (status != IVR_OK) return status;
     return ivr_control_gateway_send_frame(gateway, frame, frame_size);
 }
 

@@ -97,20 +97,6 @@ typedef ivr_dispatch_result_t ivr_release_result_t;
 /* Owning media observations forwarded toward the Iris/provider adapter.
    These are transport facts only; consuming them must not advance RoomService
    business state. */
-typedef struct {
-    char message_id[128];
-    char tenant_id[IVR_MEDIA_ID_CAPACITY];
-    char provider_session_id[IVR_MEDIA_ID_CAPACITY];
-    char dialog_id[IVR_MEDIA_ID_CAPACITY];
-    char worker_id[128];
-    char room_id[IVR_MEDIA_ID_CAPACITY];
-    char call_id[IVR_MEDIA_ID_CAPACITY];
-    uint64_t call_generation;
-    uint64_t operation_generation;
-    int status_code;
-    char error_code[64];
-    char error_message[128];
-} ivr_media_command_result_t;
 
 typedef struct {
     char event_id[128];
@@ -198,9 +184,6 @@ ivr_status_t ivr_room_decode_dispatch_result(DataBind *codec,
 ivr_status_t ivr_room_decode_release_result(DataBind *codec,
                                             const uint8_t *frame, size_t len,
                                             ivr_release_result_t *out);
-ivr_status_t ivr_room_decode_media_result(
-    DataBind *codec, const uint8_t *frame, size_t len,
-    ivr_media_command_result_t *out);
 ivr_status_t ivr_room_decode_media_event(DataBind *codec,
                                          const uint8_t *frame, size_t len,
                                          ivr_media_event_t *out);
@@ -315,6 +298,8 @@ typedef struct {
     uint64_t dispatch_result_rejects;
     uint64_t media_results;
     uint64_t media_result_rejects;
+    uint64_t media_result_receipt_replays;
+    uint64_t media_result_receipt_send_failures;
     uint64_t media_events;
     uint64_t media_event_rejects;
     uint64_t inventory_pages;
