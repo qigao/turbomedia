@@ -65,6 +65,11 @@ typedef struct {
     ivr_control_worker_snapshot_t value;
     ivr_control_worker_state_t post_reconcile_state;
     int lease_expiry_counted;
+    /* Stop-and-wait recovery: retain the most recently accepted observation
+       across connection epochs of this exact worker process. */
+    int recovery_delivering;
+    int last_recovery_valid;
+    ivr_media_command_result_t last_recovery;
     int valid;
 } ivr_control_worker_entry_t;
 
@@ -832,6 +837,7 @@ static ivr_status_t ivr_control_worker_command_validate(
         command->max_sessions == 0 || command->lease_duration_ms == 0 ||
         command->lease_duration_ms != a->worker_lease_ms ||
         command->active_sessions > command->max_sessions ||
+        command->pending_recovery_results > IVR_MEDIA_RESULT_OUTBOX_CAPACITY ||
         command->reserved_sessions != 0 ||
         (command->draining != 0 && command->draining != 1) ||
         (command->health_generation != 0 &&
@@ -856,6 +862,7 @@ static void ivr_control_worker_fill_from_command(
         worker->max_sessions = command->max_sessions;
         worker->active_sessions = command->active_sessions;
         worker->reserved_sessions = command->reserved_sessions;
+        worker->pending_recovery_results = command->pending_recovery_results;
         worker->health_generation = command->health_generation;
         worker->health_ready = command->health_ready;
         snprintf(worker->capabilities, sizeof(worker->capabilities), "%s",
@@ -924,6 +931,7 @@ static ivr_status_t ivr_control_adapter_register_worker(
             return IVR_EVERSION;
         }
         entry->value.active_sessions = command->active_sessions;
+        entry->value.pending_recovery_results = command->pending_recovery_results;
         entry->value.health_generation = command->health_generation;
         entry->value.health_ready = command->health_ready;
         entry->value.lease_expires_at_ms = now_ms + a->worker_lease_ms;
@@ -937,8 +945,9 @@ static ivr_status_t ivr_control_adapter_register_worker(
                                         ? IVR_CONTROL_WORKER_READY
                                          : IVR_CONTROL_WORKER_SYNCED);
         entry->post_reconcile_state = entry->value.state;
-        if (entry->value.requires_reconcile) {
-            entry->value.state = IVR_CONTROL_WORKER_RECONCILING;
+        if (entry->value.requires_reconcile ||
+            entry->value.pending_recovery_results != 0u) {
+            ivr_control_worker_require_reconcile(entry);
         }
         ivr_mutex_unlock(&a->seq_lock);
         return IVR_OK;
@@ -969,6 +978,7 @@ static ivr_status_t ivr_control_adapter_register_worker(
             }
             if (is_v2) {
                 entry->value.active_sessions = command->active_sessions;
+                entry->value.pending_recovery_results = command->pending_recovery_results;
                 entry->value.health_generation = command->health_generation;
                 entry->value.health_ready = command->health_ready;
                 snprintf(entry->value.capabilities,
@@ -981,8 +991,9 @@ static ivr_status_t ivr_control_adapter_register_worker(
                                                 ? IVR_CONTROL_WORKER_READY
                                                  : IVR_CONTROL_WORKER_SYNCED);
                 entry->post_reconcile_state = entry->value.state;
-                if (entry->value.requires_reconcile) {
-                    entry->value.state = IVR_CONTROL_WORKER_RECONCILING;
+                if (entry->value.requires_reconcile ||
+                    entry->value.pending_recovery_results != 0u) {
+                    ivr_control_worker_require_reconcile(entry);
                 }
             } else {
                 entry->value.state = command->draining
@@ -998,6 +1009,7 @@ static ivr_status_t ivr_control_adapter_register_worker(
             command->connection_generation >
                 entry->value.connection_generation) {
             const int reconcile = entry->value.requires_reconcile ||
+                command->pending_recovery_results != 0u ||
                 command->active_sessions != 0 ||
                 ivr_control_worker_has_old_routes_locked(
                     a, command->worker_id, command->instance_id,
@@ -1012,7 +1024,7 @@ static ivr_status_t ivr_control_adapter_register_worker(
             ivr_mutex_unlock(&a->seq_lock);
             return IVR_OK;
         }
-        if (entry->value.active_sessions != 0 ||
+        if (entry->recovery_delivering || entry->value.active_sessions != 0 ||
             entry->value.reserved_sessions != 0 ||
             (ivr_control_worker_effective_state(&entry->value, now_ms) !=
                  IVR_CONTROL_WORKER_EXPIRED &&
@@ -1021,9 +1033,12 @@ static ivr_status_t ivr_control_adapter_register_worker(
             ivr_mutex_unlock(&a->seq_lock);
             return IVR_ESTATE;
         }
+        entry->last_recovery_valid = 0;
+        memset(&entry->last_recovery, 0, sizeof(entry->last_recovery));
         ivr_control_worker_fill_from_command(a, &entry->value, command, now_ms);
         entry->post_reconcile_state = entry->value.state;
-        if (is_v2 && (command->active_sessions != 0 ||
+        if (is_v2 && (command->pending_recovery_results != 0u ||
+            command->active_sessions != 0 ||
             ivr_control_worker_has_old_routes_locked(
                 a, command->worker_id, command->instance_id,
                 command->connection_generation))) {
@@ -1035,7 +1050,8 @@ static ivr_status_t ivr_control_adapter_register_worker(
     }
     for (uint32_t i = 0; i < a->worker_capacity; i++) {
         if (!a->workers[i].valid ||
-            (a->workers[i].value.active_sessions == 0 &&
+            (!a->workers[i].recovery_delivering &&
+             a->workers[i].value.active_sessions == 0 &&
              a->workers[i].value.reserved_sessions == 0 &&
              (ivr_control_worker_effective_state(&a->workers[i].value, now_ms) ==
                   IVR_CONTROL_WORKER_EXPIRED ||
@@ -1043,13 +1059,15 @@ static ivr_status_t ivr_control_adapter_register_worker(
                                 a->bridge,
                                 a->workers[i].value.worker_id))))) {
             int was_valid = a->workers[i].valid;
+            memset(&a->workers[i], 0, sizeof(a->workers[i]));
             a->workers[i].valid = 1;
             ivr_control_worker_fill_from_command(a, &a->workers[i].value, command,
                                              now_ms);
             a->workers[i].post_reconcile_state =
                 a->workers[i].value.state;
             if (ivr_control_worker_command_is_v2(command) &&
-                (command->active_sessions != 0 ||
+                (command->pending_recovery_results != 0u ||
+                 command->active_sessions != 0 ||
                  ivr_control_worker_has_old_routes_locked(
                      a, command->worker_id, command->instance_id,
                      command->connection_generation))) {
@@ -1174,6 +1192,11 @@ ivr_status_t ivr_control_adapter_rebind_dialog(
         ivr_mutex_unlock(&adapter->seq_lock);
         return IVR_EVERSION;
     }
+    if (worker->value.pending_recovery_results != 0u ||
+        worker->recovery_delivering) {
+        ivr_mutex_unlock(&adapter->seq_lock);
+        return IVR_EBUSY;
+    }
     for (uint32_t i = 0; i < adapter->dialog_capacity; ++i) {
         ivr_control_dialog_route_t *route = &adapter->dialogs[i];
         if (!route->valid) {
@@ -1281,7 +1304,9 @@ ivr_status_t ivr_control_adapter_complete_worker_reconcile(
             ++bound_count;
         }
     }
-    if (ivr_control_worker_has_old_routes_locked(
+    if (worker->value.pending_recovery_results != 0u ||
+        worker->recovery_delivering ||
+        ivr_control_worker_has_old_routes_locked(
             adapter, worker_id, worker_instance_id, worker_epoch) ||
         bound_count != worker->value.active_sessions ||
         worker->value.reserved_sessions != 0) {
@@ -2055,6 +2080,61 @@ static ivr_status_t ivr_control_adapter_on_media_result(
     /* Receipt succeeded even if the observer is backpressured: the result
        now belongs to the route, not to the transport callback. */
     return IVR_OK;
+}
+
+/* Recovered outcomes belong to the reconciliation owner, not the ordinary
+   operation path. A different delivery epoch may repeat the same original
+   observation if its receipt was lost. Do not update live resource counts
+   or invoke on_media_result here. */
+static ivr_status_t ivr_control_adapter_on_media_recovery(
+    void *ctx, const ivr_media_command_result_t *result) {
+    ivr_control_adapter_t *adapter = (ivr_control_adapter_t *)ctx;
+    if (!adapter || !result || !adapter->media_observer.on_media_recovery)
+        return IVR_ESTATE;
+
+    ivr_mutex_lock(&adapter->seq_lock);
+    ivr_control_worker_entry_t *worker =
+        ivr_control_worker_find_locked(adapter, result->worker_id);
+    if (!worker || strcmp(worker->value.instance_id, result->worker_instance_id) != 0 ||
+        worker->value.connection_generation != result->delivery_epoch ||
+        result->origin_epoch == 0u || result->origin_epoch >= result->delivery_epoch ||
+        ivr_control_worker_effective_state(&worker->value,
+            ivr_control_now_ms(adapter)) != IVR_CONTROL_WORKER_RECONCILING ||
+        worker->value.pending_recovery_results == 0u ||
+        !ivr_control_acl_worker_allows_snapshot(
+            adapter, &worker->value, result->room_id, result->call_id,
+            adapter->content_package)) {
+        ivr_mutex_unlock(&adapter->seq_lock);
+        return IVR_EVERSION;
+    }
+    if (worker->last_recovery_valid &&
+        strcmp(worker->last_recovery.message_id, result->message_id) == 0) {
+        const ivr_status_t rc = ivr_media_recovery_equal(
+            &worker->last_recovery, result) ? IVR_OK : IVR_EVERSION;
+        ivr_mutex_unlock(&adapter->seq_lock);
+        return rc;
+    }
+    if (worker->recovery_delivering ||
+        ivr_control_worker_has_old_routes_locked(adapter, result->worker_id,
+            result->worker_instance_id, result->delivery_epoch)) {
+        ivr_mutex_unlock(&adapter->seq_lock);
+        return IVR_EBUSY;
+    }
+    worker->recovery_delivering = 1;
+    ivr_mutex_unlock(&adapter->seq_lock);
+
+    const ivr_status_t rc = adapter->media_observer.on_media_recovery(
+        adapter->media_observer.context, result);
+    ivr_mutex_lock(&adapter->seq_lock);
+    /* Replacement of this worker process/slot is prohibited during admission.
+       A newer connection epoch of the same process preserves the fact. */
+    if (rc == IVR_OK) {
+        worker->last_recovery = *result;
+        worker->last_recovery_valid = 1;
+    }
+    worker->recovery_delivering = 0;
+    ivr_mutex_unlock(&adapter->seq_lock);
+    return rc;
 }
 
 static ivr_status_t ivr_control_adapter_on_media_event(
@@ -3158,6 +3238,8 @@ ivr_status_t ivr_control_adapter_create(turbo_room_service_t *service,
             ivr_control_adapter_on_release_result;
         bridge_config.handler.on_media_result =
             ivr_control_adapter_on_media_result;
+        bridge_config.handler.on_media_recovery =
+            ivr_control_adapter_on_media_recovery;
         bridge_config.handler.on_media_event = ivr_control_adapter_on_media_event;
         bridge_config.handler.on_inventory_page =
             ivr_control_adapter_on_inventory_page;

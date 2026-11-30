@@ -596,6 +596,10 @@ static atomic_int g_last_media_result_status;
 static atomic_int g_media_result_admission;
 static atomic_int g_media_result_attempts;
 static atomic_uint_fast64_t g_last_media_result_generation;
+static atomic_int g_recovery_admission;
+static atomic_int g_recovery_attempts;
+static atomic_int g_recovery_accepted;
+static ivr_media_command_result_t g_last_recovery;
 static atomic_int g_media_event_calls;
 static atomic_int g_media_event_accepted;
 static atomic_int g_media_event_result;
@@ -618,6 +622,18 @@ static ivr_status_t test_observe_media_result(
     atomic_fetch_add(&g_media_result_attempts, 1);
     ivr_status_t status = (ivr_status_t)atomic_load(&g_media_result_admission);
     if (status == IVR_OK) atomic_fetch_add(&g_media_result_calls, 1);
+    return status;
+}
+
+static ivr_status_t test_observe_media_recovery(
+    void *context, const ivr_media_command_result_t *result) {
+    (void)context;
+    const ivr_status_t status = (ivr_status_t)atomic_load(&g_recovery_admission);
+    ivr_mutex_lock(&g_reply_lock);
+    g_last_recovery = *result;
+    ivr_mutex_unlock(&g_reply_lock);
+    atomic_fetch_add(&g_recovery_attempts, 1);
+    if (status == IVR_OK) atomic_fetch_add(&g_recovery_accepted, 1);
     return status;
 }
 
@@ -699,12 +715,14 @@ static int sync_worker(const char *message_prefix) {
 }
 
 static int sync_media_worker_epoch(const char *message_id,
-                                   uint64_t epoch, uint32_t active_sessions) {
+                                   uint64_t epoch, uint32_t active_sessions,
+                                   uint32_t pending_recovery) {
     ivr_worker_status_view_t status;
     memset(&status, 0, sizeof(status));
     status.instance_id = "media-instance";
     status.connection_generation = epoch;
     status.active_sessions = active_sessions;
+    status.pending_recovery_results = pending_recovery;
     status.max_sessions = 2;
     status.lease_duration_ms = 15000;
     status.capabilities = "control_ws,ivr,dispatch-v2,health.ready";
@@ -717,7 +735,7 @@ static int sync_media_worker_epoch(const char *message_id,
 }
 
 static int sync_media_worker_v2(const char *message_id) {
-    return sync_media_worker_epoch(message_id, 1u, 0u);
+    return sync_media_worker_epoch(message_id, 1u, 0u, 0u);
 }
 
 static ivr_status_t send_join(const char *message_id, uint64_t expected_version) {
@@ -765,6 +783,7 @@ void setUp(void) {
     cfg.media.prepare_caller_audio = test_prepare_caller_audio;
     cfg.media.release_caller_audio = test_release_caller_audio;
     cfg.media_observer.on_media_result = test_observe_media_result;
+    cfg.media_observer.on_media_recovery = test_observe_media_recovery;
     cfg.media_observer.on_media_event = test_observe_media_event;
     cfg.inventory_observer.on_inventory_page =
         test_observe_inventory_page;
@@ -776,6 +795,10 @@ void setUp(void) {
     atomic_store(&g_media_result_admission, IVR_OK);
     atomic_store(&g_media_result_attempts, 0);
     atomic_store(&g_last_media_result_generation, 0u);
+    atomic_store(&g_recovery_admission, IVR_OK);
+    atomic_store(&g_recovery_attempts, 0);
+    atomic_store(&g_recovery_accepted, 0);
+    memset(&g_last_recovery, 0, sizeof(g_last_recovery));
     atomic_store(&g_media_event_calls, 0);
     atomic_store(&g_media_event_accepted, 0);
     atomic_store(&g_media_event_result, IVR_OK);
@@ -895,7 +918,7 @@ static ivr_status_t send_test_media_result(
     result.status_code = status;
     snprintf(result.error_code, sizeof(result.error_code), "%s", code);
     snprintf(result.error_message, sizeof(result.error_message), "%s", message);
-    return ivr_control_gateway_send_media_result(gateway, &result);
+    return ivr_control_gateway_send_media_result(gateway, IVR_MEDIA_RESULT_OUTCOME, &result);
 }
 
 /* Acceptance and owner settlement are separate; wait for both, not just
@@ -1314,7 +1337,7 @@ static void test_worker_loss_reconciliation(int pending_close) {
 
     /* Same worker incarnation registers a new epoch and reports zero live
        resources. The old fact is still owned by the old route. */
-    check_true(sync_media_worker_epoch("ws-dialog-reconcile", 2u, 0u));
+    check_true(sync_media_worker_epoch("ws-dialog-reconcile", 2u, 0u, 0u));
     check_equal(ivr_control_adapter_get_worker(g_adapter, "ivr-worker-test", &worker), IVR_OK);
     check_equal(worker.connection_generation, (uint64_t)2u);
     check_equal(worker.active_sessions, (uint32_t)0u);
@@ -1366,7 +1389,7 @@ void test_unresolved_close_fences_zero_resource_reconnect(void) {
 void test_rebound_route_remains_live_while_reconciling(void) {
     ivr_worker_inventory_record_t record;
     memset(&record, 0, sizeof(record));
-    check_true(sync_media_worker_epoch("ws-rebind-active", 1u, 1u));
+    check_true(sync_media_worker_epoch("ws-rebind-active", 1u, 1u, 0u));
     snprintf(record.worker_id, sizeof(record.worker_id), "ivr-worker-test");
     snprintf(record.worker_instance_id, sizeof(record.worker_instance_id), "media-instance");
     snprintf(record.tenant_id, sizeof(record.tenant_id), "tenant-a");
@@ -1387,6 +1410,156 @@ void test_rebound_route_remains_live_while_reconciling(void) {
     check_equal(atomic_load(&g_media_event_calls), 0);
     check_equal(ivr_control_adapter_complete_worker_reconcile(
                     g_adapter, "ivr-worker-test", "media-instance", 1u), IVR_OK);
+}
+
+/* Capture a real typed receipt from the CHTTP WebSocket. */
+static void reset_recovery_reply(void) {
+    ivr_mutex_lock(&g_reply_lock);
+    g_reply_ready = 0;
+    ivr_mutex_unlock(&g_reply_lock);
+}
+
+static int receive_recovered_receipt(ivr_media_command_result_t *receipt) {
+    if (!wait_reply(8000)) return 0;
+    ivr_mutex_lock(&g_reply_lock);
+    const ivr_status_t status = ivr_media_result_decode(
+        g_codec, IVR_MEDIA_RESULT_RECOVERED_RECEIPT,
+        g_reply, g_reply_len, receipt);
+    g_reply_ready = 0;
+    ivr_mutex_unlock(&g_reply_lock);
+    return status == IVR_OK;
+}
+
+static int wait_media_rejects(uint64_t count) {
+    for (int i = 0; i < 200; ++i) {
+        ivr_control_adapter_stats_t stats;
+        ivr_control_adapter_get_stats(g_adapter, &stats);
+        if (stats.bridge.media_result_rejects >= count) return 1;
+        ivr_thread_sleep_ms(20);
+    }
+    return 0;
+}
+
+void test_recovered_result_is_owner_admitted_across_epochs(void) {
+    ivr_media_command_t command, received;
+    ivr_media_result_outbox_t outbox = {0};
+    ivr_media_command_result_t *slot = NULL;
+    ivr_media_command_result_t observation, receipt;
+    ivr_control_worker_snapshot_t worker;
+    ivr_control_adapter_stats_t stats;
+
+    check_true(sync_media_worker_v2("ws-recovery-origin"));
+    make_live_media_command(&command, IVR_MEDIA_COMMAND_SESSION_OPEN,
+                            "recovery-open", 1u);
+    check_equal(send_and_decode_media_command(&command, &received), IVR_OK);
+    check_equal(send_test_media_result(g_gateway, &received, IVR_OK, "", ""), IVR_OK);
+    check_true(wait_media_results(1));
+
+    make_live_media_command(&command, IVR_MEDIA_COMMAND_SESSION_CLOSE,
+                            "recovery-close", 2u);
+    snprintf(command.reason, sizeof(command.reason), "disconnect");
+    check_equal(send_and_decode_media_command(&command, &received), IVR_OK);
+    check_equal(ivr_media_result_outbox_reserve(&outbox, 1u, &received, &slot), IVR_OK);
+    slot->status_code = IVR_EDETACH_UNCONFIRMED;
+    snprintf(slot->error_code, sizeof(slot->error_code), "media.detach_unconfirmed");
+    snprintf(slot->error_message, sizeof(slot->error_message), "remote stop unknown");
+    /* Model a completed effect whose normal result did not reach RoomService.
+       Epoch changes are delivered through the real worker.sync wire path. */
+    atomic_store(&g_media_event_result, IVR_ENOSPC);
+    check_true(sync_media_worker_epoch("ws-recovery-epoch2", 2u, 0u, 1u));
+    check_equal(ivr_control_adapter_get_worker(g_adapter, "ivr-worker-test", &worker), IVR_OK);
+    check_true(worker.requires_reconcile);
+    check_equal(worker.pending_recovery_results, (uint32_t)1u);
+    check_equal(worker.state, IVR_CONTROL_WORKER_RECONCILING);
+    check_equal(ivr_control_adapter_complete_worker_reconcile(
+                g_adapter, "ivr-worker-test", "media-instance", 2u), IVR_ESTATE);
+
+    ivr_control_adapter_poll(g_adapter);
+    check_equal(ivr_media_result_outbox_recovery_head(&outbox, 2u,
+                "media-instance", &observation), IVR_OK);
+    ivr_control_adapter_get_stats(g_adapter, &stats);
+    uint64_t rejects = stats.bridge.media_result_rejects;
+    reset_recovery_reply();
+    check_equal(ivr_control_gateway_send_media_result(g_gateway,
+                IVR_MEDIA_RESULT_RECOVERED, &observation), IVR_OK);
+    check_true(wait_media_rejects(++rejects));
+    check_equal(atomic_load(&g_recovery_attempts), 0);
+    check_equal(outbox.count, (size_t)1u);
+
+    atomic_store(&g_media_event_result, IVR_OK);
+    ivr_control_adapter_poll(g_adapter);
+    for (int i = 0; i < 200; ++i) {
+        ivr_control_adapter_get_stats(g_adapter, &stats);
+        if (stats.dialogs == 0u) break;
+        ivr_thread_sleep_ms(20);
+    }
+    check_equal(stats.dialogs, (uint32_t)0u);
+    check_equal(atomic_load(&g_media_event_accepted), 1);
+
+    /* Wrong worker incarnation/epoch cannot be admitted or acknowledged. */
+    ivr_media_command_result_t wrong = observation;
+    snprintf(wrong.worker_instance_id, sizeof(wrong.worker_instance_id), "wrong-instance");
+    check_equal(ivr_control_gateway_send_media_result(g_gateway,
+                IVR_MEDIA_RESULT_RECOVERED, &wrong), IVR_OK);
+    check_true(wait_media_rejects(++rejects));
+    wrong = observation;
+    wrong.delivery_epoch = 3u;
+    check_equal(ivr_control_gateway_send_media_result(g_gateway,
+                IVR_MEDIA_RESULT_RECOVERED, &wrong), IVR_OK);
+    check_true(wait_media_rejects(++rejects));
+    check_equal(atomic_load(&g_recovery_attempts), 0);
+
+    /* The observer may be FULL. No receipt or operation completion follows. */
+    atomic_store(&g_recovery_admission, IVR_ENOSPC);
+    check_equal(ivr_control_gateway_send_media_result(g_gateway,
+                IVR_MEDIA_RESULT_RECOVERED, &observation), IVR_OK);
+    check_true(wait_media_rejects(++rejects));
+    check_equal(atomic_load(&g_recovery_attempts), 1);
+    check_equal(atomic_load(&g_recovery_accepted), 0);
+    check_equal(atomic_load(&g_media_result_calls), 1);
+    ivr_mutex_lock(&g_reply_lock);
+    const int unexpected_receipt = g_reply_ready;
+    ivr_mutex_unlock(&g_reply_lock);
+    check_false(unexpected_receipt);
+
+    atomic_store(&g_recovery_admission, IVR_OK);
+    check_equal(ivr_control_gateway_send_media_result(g_gateway,
+                IVR_MEDIA_RESULT_RECOVERED, &observation), IVR_OK);
+    check_true(receive_recovered_receipt(&receipt));
+    check_true(ivr_media_recovery_equal(&receipt, &observation));
+    check_equal(receipt.delivery_epoch, (uint64_t)2u);
+    check_equal(atomic_load(&g_recovery_accepted), 1);
+    check_equal(atomic_load(&g_recovery_attempts), 2);
+
+    /* The sender does not consume that receipt; a further connection epoch
+       must retain the same original fact, not re-enter the owner callback. */
+    check_true(sync_media_worker_epoch("ws-recovery-epoch3", 3u, 0u, 1u));
+    check_equal(ivr_media_result_outbox_recovery_head(&outbox, 3u,
+                "media-instance", &observation), IVR_OK);
+    check_equal(ivr_media_result_outbox_accept_recovery(&outbox, 3u,
+                "media-instance", &receipt), IVR_ESTALE);
+    reset_recovery_reply();
+    check_equal(ivr_control_gateway_send_media_result(g_gateway,
+                IVR_MEDIA_RESULT_RECOVERED, &observation), IVR_OK);
+    check_true(receive_recovered_receipt(&receipt));
+    check_equal(receipt.delivery_epoch, (uint64_t)3u);
+    check_equal(receipt.origin_epoch, (uint64_t)1u);
+    check_equal(receipt.status_code, IVR_EDETACH_UNCONFIRMED);
+    check_equal(atomic_load(&g_recovery_attempts), 2);
+    check_equal(atomic_load(&g_recovery_accepted), 1);
+    check_equal(ivr_media_result_outbox_accept_recovery(&outbox, 3u,
+                "media-instance", &receipt), IVR_OK);
+    check_equal(outbox.count, (size_t)0u);
+    check_equal(ivr_control_adapter_complete_worker_reconcile(
+                g_adapter, "ivr-worker-test", "media-instance", 3u), IVR_ESTATE);
+    check_true(sync_media_worker_epoch("ws-recovery-empty", 3u, 0u, 0u));
+    check_equal(ivr_control_adapter_complete_worker_reconcile(
+                g_adapter, "ivr-worker-test", "media-instance", 3u), IVR_OK);
+    check_true(ivr_control_adapter_worker_registered(g_adapter, "ivr-worker-test"));
+    check_equal(atomic_load(&g_media_result_calls), 1);
+    check_equal(ivr_control_adapter_get_worker(g_adapter, "ivr-worker-test", &worker), IVR_OK);
+    check_equal(worker.active_sessions, (uint32_t)0u);
+    check_equal(worker.pending_recovery_results, (uint32_t)0u);
 }
 
 void test_live_join_is_independent_from_ivr_worker_availability(void) {
@@ -1834,6 +2007,7 @@ spec("test_ivr_control_adapter") {
   it("test_worker_loss_persists_fact_before_releasing_dialog_route") { test_worker_loss_persists_fact_before_releasing_dialog_route(); };
   it("test_unresolved_close_fences_zero_resource_reconnect") { test_unresolved_close_fences_zero_resource_reconnect(); };
   it("test_rebound_route_remains_live_while_reconciling") { test_rebound_route_remains_live_while_reconciling(); };
+  it("test_recovered_result_is_owner_admitted_across_epochs") { test_recovered_result_is_owner_admitted_across_epochs(); };
   it("test_live_worker_sync_registration") { test_live_worker_sync_registration(); };
   it("test_worker_disconnect_invalidates_live_registration") { test_worker_disconnect_invalidates_live_registration(); };
   it("test_worker_sync_unconnected_identity_rejected") { test_worker_sync_unconnected_identity_rejected(); };

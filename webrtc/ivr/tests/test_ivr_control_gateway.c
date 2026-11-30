@@ -146,6 +146,7 @@ static void make_worker_status(ivr_worker_status_view_t *status) {
     status->max_sessions = 8;
     status->active_sessions = 3;
     status->reserved_sessions = 1;
+    status->pending_recovery_results = 2;
     status->lease_duration_ms = 15000;
     status->capabilities = "turboxml,control_ws,tts,asr,health.ready";
 }
@@ -177,6 +178,9 @@ void test_encode_worker_sync_v2_and_heartbeat(void) {
                 data_bind_value_get(root, "max_sessions"))), (uint64_t)(8u));
     check_equal((uint64_t)(data_bind_value_as_uint64(
                 data_bind_value_get(root, "active_sessions"))), (uint64_t)(3u));
+    check_equal(data_bind_value_as_uint64(
+                data_bind_value_get(root, "pending_recovery_results")), (uint64_t)2u);
+    check_false(data_bind_value_as_bool(data_bind_value_get(root, "health_ready")));
     data_bind_object_free(obj);
 
     check_equal(ivr_control_gateway_encode_worker_heartbeat(
@@ -954,6 +958,64 @@ void test_media_outcome_receipt_roundtrip_and_ordered_retention(void) {
     check_equal(outbox.count, (size_t)IVR_MEDIA_RESULT_OUTBOX_CAPACITY);
 }
 
+void test_cross_epoch_result_recovery_preserves_original_outcome(void) {
+    ivr_media_result_outbox_t outbox = {0};
+    ivr_media_command_t command = {
+        .kind = IVR_MEDIA_COMMAND_SESSION_CLOSE,
+        .message_id = "recover-close", .tenant_id = "tenant-a",
+        .provider_session_id = "session-a", .dialog_id = "dialog-a",
+        .worker_id = "worker-a", .room_id = "room-a", .call_id = "call-a",
+        .call_generation = 4u, .operation_generation = 9u};
+    ivr_media_command_result_t *entry = NULL;
+    check_equal(ivr_media_result_outbox_reserve(&outbox, 7u, &command, &entry), IVR_OK);
+    entry->status_code = IVR_EDETACH_UNCONFIRMED;
+    snprintf(entry->error_code, sizeof(entry->error_code), "media.detach_unconfirmed");
+    const ivr_media_command_result_t original = *entry;
+    ivr_media_command_result_t observation, receipt;
+    check_equal(ivr_media_result_outbox_recovery_head(&outbox, 7u, "instance-a",
+                &observation), IVR_ESTALE);
+    check_equal(ivr_media_result_outbox_recovery_head(&outbox, 8u, "instance-a",
+                &observation), IVR_OK);
+    check_true(ivr_media_result_equal(&observation, &original));
+    check_equal(observation.origin_epoch, (uint64_t)7u);
+    check_equal(observation.delivery_epoch, (uint64_t)8u);
+    check_equal(observation.operation_kind, IVR_MEDIA_COMMAND_SESSION_CLOSE);
+    uint8_t frame[4096];
+    size_t size = 0;
+    check_equal(ivr_media_result_encode(g_codec, IVR_MEDIA_RESULT_RECOVERED,
+                &observation, frame, sizeof(frame), &size), IVR_OK);
+    check_equal(ivr_media_result_decode(g_codec, IVR_MEDIA_RESULT_OUTCOME,
+                frame, size, &receipt), IVR_ESTATE);
+    check_equal(ivr_media_result_decode(g_codec, IVR_MEDIA_RESULT_RECOVERED,
+                frame, size, &receipt), IVR_OK);
+    check_true(ivr_media_recovery_equal(&receipt, &observation));
+    check_equal(ivr_media_result_outbox_accept(&outbox, 8u, &original), IVR_ESTALE);
+    check_equal(ivr_media_result_outbox_accept_recovery(&outbox, 8u,
+                "wrong-instance", &receipt), IVR_ESTALE);
+    check_equal(ivr_media_result_outbox_accept_recovery(&outbox, 9u,
+                "instance-a", &receipt), IVR_ESTALE);
+    check_equal(ivr_media_result_outbox_recovery_head(&outbox, 9u, "instance-a",
+                &observation), IVR_OK);
+    check_true(ivr_media_recovery_equal(&observation, &receipt));
+    receipt = observation;
+    receipt.status_code = IVR_OK;
+    check_equal(ivr_media_result_outbox_accept_recovery(&outbox, 9u,
+                "instance-a", &receipt), IVR_ESTALE);
+    check_equal(outbox.count, (size_t)1u);
+    check_equal(outbox.epoch, (uint64_t)7u);
+    check_equal(ivr_media_result_encode(g_codec, IVR_MEDIA_RESULT_RECOVERED_RECEIPT,
+                &observation, frame, sizeof(frame), &size), IVR_OK);
+    check_equal(ivr_media_result_decode(g_codec, IVR_MEDIA_RESULT_RECOVERED_RECEIPT,
+                frame, size, &receipt), IVR_OK);
+    check_equal(ivr_media_result_outbox_accept_recovery(&outbox, 9u,
+                "instance-a", &receipt), IVR_OK);
+    check_equal(outbox.count, (size_t)0u);
+    snprintf(command.message_id, sizeof(command.message_id), "next-close");
+    command.operation_generation++;
+    check_equal(ivr_media_result_outbox_reserve(&outbox, 9u, &command, &entry), IVR_OK);
+    check_equal(outbox.epoch, (uint64_t)9u);
+}
+
 spec("test_ivr_control") {
   before_each() { setUp(); }
   after_each() { tearDown(); }
@@ -982,6 +1044,7 @@ spec("test_ivr_control") {
   it("test_dispatch_deadline_ok") { test_dispatch_deadline_ok(); };
   it("test_media_commands_roundtrip") { test_media_commands_roundtrip(); };
   it("test_media_outcome_receipt_roundtrip_and_ordered_retention") { test_media_outcome_receipt_roundtrip_and_ordered_retention(); };
+  it("test_cross_epoch_result_recovery_preserves_original_outcome") { test_cross_epoch_result_recovery_preserves_original_outcome(); };
   it("test_media_cancel_v1_is_rejected_without_fallback") { test_media_cancel_v1_is_rejected_without_fallback(); };
   it("test_media_command_encoder_rejects_invalid_fields") { test_media_command_encoder_rejects_invalid_fields(); };
   it("test_worker_inventory_query_and_page_roundtrip") { test_worker_inventory_query_and_page_roundtrip(); };

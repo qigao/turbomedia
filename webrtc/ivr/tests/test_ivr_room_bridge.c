@@ -435,7 +435,7 @@ static ivr_status_t send_test_media_result(
     result.status_code = status;
     snprintf(result.error_code, sizeof(result.error_code), "%s", code);
     snprintf(result.error_message, sizeof(result.error_message), "%s", message);
-    return ivr_control_gateway_send_media_result(gateway, &result);
+    return ivr_control_gateway_send_media_result(gateway, IVR_MEDIA_RESULT_OUTCOME, &result);
 }
 
 /* Receipts are actual frames returned by the bridge, not a test-side

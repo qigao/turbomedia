@@ -53,6 +53,7 @@ typedef struct {
     uint32_t max_sessions;
     uint32_t active_sessions;
     uint32_t reserved_sessions;
+    uint32_t pending_recovery_results;
     uint64_t lease_expires_at_ms;
     uint64_t health_generation;
     int health_ready;
@@ -107,6 +108,13 @@ typedef struct {
        poll, outside seq_lock, with at most one delivery in flight per route.
        A callback must not reenter adapter destruction. */
     ivr_status_t (*on_media_result)(
+        void *context, const ivr_media_command_result_t *result);
+    /* Explicit owner admission of a recovered original outcome, NOT a
+       normal operation completion. IVR_OK means accepted (or already
+       accepted by the full original identity); non-OK accepts nothing.
+       The observer must match the original command and deduplicate across
+       process restart. Absent observer means recovery cannot settle. */
+    ivr_status_t (*on_media_recovery)(
         void *context, const ivr_media_command_result_t *result);
     /* Worker-loss observations are retained until IVR_OK (copied/accepted).
        A loss with an outstanding operation has operation_outcome=unknown

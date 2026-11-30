@@ -51,6 +51,7 @@ typedef struct {
     uint32_t max_sessions;
     uint32_t active_sessions;
     uint32_t reserved_sessions;
+    uint32_t pending_recovery_results;
     uint64_t lease_duration_ms;
     int draining;
     uint64_t health_generation;
@@ -131,6 +132,9 @@ typedef struct {
     /* Authenticated media facts. The bridge invokes these on its owner thread
        and never interprets them as workflow transitions. */
     ivr_status_t (*on_media_result)(
+        void *ctx, const ivr_media_command_result_t *result);
+    /* Distinct reconciliation observation; never a current command result. */
+    ivr_status_t (*on_media_recovery)(
         void *ctx, const ivr_media_command_result_t *result);
     ivr_status_t (*on_media_event)(void *ctx,
                                    const ivr_media_event_t *event);

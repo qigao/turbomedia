@@ -99,6 +99,7 @@ typedef struct {
     uint32_t max_sessions;
     uint32_t active_sessions;
     uint32_t reserved_sessions;
+    uint32_t pending_recovery_results;
     uint64_t lease_duration_ms;
     int draining;
     uint64_t health_generation;
@@ -226,11 +227,20 @@ typedef struct {
     int status_code;
     char error_code[64];
     char error_message[128];
+    /* Present only in recovered observations/receipts. The outbox also
+       remembers the original command kind; normal result frames do not
+       serialize these provenance fields. */
+    char worker_instance_id[128];
+    uint64_t origin_epoch;
+    uint64_t delivery_epoch;
+    ivr_media_command_kind_t operation_kind;
 } ivr_media_command_result_t;
 
 typedef enum {
     IVR_MEDIA_RESULT_OUTCOME = 1,
-    IVR_MEDIA_RESULT_RECEIPT = 2
+    IVR_MEDIA_RESULT_RECEIPT = 2,
+    IVR_MEDIA_RESULT_RECOVERED = 3,
+    IVR_MEDIA_RESULT_RECOVERED_RECEIPT = 4
 } ivr_media_result_kind_t;
 
 void ivr_media_result_init(ivr_media_command_result_t *result,
@@ -239,6 +249,9 @@ int ivr_media_result_same_operation(const ivr_media_command_result_t *left,
                                     const ivr_media_command_result_t *right);
 int ivr_media_result_equal(const ivr_media_command_result_t *left,
                            const ivr_media_command_result_t *right);
+/* Stable recovered identity/outcome excludes the transport delivery epoch. */
+int ivr_media_recovery_equal(const ivr_media_command_result_t *left,
+                             const ivr_media_command_result_t *right);
 ivr_status_t ivr_media_result_encode(
     DataBind *codec, ivr_media_result_kind_t kind,
     const ivr_media_command_result_t *result,
@@ -266,6 +279,14 @@ const ivr_media_command_result_t *ivr_media_result_outbox_head(
 ivr_status_t ivr_media_result_outbox_accept(
     ivr_media_result_outbox_t *outbox, uint64_t epoch,
     const ivr_media_command_result_t *receipt);
+/* Keep the original outbox epoch. Recovery exports a copy and accepts only
+   a receipt with that origin, this instance and the current delivery epoch. */
+ivr_status_t ivr_media_result_outbox_recovery_head(
+    const ivr_media_result_outbox_t *outbox, uint64_t delivery_epoch,
+    const char *worker_instance_id, ivr_media_command_result_t *out);
+ivr_status_t ivr_media_result_outbox_accept_recovery(
+    ivr_media_result_outbox_t *outbox, uint64_t delivery_epoch,
+    const char *worker_instance_id, const ivr_media_command_result_t *receipt);
 
 typedef struct {
     char message_id[128];
@@ -286,7 +307,8 @@ ivr_status_t ivr_control_gateway_decode_media_command(
     DataBind *codec, const uint8_t *frame, size_t len,
     ivr_media_command_t *out);
 ivr_status_t ivr_control_gateway_send_media_result(
-    ivr_control_gateway_t *gateway, const ivr_media_command_result_t *result);
+    ivr_control_gateway_t *gateway, ivr_media_result_kind_t kind,
+    const ivr_media_command_result_t *result);
 ivr_status_t ivr_control_gateway_send_media_event(
     ivr_control_gateway_t *gateway, const char *worker_id,
     const ivr_event_view_t *event, uint64_t occurred_at_ms);

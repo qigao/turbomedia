@@ -598,6 +598,7 @@ ivr_status_t ivr_room_decode_frame(DataBind *codec, const uint8_t *frame,
     out->max_sessions = field_u32(root, "max_sessions");
     out->active_sessions = field_u32(root, "active_sessions");
     out->reserved_sessions = field_u32(root, "reserved_sessions");
+    out->pending_recovery_results = field_u32(root, "pending_recovery_results");
     out->lease_duration_ms = field_u64(root, "lease_duration_ms");
     out->draining = field_bool(root, "draining");
     out->health_generation = field_u64(root, "health_generation");
@@ -1653,6 +1654,15 @@ static int route_matches_worker(ivr_room_bridge_t *b, const char *worker_id,
     return matches;
 }
 
+static int route_receipt_matches(
+    const ivr_route_entry_t *entry, const ivr_route_message_t *msg,
+    const ivr_media_command_result_t *result) {
+    return entry && entry->valid && route_equal(entry->route, msg->route) &&
+           (result->origin_epoch == 0u ||
+            (entry->worker_epoch == result->delivery_epoch &&
+             strcmp(entry->worker_instance_id, result->worker_instance_id) == 0));
+}
+
 /* A result receipt is scoped to the registered WebSocket route. The worker
    sends its next result only after accepting the previous exact receipt, so
    a single bounded last-result record per route suffices. */
@@ -1662,11 +1672,16 @@ static int route_receipt_lookup(ivr_room_bridge_t *b,
     int found = -1;
     ivr_mutex_lock(&b->routes_lock);
     const ivr_route_entry_t *entry = route_find_locked(b, result->worker_id);
-    if (entry && entry->valid && route_equal(entry->route, msg->route)) {
+    if (route_receipt_matches(entry, msg, result)) {
         found = 0;
         if (entry->receipt_valid &&
             strcmp(entry->receipt.message_id, result->message_id) == 0) {
-            found = ivr_media_result_equal(&entry->receipt, result) ? 1 : -1;
+            const int equal = result->origin_epoch != 0u
+                ? (ivr_media_recovery_equal(&entry->receipt, result) &&
+                   entry->receipt.delivery_epoch == result->delivery_epoch)
+                : (entry->receipt.origin_epoch == 0u &&
+                   ivr_media_result_equal(&entry->receipt, result));
+            found = equal ? 1 : -1;
         }
     }
     ivr_mutex_unlock(&b->routes_lock);
@@ -1679,7 +1694,7 @@ static int route_receipt_store(ivr_room_bridge_t *b,
     int stored = 0;
     ivr_mutex_lock(&b->routes_lock);
     ivr_route_entry_t *entry = route_find_locked(b, result->worker_id);
-    if (entry && entry->valid && route_equal(entry->route, msg->route)) {
+    if (route_receipt_matches(entry, msg, result)) {
         entry->receipt = *result;
         entry->receipt_valid = 1;
         stored = 1;
@@ -1693,8 +1708,10 @@ static void reply_media_receipt(ivr_room_bridge_t *b,
                                 const ivr_media_command_result_t *result) {
     uint8_t frame[IVR_FRAME_HEADER_SIZE + 4096u];
     size_t len = 0u;
-    if (ivr_media_result_encode(b->codec, IVR_MEDIA_RESULT_RECEIPT,
-                                result, frame, sizeof(frame), &len) != IVR_OK ||
+    const ivr_media_result_kind_t kind = result->origin_epoch != 0u
+        ? IVR_MEDIA_RESULT_RECOVERED_RECEIPT : IVR_MEDIA_RESULT_RECEIPT;
+    if (ivr_media_result_encode(b->codec, kind, result,
+                                frame, sizeof(frame), &len) != IVR_OK ||
         ivr_room_router_send_payload(b, msg->route, frame, len) != IVR_OK) {
         IVR_BRIDGE_COUNTER_INC(b, media_result_receipt_send_failures);
     }
@@ -2335,10 +2352,15 @@ static void ivr_bridge_handle_request(ivr_room_bridge_t *b,
         return;
     }
     if (info.kind == IVR_KIND_RESULT &&
-        info.schema_type_id == IVR_TYPE_MEDIA_COMMAND_RESULT_V1) {
+        (info.schema_type_id == IVR_TYPE_MEDIA_COMMAND_RESULT_V1 ||
+         info.schema_type_id == IVR_TYPE_MEDIA_RECOVERED_RESULT_V1)) {
+        const int recovered =
+            info.schema_type_id == IVR_TYPE_MEDIA_RECOVERED_RESULT_V1;
+        const ivr_media_result_kind_t kind = recovered
+            ? IVR_MEDIA_RESULT_RECOVERED : IVR_MEDIA_RESULT_OUTCOME;
         ivr_media_command_result_t media_result;
         if (ivr_media_result_decode(
-                b->codec, IVR_MEDIA_RESULT_OUTCOME,
+                b->codec, kind,
                 (const uint8_t *)msg->payload, msg->payload_size,
                 &media_result) != IVR_OK ||
             !route_matches_worker(b, media_result.worker_id, msg)) {
@@ -2351,9 +2373,10 @@ static void ivr_bridge_handle_request(ivr_room_bridge_t *b,
             reply_media_receipt(b, msg, &media_result);
             return;
         }
-        if (replay < 0 || !b->handler.on_media_result ||
-            b->handler.on_media_result(b->handler.context, &media_result) !=
-                IVR_OK) {
+        ivr_status_t (*observe)(void *, const ivr_media_command_result_t *) =
+            recovered ? b->handler.on_media_recovery : b->handler.on_media_result;
+        if (replay < 0 || !observe ||
+            observe(b->handler.context, &media_result) != IVR_OK) {
             IVR_BRIDGE_COUNTER_INC(b, media_result_rejects);
             return;
         }
