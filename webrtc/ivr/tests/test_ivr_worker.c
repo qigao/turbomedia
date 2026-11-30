@@ -315,13 +315,15 @@ void test_media_event_is_forwarded_without_workflow_processing(void) {
 }
 
 void test_close_and_drain_release_media_slots(void) {
+    const ivr_media_operation_t close = {
+        .call = g_call, .operation_generation = 1u};
     ivr_call_ref_t second = make_call("call-43");
     check_equal(create_worker(2), IVR_OK);
     check_equal(ivr_worker_start(g_worker), IVR_OK);
     check_equal(ivr_worker_open_media_call(g_worker, &g_call), IVR_OK);
     check_equal(ivr_worker_open_media_call(g_worker, &second), IVR_OK);
-    check_equal(ivr_worker_close_media_call(g_worker, &g_call), IVR_OK);
-    check_equal(ivr_worker_close_media_call(g_worker, &g_call), IVR_ENOTFOUND);
+    check_equal(ivr_worker_close_media_operation(g_worker, &close), IVR_OK);
+    check_equal(ivr_worker_close_media_operation(g_worker, &close), IVR_ENOTFOUND);
     check_equal((uint32_t)(ivr_worker_active_sessions(g_worker)), (uint32_t)(1));
     check_equal(ivr_worker_begin_drain(g_worker), IVR_OK);
     check_equal((uint32_t)(ivr_worker_active_sessions(g_worker)), (uint32_t)(0));
@@ -331,18 +333,48 @@ void test_close_and_drain_release_media_slots(void) {
 }
 
 void test_close_failure_retires_local_slot_without_claiming_detach(void) {
+    const ivr_media_operation_t close = {
+        .call = g_call, .operation_generation = 1u};
     check_equal(create_worker(1), IVR_OK);
     check_equal(ivr_worker_start(g_worker), IVR_OK);
     check_equal(ivr_worker_open_media_call(g_worker, &g_call), IVR_OK);
     g_media.stop_status = IVR_ESTATE;
-    check_equal(ivr_worker_close_media_call(g_worker, &g_call),
+    check_equal(ivr_worker_close_media_operation(g_worker, &close),
         IVR_EDETACH_UNCONFIRMED);
     check_equal(ivr_worker_active_sessions(g_worker), (uint32_t)0u);
     check_equal(g_media.stop_calls, 1);
     check_equal(g_media.destroy_calls, 1);
-    check_equal(ivr_worker_close_media_call(g_worker, &g_call), IVR_ENOTFOUND);
+    check_equal(ivr_worker_close_media_operation(g_worker, &close), IVR_ENOTFOUND);
     check_equal(g_media.stop_calls, 1);
     check_equal(g_media.destroy_calls, 1);
+}
+
+void test_close_requires_new_live_operation_and_unexpired_deadline(void) {
+    ivr_media_operation_t operation = {
+        .call = g_call, .operation_generation = 7u};
+    const ivr_bytes_view_t text = {"hello", 5u};
+    check_equal(create_worker(1), IVR_OK);
+    check_equal(ivr_worker_start(g_worker), IVR_OK);
+    check_equal(ivr_worker_open_media_operation(g_worker, &operation), IVR_OK);
+    check_equal(ivr_worker_close_media_operation(g_worker, &operation), IVR_ESTALE);
+    operation.operation_generation = 8u;
+    check_equal(ivr_worker_play(g_worker, &operation, &text), IVR_OK);
+    check_equal(ivr_worker_close_media_operation(g_worker, &operation), IVR_ESTALE);
+    operation.operation_generation = 9u;
+    operation.deadline_ms = 99u;
+    check_equal(ivr_worker_close_media_operation(g_worker, &operation), IVR_ESTALE);
+    operation.deadline_ms = 100u;
+    operation.call.call_generation++;
+    check_equal(ivr_worker_close_media_operation(g_worker, &operation), IVR_ENOTFOUND);
+    check_equal(g_media.stop_calls, 0);
+    check_equal(g_media.destroy_calls, 0);
+    check_equal(ivr_worker_active_sessions(g_worker), (uint32_t)1u);
+    operation.call = g_call;
+    check_equal(ivr_worker_close_media_operation(g_worker, &operation), IVR_OK);
+    check_equal(ivr_worker_close_media_operation(g_worker, &operation), IVR_ENOTFOUND);
+    check_equal(g_media.stop_calls, 1);
+    check_equal(g_media.destroy_calls, 1);
+    check_equal(ivr_worker_active_sessions(g_worker), (uint32_t)0u);
 }
 
 void test_old_abi_is_rejected(void) {
@@ -367,6 +399,8 @@ void test_old_abi_is_rejected(void) {
 }
 
 void test_inventory_is_owned_versioned_and_bounded(void) {
+    const ivr_media_operation_t close = {
+        .call = g_call, .operation_generation = 1u};
     ivr_call_ref_t second = make_call("call-43");
     ivr_call_ref_t third = make_call("call-44");
     ivr_worker_inventory_query_t query;
@@ -403,7 +437,7 @@ void test_inventory_is_owned_versioned_and_bounded(void) {
     next_cursor = page.next_cursor;
 
     /* The page owns its strings; closing the worker slot does not mutate it. */
-    check_equal(ivr_worker_close_media_call(g_worker, &g_call), IVR_OK);
+    check_equal(ivr_worker_close_media_operation(g_worker, &close), IVR_OK);
     check_equal(page.records[0].call_id, "call-42");
 
     query.expected_revision = revision;
@@ -482,6 +516,7 @@ spec("test_ivr_worker") {
   it("test_media_event_is_forwarded_without_workflow_processing") { test_media_event_is_forwarded_without_workflow_processing(); };
   it("test_close_and_drain_release_media_slots") { test_close_and_drain_release_media_slots(); };
   it("test_close_failure_retires_local_slot_without_claiming_detach") { test_close_failure_retires_local_slot_without_claiming_detach(); };
+  it("test_close_requires_new_live_operation_and_unexpired_deadline") { test_close_requires_new_live_operation_and_unexpired_deadline(); };
   it("test_old_abi_is_rejected") { test_old_abi_is_rejected(); };
   it("test_inventory_is_owned_versioned_and_bounded") { test_inventory_is_owned_versioned_and_bounded(); };
   it("test_inventory_rejects_unknown_version_limit_and_cursor") { test_inventory_rejects_unknown_version_limit_and_cursor(); };

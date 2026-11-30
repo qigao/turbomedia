@@ -1548,7 +1548,7 @@ static ivr_status_t execute_media_command(const ivr_media_command_t *command,
         return ivr_worker_cancel_input(g_worker, &operation, &input_id,
                                        command->input_generation);
     case IVR_MEDIA_COMMAND_SESSION_CLOSE:
-        return ivr_worker_close_media_call(g_worker, &call);
+        return ivr_worker_close_media_operation(g_worker, &operation);
     default:
         return IVR_EINVAL;
     }

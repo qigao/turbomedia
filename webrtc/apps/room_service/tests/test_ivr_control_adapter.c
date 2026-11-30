@@ -856,6 +856,7 @@ static void test_dialog_media_route_close(ivr_status_t close_result) {
     ivr_media_command_t command;
     ivr_media_command_t received;
     ivr_control_worker_snapshot_t worker;
+    ivr_control_adapter_stats_t stats;
     char worker_id[128];
 
     check_true(sync_media_worker_v2("ws-media-route"));
@@ -934,6 +935,16 @@ static void test_dialog_media_route_close(ivr_status_t close_result) {
     command.operation_generation = 9;
     command.text[0] = '\0';
     snprintf(command.reason, sizeof(command.reason), "completed");
+    /* A close cannot overwrite a still outstanding play command. */
+    check_equal(ivr_control_adapter_send_media_command(
+                                  g_adapter, &command, worker_id,
+                                  sizeof(worker_id)), IVR_EBUSY);
+    check_equal(ivr_control_gateway_send_media_result(
+                                  g_gateway, &received, IVR_OK, "", ""), IVR_OK);
+    for (int i = 0; i < 200 && atomic_load(&g_media_result_calls) < 2; ++i) {
+        ivr_thread_sleep_ms(20);
+    }
+    check_equal(atomic_load(&g_media_result_calls), 2);
     ivr_mutex_lock(&g_reply_lock);
     g_command_ready = 0;
     ivr_mutex_unlock(&g_reply_lock);
@@ -944,23 +955,50 @@ static void test_dialog_media_route_close(ivr_status_t close_result) {
     check_equal(ivr_control_gateway_decode_media_command(
                                   g_codec, g_command, g_command_len, &received), IVR_OK);
     check_equal((int)(received.kind), (int)(IVR_MEDIA_COMMAND_SESSION_CLOSE));
+    /* Same message ID, wrong generation: the genuine close remains pending. */
+    ivr_control_adapter_get_stats(g_adapter, &stats);
+    const uint64_t rejects = stats.bridge.media_result_rejects;
+    ivr_media_command_t stale = received;
+    stale.operation_generation--;
+    check_equal(ivr_control_gateway_send_media_result(
+                                  g_gateway, &stale, IVR_OK, "", ""), IVR_OK);
+    for (int i = 0; i < 200; ++i) {
+        ivr_control_adapter_get_stats(g_adapter, &stats);
+        if (stats.bridge.media_result_rejects > rejects) break;
+        ivr_thread_sleep_ms(20);
+    }
+    check_equal(stats.bridge.media_result_rejects, rejects + 1u);
+    check_equal(atomic_load(&g_media_result_calls), 2);
+    check_equal(stats.dialogs, (uint32_t)1u);
+    check_equal(ivr_control_adapter_get_worker(
+                                  g_adapter, "ivr-worker-test", &worker), IVR_OK);
+    check_equal(worker.active_sessions, (uint32_t)1u);
     check_equal(ivr_control_gateway_send_media_result(
                                   g_gateway, &received, close_result,
                                   close_result == IVR_OK ? "" : "media.detach_unconfirmed",
                                   close_result == IVR_OK ? "" : "remote detach unconfirmed"), IVR_OK);
     for (int i = 0;
-         i < 200 && atomic_load(&g_media_result_calls) < 2; ++i) {
+         i < 200 && atomic_load(&g_media_result_calls) < 3; ++i) {
         ivr_thread_sleep_ms(20);
     }
-    check_equal((int)(atomic_load(&g_media_result_calls)), (int)(2));
+    check_equal((int)(atomic_load(&g_media_result_calls)), (int)(3));
     check_equal(atomic_load(&g_last_media_result_status), (int)close_result);
     check_equal(ivr_control_adapter_get_worker(
                                   g_adapter, "ivr-worker-test", &worker), IVR_OK);
     check_equal((uint32_t)(worker.active_sessions), (uint32_t)(0u));
-    ivr_control_adapter_stats_t stats;
     ivr_control_adapter_get_stats(g_adapter, &stats);
     check_equal((uint32_t)(stats.dialogs), (uint32_t)(0u));
     check_equal((uint32_t)(stats.dialog_high_water), (uint32_t)(1u));
+    /* Duplicate terminal result cannot be forwarded after retirement. */
+    check_equal(ivr_control_gateway_send_media_result(
+                                  g_gateway, &received, IVR_OK, "", ""), IVR_OK);
+    for (int i = 0; i < 200; ++i) {
+        ivr_control_adapter_get_stats(g_adapter, &stats);
+        if (stats.bridge.media_result_rejects > rejects + 1u) break;
+        ivr_thread_sleep_ms(20);
+    }
+    check_equal(stats.bridge.media_result_rejects, rejects + 2u);
+    check_equal(atomic_load(&g_media_result_calls), 3);
     snprintf(command.message_id, sizeof(command.message_id), "iris-close-repeat");
     command.operation_generation++;
     check_equal(ivr_control_adapter_send_media_command(

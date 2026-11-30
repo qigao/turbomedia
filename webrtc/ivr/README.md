@@ -54,7 +54,19 @@ fails, `IVR_EDETACH_UNCONFIRMED` is returned and forwarded unchanged by the
 RoomService observer. The retired local route is removed, never restored to
 ACTIVE. This is not proof of remote bridge deletion; the application must not
 publish a successful CCXML unjoin or resume a dialog based on that failure.
-Remote cleanup reconciliation and close-operation fencing are tracked in #307.
+The canonical close API is `ivr_worker_close_media_operation()`: a nonzero
+operation generation must be strictly newer than the last operation, and the
+worker checks the local admission deadline before reserving CLOSING. The
+owner's shutdown drain shares the same slot retirement routine; it does not
+fabricate an operation. RoomService retains exactly one outstanding typed
+operation per dialog (including play/input), matched by message ID plus
+operation generation and the existing full route identity. An overlapping
+operation returns BUSY; a mismatched or duplicate result cannot mutate or
+settle the route. A deadline is an admission limit, not a promise that an
+already admitted remote DELETE has completed before that time.
+
+Delivery retention after observer backpressure or transport loss, remote
+cleanup reconciliation, and actual SFU deletion evidence remain in #307.
 
 Media callbacks copy events into a bounded MPSC-to-single-consumer queue. The application
 owner loop serializes those events to CHTTP H1 WebSocket. Queue full returns `IVR_ENOSPC`; shutdown

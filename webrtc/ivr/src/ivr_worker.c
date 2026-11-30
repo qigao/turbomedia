@@ -523,35 +523,24 @@ ivr_status_t ivr_worker_cancel_input(ivr_worker_t *worker,
                              input_id, input_generation);
 }
 
-ivr_status_t ivr_worker_close_media_call(ivr_worker_t *worker,
-                                         const ivr_call_ref_t *call) {
-    ivr_media_slot_t *slot;
+/* Called with the worker lock held; returns with the same lock held.
+   Once CLOSING is published, no new operation or event borrow is admitted. */
+static ivr_status_t close_media_slot_locked(
+    ivr_worker_t *worker, ivr_media_slot_t *slot,
+    uint64_t operation_generation) {
     ivr_media_port_ops_t media;
     ivr_call_ref_t owned_call;
     void *instance;
     ivr_status_t stop_status;
 
-    if (!worker || !call_valid(call)) {
-        return IVR_EINVAL;
-    }
-    ivr_mutex_lock(&worker->lock);
-    slot = find_slot(worker, call);
-    if (!slot) {
-        ivr_mutex_unlock(&worker->lock);
-        return IVR_ENOTFOUND;
-    }
-    if (slot->state != IVR_MEDIA_SLOT_ACTIVE) {
-        ivr_mutex_unlock(&worker->lock);
-        return IVR_EBUSY;
-    }
     /* Closing also reserves CLOSING and FREE revisions before calling the
        media port outside the lock. */
     if (worker->inventory_revision > UINT64_MAX - 2u ||
         !inventory_revision_advance_locked(worker)) {
-        ivr_mutex_unlock(&worker->lock);
         return IVR_ESTATE;
     }
     slot->state = IVR_MEDIA_SLOT_CLOSING;
+    slot->last_operation_generation = operation_generation;
     while (slot->borrowed_calls > 0) {
         ivr_cond_wait(&worker->state_changed, &worker->lock);
     }
@@ -567,8 +556,41 @@ ivr_status_t ivr_worker_close_media_call(ivr_worker_t *worker,
     (void)inventory_revision_advance_locked(worker);
     memset(slot, 0, sizeof(*slot));
     ivr_cond_broadcast(&worker->state_changed);
-    ivr_mutex_unlock(&worker->lock);
     return stop_status == IVR_OK ? IVR_OK : IVR_EDETACH_UNCONFIRMED;
+}
+
+ivr_status_t ivr_worker_close_media_operation(
+    ivr_worker_t *worker, const ivr_media_operation_t *operation) {
+    uint64_t now_ms = 0u;
+    ivr_status_t status;
+    if (!worker || !operation || !call_valid(&operation->call) ||
+        operation->operation_generation == 0u) {
+        return IVR_EINVAL;
+    }
+    if (operation->deadline_ms != 0u) {
+        if (!worker->now_ms) return IVR_EINVAL;
+        now_ms = worker->now_ms(worker->now_context);
+    }
+    ivr_mutex_lock(&worker->lock);
+    ivr_media_slot_t *slot = find_slot(worker, &operation->call);
+    if (worker->draining) {
+        status = IVR_ECLOSED;
+    } else if (!slot) {
+        status = IVR_ENOTFOUND;
+    } else if (slot->state != IVR_MEDIA_SLOT_ACTIVE ||
+               slot->action_in_flight) {
+        status = IVR_EBUSY;
+    } else if ((operation->deadline_ms != 0u &&
+                now_ms > operation->deadline_ms) ||
+               operation->operation_generation <=
+                   slot->last_operation_generation) {
+        status = IVR_ESTALE;
+    } else {
+        status = close_media_slot_locked(
+            worker, slot, operation->operation_generation);
+    }
+    ivr_mutex_unlock(&worker->lock);
+    return status;
 }
 
 ivr_status_t ivr_worker_publish_event_copy(ivr_worker_t *worker,
@@ -729,74 +751,32 @@ ivr_status_t ivr_worker_query_inventory(
 }
 
 ivr_status_t ivr_worker_begin_drain(ivr_worker_t *worker) {
-    ivr_call_ref_t call;
-    char tenant_id[IVR_MEDIA_ID_CAPACITY];
-    char provider_session_id[IVR_MEDIA_ID_CAPACITY];
-    char dialog_id[IVR_MEDIA_ID_CAPACITY];
-    char room_id[IVR_MEDIA_ID_CAPACITY];
-    char call_id[IVR_MEDIA_ID_CAPACITY];
     ivr_status_t result = IVR_OK;
-    uint32_t index;
+    if (!worker) return IVR_EINVAL;
 
-    if (!worker) {
-        return IVR_EINVAL;
-    }
     ivr_mutex_lock(&worker->lock);
     worker->draining = 1;
     worker->started = 0;
-    ivr_mutex_unlock(&worker->lock);
-
     for (;;) {
-        int found = 0;
-        ivr_mutex_lock(&worker->lock);
-        for (index = 0; index < worker->slot_count; ++index) {
-            if (worker->slots[index].state == IVR_MEDIA_SLOT_OPENING ||
-                worker->slots[index].state == IVR_MEDIA_SLOT_CLOSING) {
-                ivr_cond_wait(&worker->state_changed, &worker->lock);
-                found = -1;
-                break;
-            }
-            if (worker->slots[index].state == IVR_MEDIA_SLOT_ACTIVE) {
-                snprintf(tenant_id, sizeof(tenant_id), "%s",
-                         worker->slots[index].tenant_id);
-                snprintf(provider_session_id, sizeof(provider_session_id),
-                         "%s", worker->slots[index].provider_session_id);
-                snprintf(dialog_id, sizeof(dialog_id), "%s",
-                         worker->slots[index].dialog_id);
-                snprintf(room_id, sizeof(room_id), "%s",
-                         worker->slots[index].room_id);
-                snprintf(call_id, sizeof(call_id), "%s",
-                         worker->slots[index].call_id);
-                memset(&call, 0, sizeof(call));
-                call.tenant_id.data = tenant_id[0] ? tenant_id : NULL;
-                call.tenant_id.size = strlen(tenant_id);
-                call.provider_session_id.data = provider_session_id;
-                call.provider_session_id.size =
-                    strlen(provider_session_id);
-                call.dialog_id.data = dialog_id;
-                call.dialog_id.size = strlen(dialog_id);
-                call.room_id.data = room_id;
-                call.room_id.size = strlen(room_id);
-                call.call_id.data = call_id;
-                call.call_id.size = strlen(call_id);
-                call.call_generation = worker->slots[index].call_generation;
-                call.expected_room_version =
-                    worker->slots[index].expected_room_version;
-                found = 1;
+        ivr_media_slot_t *slot = NULL;
+        for (uint32_t index = 0u; index < worker->slot_count; ++index) {
+            if (worker->slots[index].state != IVR_MEDIA_SLOT_FREE) {
+                slot = &worker->slots[index];
                 break;
             }
         }
-        ivr_mutex_unlock(&worker->lock);
-        if (found == 0) {
-            break;
+        if (!slot) break;
+        if (slot->state != IVR_MEDIA_SLOT_ACTIVE) {
+            ivr_cond_wait(&worker->state_changed, &worker->lock);
+            continue;
         }
-        if (found > 0) {
-            ivr_status_t status = ivr_worker_close_media_call(worker, &call);
-            if (status != IVR_OK && result == IVR_OK) {
-                result = status;
-            }
-        }
+        /* Drain is an owner lifecycle transition, not a wire command. */
+        ivr_status_t status = close_media_slot_locked(
+            worker, slot, slot->last_operation_generation);
+        if (status != IVR_OK && result == IVR_OK) result = status;
+        if (status == IVR_ESTATE) break;
     }
+    ivr_mutex_unlock(&worker->lock);
     return result;
 }
 
