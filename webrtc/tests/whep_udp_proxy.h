@@ -11,6 +11,9 @@ rtc_whep_proxy_t *rtc_whep_proxy_create(void);
 uint16_t rtc_whep_proxy_port(const rtc_whep_proxy_t *proxy);
 int rtc_whep_proxy_start(rtc_whep_proxy_t *proxy, uint16_t receiver_port,
     uint16_t sender_port);
+/* Change the delay for newly received datagrams without changing the
+ * selected endpoints. Packets already queued retain their due times. */
+void rtc_whep_proxy_set_delay(rtc_whep_proxy_t *proxy, unsigned one_way_ms);
 unsigned rtc_whep_proxy_nacks(const rtc_whep_proxy_t *proxy);
 int rtc_whep_proxy_failed(const rtc_whep_proxy_t *proxy);
 void rtc_whep_proxy_destroy(rtc_whep_proxy_t *proxy);
