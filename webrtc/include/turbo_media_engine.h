@@ -501,6 +501,14 @@ TURBO_MEDIA_API int turbo_media_track_playout_synchronized(const turbo_media_tra
 TURBO_MEDIA_API int turbo_media_track_playout_phase_error_ms(
     const turbo_media_track_t *track, int64_t *error_ms);
 
+/* Receive/poll owner only: latest two-point RTP rate relative to nominal
+ * clock in parts per million (positive = faster). Based on authenticated
+ * SR pairs, not packet arrival or a verified physical oscillator.
+ * Returns 0 on success, -1 when unavailable; output untouched on failure.
+ * Does not require a CNAME group and never changes delivery deadlines. */
+TURBO_MEDIA_API int turbo_media_track_sender_rate_error_ppm(
+    const turbo_media_track_t *track, double *ppm);
+
 /**
  * Get track type
  */

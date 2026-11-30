@@ -59,6 +59,8 @@ typedef struct jitter_buffer_s {
   uint8_t cname[255];
   size_t cname_len;
   int has_sr;
+  int has_sr_rate;
+  double sr_rate_error_ppm;
 
   /* Initial group alignment is a bounded, nonnegative hold in addition
    * to the configured delay. Keep it stable while membership is stable;
@@ -117,6 +119,15 @@ TURBO_MEDIA_API int jitter_buffer_record_sender_report(jitter_buffer_t *jb,
     uint32_t ssrc, uint64_t ntp, uint32_t timestamp);
 TURBO_MEDIA_API int jitter_buffer_record_cname(jitter_buffer_t *jb,
     uint32_t ssrc, const char *cname, size_t cname_len);
+
+/* Latest two-point SR rate observation, relative to nominal RTP clock
+ * (positive = faster). Requires two accepted nonzero reports with a
+ * forward RTP interval and nominal span below half-modulus; assumes
+ * actual forward motion is below half a cycle. No group membership,
+ * arrival clock or queue retiming is required.
+ * Returns 0 on success, -1 when unavailable; output untouched on failure. */
+TURBO_MEDIA_API int jitter_buffer_sender_rate_error_ppm(const jitter_buffer_t *jb,
+    double *ppm);
 
 /* Align all eligible same-CNAME groups of at least two active receive
  * buffers. Group formation uses their existing local RTP deadlines and

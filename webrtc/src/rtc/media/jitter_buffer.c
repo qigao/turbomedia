@@ -51,6 +51,15 @@ static void clear_sync(jitter_buffer_t *jb) {
   jb->sync_delay_ms = 0;
 }
 
+/* A new sender clock epoch cannot reuse an old rate sample or group. */
+static void clear_sender_clock(jitter_buffer_t *jb) {
+  jb->sr_timestamp = 0;
+  jb->sr_ntp = 0;
+  jb->has_sr = 0;
+  jb->has_sr_rate = 0;
+  clear_sync(jb);
+}
+
 void jitter_buffer_reset(jitter_buffer_t *jb) {
   if (!jb) return;
 
@@ -65,11 +74,8 @@ void jitter_buffer_reset(jitter_buffer_t *jb) {
   jb->reference_ticks = 0;
   jb->has_source_ssrc = 0;
   jb->source_ssrc = 0;
-  jb->sr_timestamp = 0;
-  jb->sr_ntp = 0;
-  jb->has_sr = 0;
   jb->cname_len = 0;
-  clear_sync(jb);
+  clear_sender_clock(jb);
   jb->jitter_q4 = 0;
   jb->last_transit = 0;
   jb->has_transit = 0;
@@ -143,13 +149,26 @@ int jitter_buffer_record_sender_report(jitter_buffer_t *jb, uint32_t ssrc,
     uint64_t ntp, uint32_t timestamp) {
   if (!jb || !ssrc || claim_ssrc(jb, ssrc) != 0) return -1;
   if (!ntp) {
-    jb->has_sr = 0;
-    clear_sync(jb);
+    clear_sender_clock(jb);
     return 0;
   }
   if (jb->has_sr) {
     const uint64_t advance = ntp - jb->sr_ntp;
     if (!advance || advance >= (UINT64_C(1) << 63u)) return 0;
+
+    /* Two-point observation in the sender's own time domain. Do not
+     * infer a wrap count beyond the forward RTP half-range. An unusable
+     * new interval invalidates the old rate observation but still
+     * supplies the latest admitted SR mapping. */
+    int64_t ticks;
+    const double expected = ((double)advance / 4294967296.0) * (double)jb->clock_rate;
+    jb->has_sr_rate = 0;
+    if (expected < 2147483648.0 &&
+        rtp_timestamp_delta(timestamp, jb->sr_timestamp, &ticks) == 0 &&
+        ticks > 0) {
+      jb->sr_rate_error_ppm = ((double)ticks - expected) * 1000000.0 / expected;
+      jb->has_sr_rate = 1;
+    }
   }
   jb->sr_ntp = ntp;
   jb->sr_timestamp = timestamp;
@@ -165,12 +184,17 @@ int jitter_buffer_record_cname(jitter_buffer_t *jb, uint32_t ssrc,
   if (jb->cname_len == cname_len && memcmp(jb->cname, cname, cname_len) == 0)
     return 0;
   if (jb->cname_len) {
-    /* A changed synchronization identity requires a fresh SR. */
-    jb->has_sr = 0;
-    clear_sync(jb);
+    /* A changed synchronization identity requires a fresh SR pair. */
+    clear_sender_clock(jb);
   }
   memcpy(jb->cname, cname, cname_len);
   jb->cname_len = cname_len;
+  return 0;
+}
+
+int jitter_buffer_sender_rate_error_ppm(const jitter_buffer_t *jb, double *ppm) {
+  if (!jb || !ppm || !jb->has_sr_rate) return -1;
+  *ppm = jb->sr_rate_error_ppm;
   return 0;
 }
 
