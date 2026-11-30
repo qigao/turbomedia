@@ -50,6 +50,24 @@ typedef struct jitter_buffer_s {
   uint32_t reference_timestamp;
   int64_t reference_ticks;
 
+  /* Authenticated receive identity and latest SR. A CNAME is counted
+   * bytes; only an explicit matching CNAME creates a sync group. */
+  uint32_t source_ssrc;
+  int has_source_ssrc;
+  uint32_t sr_timestamp;
+  uint64_t sr_ntp;
+  uint8_t cname[255];
+  size_t cname_len;
+  int has_sr;
+
+  /* Initial group alignment is a bounded, nonnegative hold in addition
+   * to the configured delay. Keep it stable while membership is stable;
+   * later reports do not silently retime a running group. */
+  size_t sync_members;
+  uint64_t sync_ntp;
+  int64_t sync_local_ms;
+  uint32_t sync_delay_ms;
+
   /* Configured delay and RFC 3550 interarrival jitter (Q4 ticks).
    * The estimate is observational; it does not automatically retime media. */
   uint32_t target_delay_ms;
@@ -91,6 +109,22 @@ TURBO_MEDIA_API void jitter_buffer_destroy(jitter_buffer_t *jb);
  * Reset jitter buffer state
  */
 TURBO_MEDIA_API void jitter_buffer_reset(jitter_buffer_t *jb);
+
+/* Supply authenticated control information for the actual receive SSRC.
+ * These functions run on the same owner as put/get. A zero SR NTP means
+ * the sender has no usable clock. New CNAME invalidates a prior binding. */
+TURBO_MEDIA_API int jitter_buffer_record_sender_report(jitter_buffer_t *jb,
+    uint32_t ssrc, uint64_t ntp, uint32_t timestamp);
+TURBO_MEDIA_API int jitter_buffer_record_cname(jitter_buffer_t *jb,
+    uint32_t ssrc, const char *cname, size_t cname_len);
+
+/* Align all eligible same-CNAME groups of at least two active receive
+ * buffers. Group formation uses their existing local RTP deadlines and
+ * SR maps; no track is accelerated, and total delay must fit its maximum.
+ * Groups with unavailable/conflicting clocks remain explicitly local.
+ * Returns the number of currently synchronized tracks. */
+TURBO_MEDIA_API size_t jitter_buffer_synchronize(jitter_buffer_t *const *buffers,
+    size_t count);
 
 /**
  * Insert packet into jitter buffer

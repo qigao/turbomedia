@@ -489,6 +489,11 @@ TURBO_MEDIA_API void turbo_media_track_get_stats(turbo_media_track_t *track, tur
  */
 TURBO_MEDIA_API turbo_media_state_t turbo_media_track_get_state(turbo_media_track_t *track);
 
+/* Read on the media receive/poll owner. True only when the track has
+ * joined an authenticated SR/CNAME playout group. This describes initial
+ * packet delivery alignment, not a device presentation guarantee. */
+TURBO_MEDIA_API int turbo_media_track_playout_synchronized(const turbo_media_track_t *track);
+
 /**
  * Get track type
  */
