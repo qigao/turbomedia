@@ -225,7 +225,7 @@ static void test_media_rejects_unprotected_rtp_send(void) {
   check_not_null(track);
   check_equal((int)(turbo_media_track_start(track)), (int)(0));
 
-  check_equal((int)(turbo_media_track_send_rtp_packet(track, rtp_packet, sizeof(rtp_packet))), (int)(-1));
+  check_equal((int)(turbo_media_track_send_rtp_packet(track, rtp_packet, sizeof(rtp_packet), NULL)), (int)(-1));
   check_equal((int)(send_count), (int)(0));
 
   turbo_media_destroy(media);

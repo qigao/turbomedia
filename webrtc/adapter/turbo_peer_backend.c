@@ -388,7 +388,8 @@ static int rtc_backend_add_send_track(
         peer, info, &negotiated_codec, &media_index);
     if (!media || !negotiated_codec || media_index < 0 ||
         negotiated_codec->payload_type < 0 ||
-        negotiated_codec->payload_type > 127) {
+        negotiated_codec->payload_type > 127 ||
+        info->clock_rate <= 0 || negotiated_codec->clock_rate != info->clock_rate) {
         return -1;
     }
 
@@ -515,7 +516,7 @@ static int rtc_backend_start_track(
 static int rtc_backend_send_rtp(
     turbo_media_webrtc_backend_track_t *track,
     uint8_t *packet,
-    size_t packet_len) {
+    size_t packet_len, uint64_t sender_ntp, int has_sender_ntp) {
     if (!track || !track->active || track->remote || !track->media_track ||
         !packet || packet_len < 12u || packet_len > track->peer->max_rtp_packet_bytes ||
         track->peer->failed || (packet[0] >> 6u) != 2u ||
@@ -528,8 +529,11 @@ static int rtc_backend_send_rtp(
      * The canonical RTP send function owns parsing, SSRC, sequence and SRTP,
      * and must still preserve explicit PT for its other raw-RTP callers. */
     packet[1] = (uint8_t)((packet[1] & 0x80u) | (uint8_t)track->info.payload_type);
+    const turbo_media_rtp_sender_clock_t clock = {
+        .sender_ntp = sender_ntp, .has_sender_ntp = has_sender_ntp
+    };
     return turbo_media_track_send_rtp_packet(
-        track->media_track, packet, packet_len);
+        track->media_track, packet, packet_len, &clock);
 }
 
 static int rtc_backend_pump(turbo_media_webrtc_backend_peer_t *peer) {

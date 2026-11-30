@@ -1096,7 +1096,8 @@ static void on_sfu_packet(void *user_data, const uint8_t *packet, size_t len) {
         return;
     }
 
-    turbo_media_track_send_rtp_packet(relay_track->track, packet, len);
+    const turbo_media_rtp_sender_clock_t clock = {0};
+    turbo_media_track_send_rtp_packet(relay_track->track, packet, len, &clock);
     sync_mutex_unlock(&session->mutex);
 }
 

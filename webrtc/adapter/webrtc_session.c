@@ -20,6 +20,8 @@ typedef struct {
     turbo_media_webrtc_backend_track_t *track;
     uint8_t *data;
     size_t size;
+    uint64_t sender_ntp;
+    int has_sender_ntp;
 } rtc_send_packet_t;
 
 typedef struct {
@@ -215,7 +217,10 @@ static int rtc_enqueue_player_packet(const turbo_media_frame_t *frame, void *use
     }
     memcpy(copy, frame->data, frame->size);
     const size_t tail = (session->send_head + session->send_count) % session->send_capacity;
-    session->send_queue[tail] = (rtc_send_packet_t){binding->track, copy, frame->size};
+    session->send_queue[tail] = (rtc_send_packet_t){
+        .track = binding->track, .data = copy, .size = frame->size,
+        .sender_ntp = frame->sender_ntp, .has_sender_ntp = frame->has_sender_ntp
+    };
     ++session->send_count;
     session->send_bytes += frame->size;
     sync_mutex_unlock(&session->send_mutex);
@@ -260,7 +265,8 @@ static int rtc_drain_player_packets(turbo_media_webrtc_session_t *session) {
         --session->send_count;
         sync_mutex_unlock(&session->send_mutex);
 
-        int rc = session->backend->send_rtp(packet.track, packet.data, packet.size);
+        int rc = session->backend->send_rtp(packet.track, packet.data, packet.size,
+            packet.sender_ntp, packet.has_sender_ntp);
         free(packet.data);
         sync_mutex_lock(&session->send_mutex);
         session->send_bytes -= packet.size;

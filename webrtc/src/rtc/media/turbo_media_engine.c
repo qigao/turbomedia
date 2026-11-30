@@ -42,6 +42,13 @@ struct turbo_media_track_s {
 
   /* RTP/SRTP */
   rtp_session_t *rtp_session;
+  /* Only the send owner updates the relay clock, with the exact packet
+   * admitted to transport. An unanchored relay is not a local clock. */
+  uint32_t rtp_clock_rate;
+  int relaying_rtp;
+  turbo_media_rtp_sender_clock_t relay_clock;
+  uint32_t relay_clock_timestamp;
+  uint64_t relay_clock_sent_ms;
   srtp_session_t *srtp_send_session;
   srtp_session_t *srtp_recv_session;
 
@@ -542,6 +549,28 @@ turbo_media_track_t *turbo_media_get_track(turbo_media_context_t *ctx, int index
   return ctx->tracks[index];
 }
 
+/* Reconstruct the report in the outgoing RTP session's SSRC/sequence
+ * namespace. Advance both sides of the source anchor by the same elapsed
+ * sampling interval. Never pair a relayed RTP tick with local realtime. */
+static void media_apply_relay_clock(const turbo_media_track_t *track,
+                                    uint64_t now, rtcp_sr_t *sr) {
+  if (!track->relaying_rtp) return;
+  sr->ntp_sec = 0;
+  sr->ntp_frac = 0;
+  if (!track->relay_clock.has_sender_ntp) return;
+  const uint64_t elapsed = now - track->relay_clock_sent_ms;
+  const uint64_t seconds = elapsed / 1000u;
+  const uint32_t fractional_ticks = (uint32_t)(
+      (elapsed % 1000u) * track->rtp_clock_rate / 1000u);
+  const uint64_t offset = (seconds << 32u) +
+      ((uint64_t)fractional_ticks << 32u) / track->rtp_clock_rate;
+  const uint64_t ntp = track->relay_clock.sender_ntp + offset;
+  sr->ntp_sec = (uint32_t)(ntp >> 32u);
+  sr->ntp_frac = (uint32_t)ntp;
+  sr->rtp_ts = track->relay_clock_timestamp +
+      (uint32_t)seconds * track->rtp_clock_rate + fractional_ticks;
+}
+
 /* Send RTCP reports for all tracks */
 static void send_rtcp_reports(turbo_media_context_t *ctx, uint64_t now) {
   uint8_t buf[RTP_MAX_PACKET];
@@ -557,6 +586,7 @@ static void send_rtcp_reports(turbo_media_context_t *ctx, uint64_t now) {
       /* Build Sender Report */
       rtcp_sr_t sr;
       rtp_session_build_sr(track->rtp_session, &sr);
+      media_apply_relay_clock(track, now, &sr);
 
       /* Collect report blocks for what we are receiving */
       rtcp_rr_block_t blocks[31];
@@ -1277,6 +1307,7 @@ turbo_media_track_t *turbo_media_add_track(turbo_media_context_t *ctx,
                                   .is_audio = (config->type == TURBO_RTC_MEDIA_TRACK_AUDIO)};
   track->rtp_session = rtp_session_create(&rtp_cfg);
   if (!track->rtp_session) goto fail;
+  track->rtp_clock_rate = rtp_cfg.clock_rate;
 
   /* Create TWCC tracker for send tracks */
   if (config->direction & TURBO_MEDIA_DIRECTION_SENDONLY) {
@@ -1883,6 +1914,7 @@ int turbo_media_track_send_frame(turbo_media_track_t *track, const uint8_t *data
     }
 
     turbo_dc_peer_send_transport_data(track->ctx->peer, rtp_buf, (size_t)rtp_len);
+    track->relaying_rtp = 0;
 
     track->stats.packets_sent++;
     track->stats.bytes_sent += rtp_len;
@@ -1930,7 +1962,7 @@ int turbo_media_track_send_speech_frame(turbo_media_track_t *track,
 }
 
 int turbo_media_track_send_rtp_packet(turbo_media_track_t *track, const uint8_t *packet,
-                                      size_t len) {
+    size_t len, const turbo_media_rtp_sender_clock_t *source_clock) {
   rtp_packet_t incoming;
   rtp_packet_t outgoing;
   uint8_t rtp_buf[RTP_MAX_PACKET + SRTP_MAX_TRAILER_LEN];
@@ -1976,6 +2008,12 @@ int turbo_media_track_send_rtp_packet(turbo_media_track_t *track, const uint8_t 
   }
 
   turbo_dc_peer_send_transport_data(track->ctx->peer, rtp_buf, (size_t)rtp_len);
+  track->relaying_rtp = source_clock != NULL;
+  if (source_clock) {
+    track->relay_clock = *source_clock;
+    track->relay_clock_timestamp = outgoing.header.timestamp;
+    track->relay_clock_sent_ms = get_time_ms();
+  }
   track->stats.packets_sent++;
   track->stats.bytes_sent += (uint64_t)rtp_len;
 

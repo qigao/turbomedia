@@ -447,12 +447,18 @@ TURBO_MEDIA_API int turbo_media_track_send_speech_frame(turbo_media_track_t *tra
  * @param track     Active send track
  * that owns the egress RTP/SRTP state
  * @param packet    Input plaintext RTP packet
- * @param len
- * Packet length
+ * @param len Packet length
+ * @param source_clock NULL for locally originated raw RTP; non-NULL for
+ * forwarded media, with explicit validity of the upstream sender clock.
  * @return          0 on success, -1 on error
  */
+typedef struct {
+  uint64_t sender_ntp;
+  int has_sender_ntp;
+} turbo_media_rtp_sender_clock_t;
+
 TURBO_MEDIA_API int turbo_media_track_send_rtp_packet(turbo_media_track_t *track, const uint8_t *packet,
-                                                size_t len);
+    size_t len, const turbo_media_rtp_sender_clock_t *source_clock);
 
 /**
  * Request keyframe (for video tracks)
