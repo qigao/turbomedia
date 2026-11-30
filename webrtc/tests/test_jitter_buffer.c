@@ -4,6 +4,7 @@
 #include "jitter_buffer.h"
 #include "tinytest.h"
 #include "turbo_rtp.h"
+#include "turbo_nack.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -197,8 +198,9 @@ void test_jitter_buffer_late_packet(void) {
   check_equal(ts, start);
   check_equal(jitter_buffer_get(jb, out, sizeof(out), &len, &ts, 1069), 0);
   check_equal(jb->packets_lost, 0u);
-  check_equal(jitter_buffer_get_missing(jb, missing, 4), 1);
+  check_equal(jitter_buffer_get_missing(jb, missing, 4, 1069u, 0u), 1);
   check_equal(missing[0], 65535u);
+  check_equal(jitter_buffer_get_missing(jb, missing, 4, 1069u, 21u), 0);
 
   /* A repaired packet is already due, not delayed by another full
    * arrival-based buffer interval. Both sequence and timestamp wrap. */
@@ -212,14 +214,15 @@ void test_jitter_buffer_late_packet(void) {
 
   check_equal(jitter_buffer_put(jb, &next, 1091), 0);
   check_equal(jitter_buffer_get(jb, out, sizeof(out), &len, &ts, 1129), 0);
-  check_equal(jitter_buffer_get_missing(jb, missing, 4), 1);
+  check_equal(jitter_buffer_get_missing(jb, missing, 4, 1129u, 0u), 1);
   check_equal(missing[0], 1u);
+  check_equal(jitter_buffer_get_missing(jb, missing, 4, 1129u, 1u), 0);
   check_equal(jitter_buffer_get(jb, out, sizeof(out), &len, &ts, 1130), 1);
   check_equal(ts, start + 3840u);
   check_equal(jb->packets_lost, 1u);
   check_equal(jitter_buffer_put(jb, &late, 1131), -1);
   check_equal(jb->packets_late, 1u);
-  check_equal(jitter_buffer_get_missing(jb, missing, 4), 0);
+  check_equal(jitter_buffer_get_missing(jb, missing, 4, 1131u, 0u), 0);
   check_true(jitter_buffer_is_empty(jb));
   jitter_buffer_destroy(jb);
 }
@@ -781,28 +784,57 @@ void test_jitter_buffer_set_delay_bounds(void) {
  * ============================================================================= */
 
 void test_jitter_buffer_get_missing(void) {
-  jitter_buffer_t *jb = jitter_buffer_create(48000, 0, 1500);
+  jitter_buffer_t *jb = jitter_buffer_create(48000, 50, 1500);
   check_not_null(jb);
-
+  if (!jb) return;
   uint8_t payload[] = {0x01};
+  rtp_packet_t first = make_packet(65534u, 960u, payload, 1);
+  rtp_packet_t middle = make_packet(0u, 2880u, payload, 1);
+  rtp_packet_t last = make_packet(20u, 4800u, payload, 1);
+  check_equal(jitter_buffer_put(jb, &first, 0u), 0);
+  check_equal(jitter_buffer_put(jb, &middle, 20u), 0);
+  check_equal(jitter_buffer_put(jb, &last, 40u), 0);
 
-  /* Insert packets with gaps: 100, 102, 104 (missing 101, 103) */
-  rtp_packet_t pkt100 = make_packet(100, 960, payload, 1);
-  rtp_packet_t pkt102 = make_packet(102, 2880, payload, 1);
-  rtp_packet_t pkt104 = make_packet(104, 4800, payload, 1);
+  /* The first gap expires at 90 ms, the second at 130 ms. The
+   * following packet's deadline, not the newest packet's, bounds each. */
+  uint16_t missing[32];
+  int count = jitter_buffer_get_missing(jb, missing, 32, 40u, 49u);
+  check_equal(count, 20);
+  check_equal(missing[0], 65535u);
+  check_equal(missing[1], 1u);
+  check_equal(missing[19], 19u);
+  uint8_t wire[256];
+  size_t wire_len = sizeof(wire);
+  uint16_t decoded[32];
+  int decoded_count = 0;
+  uint32_t sender = 0, media = 0;
+  check_equal(nack_build_rtcp(1u, 2u, missing, count, wire, &wire_len), 0);
+  check_equal(nack_parse_rtcp(wire, wire_len, &sender, &media,
+      decoded, &decoded_count, 32), 0);
+  check_equal(sender, 1u);
+  check_equal(media, 2u);
+  check_equal(decoded_count, count);
+  for (int i = 0; i < count; ++i) check_equal(decoded[i], missing[i]);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 40u, 50u), 19);
+  check_equal(missing[0], 1u);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 40u, 90u), 0);
 
-  jitter_buffer_put(jb, &pkt100, 0);
-  jitter_buffer_put(jb, &pkt102, 20);
-  jitter_buffer_put(jb, &pkt104, 40);
-
-  /* Get missing sequence numbers */
-  uint16_t missing[16];
-  int count = jitter_buffer_get_missing(jb, missing, 16);
-
-  check_equal((int)(count), (int)(2));
-  check_equal((uint16_t)(missing[0]), (uint16_t)(101));
-  check_equal((uint16_t)(missing[1]), (uint16_t)(103));
-
+  /* The applied adaptive margin moves the very same expiry used by
+   * packet retirement. Unknown RTT never makes an expired gap eligible. */
+  jb->adaptive_delay_ms = 10u;
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 40u, 50u), 20);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 140u, 0u), 0);
+  uint8_t out[16];
+  size_t len;
+  uint32_t ts;
+  check_equal(jitter_buffer_get(jb, out, sizeof(out), &len, &ts, 140u), 1);
+  check_equal(ts, 960u);
+  check_equal(jitter_buffer_get(jb, out, sizeof(out), &len, &ts, 140u), 1);
+  check_equal(ts, 2880u);
+  check_equal(jitter_buffer_get(jb, out, sizeof(out), &len, &ts, 140u), 1);
+  check_equal(ts, 4800u);
+  check_equal(jb->packets_lost, 20u);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 140u, 0u), 0);
   jitter_buffer_destroy(jb);
 }
 

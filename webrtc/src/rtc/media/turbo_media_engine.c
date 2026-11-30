@@ -781,41 +781,24 @@ static void process_jitter_buffers(turbo_media_context_t *ctx, uint64_t now) {
 static void send_nack_for_track(turbo_media_track_t *track, turbo_media_context_t *ctx,
                                 uint64_t now) {
   uint16_t missing[16];
-  int missing_count = jitter_buffer_get_missing(track->jitter, missing, 16);
-  if (missing_count > 0) {
-    uint8_t nack_buf[RTP_MAX_PACKET];
-    rtcp_compound_t rtcp;
-    rtcp_compound_init(&rtcp, nack_buf, sizeof(nack_buf));
-
-    uint32_t our_ssrc = 0;
-    for (int j = 0; j < ctx->track_count; j++) {
-      if (ctx->tracks[j]->direction & TURBO_MEDIA_DIRECTION_SENDONLY) {
-        our_ssrc = rtp_session_get_ssrc(ctx->tracks[j]->rtp_session);
-        break;
-      }
-    }
-
-    uint32_t remote_ssrc = rtp_session_get_remote_ssrc(track->rtp_session);
-
-    /* Group missing into PID/BLP */
-    uint16_t pid = missing[0];
-    uint16_t blp = 0;
-    for (int j = 1; j < missing_count; j++) {
-      int diff = missing[j] - pid - 1;
-      if (diff >= 0 && diff < 16) {
-        blp |= (1 << diff);
-      }
-    }
-
-    rtcp_compound_add_nack(&rtcp, our_ssrc, remote_ssrc, pid, blp);
-    size_t nack_len = rtcp_compound_finish(&rtcp);
-
-    if (nack_len > 0) {
-      if (media_srtcp_protect(ctx, nack_buf, &nack_len, sizeof(nack_buf)) < 0) return;
-      turbo_dc_peer_send_transport_data(ctx->peer, nack_buf, nack_len);
-    }
-    track->last_nack_time = now;
-  }
+  /* No qualified receive-path RTT exists yet. RR's DLSR is remote
+   * report delay, and the current TWCC metric is not a round trip.
+   * Zero requests deadline-only admission, not a measured zero RTT. */
+  const int missing_count = jitter_buffer_get_missing(track->jitter, missing, 16, now, 0u);
+  if (missing_count == 0) return;
+  const uint32_t our_ssrc = rtp_session_get_ssrc(track->rtp_session);
+  const uint32_t remote_ssrc = rtp_session_get_remote_ssrc(track->rtp_session);
+  if (!remote_ssrc) return;
+  uint8_t nack_buf[RTP_MAX_PACKET + SRTP_MAX_TRAILER_LEN];
+  size_t nack_len = RTP_MAX_PACKET;
+  /* Use the existing canonical RFC 4585 encoder for all eligible
+   * gaps, including disjoint PID/BLP blocks and sequence wrap. */
+  if (nack_build_rtcp(our_ssrc, remote_ssrc, missing, missing_count,
+        nack_buf, &nack_len) != 0 ||
+      media_srtcp_protect(ctx, nack_buf, &nack_len, sizeof(nack_buf)) < 0)
+    return;
+  turbo_dc_peer_send_transport_data(ctx->peer, nack_buf, nack_len);
+  track->last_nack_time = now;
 }
 
 int turbo_media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size_t len) {

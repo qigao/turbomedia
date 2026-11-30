@@ -652,23 +652,27 @@ int jitter_buffer_get_count(const jitter_buffer_t *jb) {
 
 int jitter_buffer_is_empty(const jitter_buffer_t *jb) { return jitter_buffer_get_count(jb) == 0; }
 
-int jitter_buffer_get_missing(jitter_buffer_t *jb, uint16_t *missing, int max_count) {
-  if (!jb || !missing || !jb->initialized || max_count <= 0) return 0;
-  int last = 0;
-  for (int i = JITTER_BUFFER_SIZE / 2 - 1; i > 0; --i) {
-    const uint16_t seq = (uint16_t)(jb->next_seq_out + i);
-    const jitter_slot_t *slot = &jb->slots[seq & JITTER_BUFFER_MASK];
-    if (slot->valid && slot->sequence == seq) {
-      last = i;
-      break;
-    }
-  }
+int jitter_buffer_get_missing(jitter_buffer_t *jb, uint16_t *missing, int max_count,
+    uint64_t now_ms, uint32_t repair_ms) {
+  if (!jb || !missing || !jb->initialized || max_count <= 0 ||
+      now_ms > UINT64_MAX - repair_ms) return 0;
+  const uint64_t arrival_ms = now_ms + repair_ms;
   int count = 0;
-  for (int i = 0; i < last && count < max_count; ++i) {
+  unsigned first = 0;
+  /* Each gap retires no later than its following queued packet's
+   * deadline. Its own missing timestamp is unknown: do not invent
+   * one or use a later, unrelated packet to extend its lifetime. */
+  for (unsigned i = 0; i < JITTER_BUFFER_SIZE / 2u && count < max_count; ++i) {
     const uint16_t seq = (uint16_t)(jb->next_seq_out + i);
     const jitter_slot_t *slot = &jb->slots[seq & JITTER_BUFFER_MASK];
-    if (!slot->valid || slot->sequence != seq)
-      missing[count++] = seq;
+    if (!slot->valid || slot->sequence != seq) continue;
+    int64_t position;
+    if (first < i && timestamp_position(jb, slot->timestamp, &position) == 0 &&
+        !timestamp_due(jb, position, arrival_ms)) {
+      for (unsigned j = first; j < i && count < max_count; ++j)
+        missing[count++] = (uint16_t)(jb->next_seq_out + j);
+    }
+    first = i + 1u;
   }
   return count;
 }
