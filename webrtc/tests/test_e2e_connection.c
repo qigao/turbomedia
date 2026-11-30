@@ -558,7 +558,7 @@ void test_e2e_p2p_connection(void) {
         rc = turbo_media_track_start(track);
         check_equal(rc, 0);
         if (rc != 0) return;
-        check_equal((int)(turbo_media_track_send_rtp_packet(track, rtp_packet, sizeof(rtp_packet))), (int)(0));
+        check_equal((int)(turbo_media_track_send_rtp_packet(track, rtp_packet, sizeof(rtp_packet), NULL)), (int)(0));
     }
 }
 
