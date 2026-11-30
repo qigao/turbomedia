@@ -101,6 +101,11 @@ typedef struct {
    transitions. */
 typedef struct {
     void *context;
+    /* Borrowed immutable result; IVR_OK means copied/accepted exactly once.
+       Any non-OK must mean no acceptance. The adapter retains the same
+       result in its bounded route and retries only observer delivery on
+       poll, outside seq_lock, with at most one delivery in flight per route.
+       A callback must not reenter adapter destruction. */
     ivr_status_t (*on_media_result)(
         void *context, const ivr_media_command_result_t *result);
     ivr_status_t (*on_media_event)(void *context,
@@ -180,7 +185,8 @@ typedef struct {
     uint32_t assignments;
     uint32_t assignment_capacity;
     uint32_t assignment_high_water;
-    uint32_t dialogs;
+    uint32_t dialogs; /* occupied routes, including retained retired results */
+    uint32_t pending_media_results;
     uint32_t dialog_capacity;
     uint32_t dialog_high_water;
     uint64_t lease_expired_total;
@@ -197,6 +203,9 @@ ivr_status_t ivr_control_adapter_create(turbo_room_service_t *service,
                                     ivr_control_adapter_t **out_adapter);
 ivr_status_t ivr_control_adapter_start(ivr_control_adapter_t *adapter);
 ivr_status_t ivr_control_adapter_stop(ivr_control_adapter_t *adapter);
+/* Stop ingress first. If an authenticated result is still retained, return
+   EBUSY without destroying the adapter. The owner must settle the observer
+   and poll before destruction. External callers must quiesce before destroy. */
 ivr_status_t ivr_control_adapter_destroy(ivr_control_adapter_t *adapter);
 
 /* Apply one decoded IVR command to the authoritative aggregate and fill the
