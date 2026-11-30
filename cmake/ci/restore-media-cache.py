@@ -76,9 +76,9 @@ if (manifest["schema"] != 1 or manifest["repository"] != REPO or manifest["tag"]
         or manifest["product_source"] != LOCK["product_source"]
         or str(manifest["ci"]["runId"]) != LOCK["producer"]):
     raise ValueError("Media supplement was not produced from the selected infrastructure and recipes")
-producer = api(f"repos/{REPO}/actions/runs/{manifest['ci']['runId']}")
-if producer["head_sha"] != manifest["source_sha"] or producer["conclusion"] != "success":
-    raise ValueError("Media supplement requires a successful exact-source producer workflow")
+# Producer qualification belongs to publication. The pinned manifest records
+# its exact run identity; restoring released assets must not depend on the
+# retention or availability of historical GitHub Actions run metadata.
 profiles = manifest["profiles"]
 if len(profiles) != 7 or len({p["triplet"] for p in profiles}) != 7:
     raise ValueError("Media release lacks the complete seven-platform qualification")
