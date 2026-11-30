@@ -7,7 +7,6 @@
 #include <string.h>
 
 #define TURBO_MEDIA_WEBRTC_MAX_TRACKS 8
-#define TURBO_MEDIA_WEBRTC_RTP_HEADER_SIZE 12
 
 enum {
     RTC_DEFAULT_SEND_CAPACITY = 256,
@@ -68,137 +67,6 @@ static int rtc_backend_valid(const turbo_media_webrtc_backend_ops_t *backend) {
 static int rtc_role_valid(turbo_media_webrtc_role_t role) {
     return role == TURBO_MEDIA_WEBRTC_ROLE_PUBLISHER ||
            role == TURBO_MEDIA_WEBRTC_ROLE_PLAYER;
-}
-
-static int rtc_codec_equal(const char *lhs, const char *rhs) {
-    unsigned char a;
-    unsigned char b;
-
-    if (!lhs || !rhs) return 0;
-    while (*lhs && *rhs) {
-        a = (unsigned char)*lhs++;
-        b = (unsigned char)*rhs++;
-        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + ('a' - 'A'));
-        if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + ('a' - 'A'));
-        if (a != b) return 0;
-    }
-    return *lhs == '\0' && *rhs == '\0';
-}
-
-static const uint8_t *rtc_rtp_payload(const uint8_t *packet,
-                                      size_t packet_len,
-                                      size_t *payload_len) {
-    size_t offset;
-    size_t extension_words;
-
-    if (!packet || packet_len < TURBO_MEDIA_WEBRTC_RTP_HEADER_SIZE ||
-        (packet[0] >> 6) != 2) {
-        return NULL;
-    }
-
-    offset = TURBO_MEDIA_WEBRTC_RTP_HEADER_SIZE + (size_t)(packet[0] & 0x0F) * 4;
-    if (offset > packet_len) return NULL;
-
-    if ((packet[0] & 0x10) != 0) {
-        if (packet_len - offset < 4) return NULL;
-        extension_words = ((size_t)packet[offset + 2] << 8) | packet[offset + 3];
-        if (extension_words > (SIZE_MAX - offset - 4) / 4) return NULL;
-        offset += 4 + extension_words * 4;
-        if (offset > packet_len) return NULL;
-    }
-
-    *payload_len = packet_len - offset;
-    return packet + offset;
-}
-
-static int rtc_h264_keyframe(const uint8_t *payload, size_t payload_len) {
-    uint8_t nal_type;
-    size_t offset;
-
-    if (!payload || payload_len == 0) return 0;
-    nal_type = (uint8_t)(payload[0] & 0x1F);
-    if (nal_type == 5) return 1;
-    if (nal_type == 28 && payload_len > 1) {
-        return (payload[1] & 0x80) != 0 && (payload[1] & 0x1F) == 5;
-    }
-    if (nal_type != 24) return 0;
-
-    offset = 1;
-    while (payload_len - offset >= 2) {
-        size_t nal_size = ((size_t)payload[offset] << 8) | payload[offset + 1];
-        offset += 2;
-        if (nal_size > payload_len - offset) return 0;
-        if (nal_size > 0 && (payload[offset] & 0x1F) == 5) return 1;
-        offset += nal_size;
-    }
-    return 0;
-}
-
-static int rtc_h265_keyframe(const uint8_t *payload, size_t payload_len) {
-    uint8_t nal_type;
-
-    if (!payload || payload_len < 2) return 0;
-    nal_type = (uint8_t)((payload[0] >> 1) & 0x3F);
-    if (nal_type >= 19 && nal_type <= 21) return 1;
-    if (nal_type == 49 && payload_len > 2) {
-        nal_type = (uint8_t)(payload[2] & 0x3F);
-        return (payload[2] & 0x80) != 0 && nal_type >= 19 && nal_type <= 21;
-    }
-    return 0;
-}
-
-static int rtc_vp8_keyframe(const uint8_t *payload, size_t payload_len) {
-    size_t offset = 1;
-    uint8_t descriptor;
-
-    if (!payload || payload_len < 2) return 0;
-    descriptor = payload[0];
-    if ((descriptor & 0x80) != 0) {
-        uint8_t extension;
-        if (offset >= payload_len) return 0;
-        extension = payload[offset++];
-        if ((extension & 0x80) != 0) {
-            if (offset >= payload_len) return 0;
-            if ((payload[offset++] & 0x80) != 0) {
-                if (offset >= payload_len) return 0;
-                offset++;
-            }
-        }
-        if ((extension & 0x40) != 0) {
-            if (offset >= payload_len) return 0;
-            offset++;
-        }
-        if ((extension & 0x30) != 0) {
-            if (offset >= payload_len) return 0;
-            offset++;
-        }
-    }
-    if (offset >= payload_len) return 0;
-    return (descriptor & 0x10) != 0 && (payload[offset] & 0x01) == 0;
-}
-
-static int rtc_packet_is_keyframe(const char *codec_name,
-                                  const uint8_t *packet,
-                                  size_t packet_len) {
-    const uint8_t *payload;
-    size_t payload_len;
-
-    payload = rtc_rtp_payload(packet, packet_len, &payload_len);
-    if (!payload) return 0;
-    if (rtc_codec_equal(codec_name, "h264")) {
-        return rtc_h264_keyframe(payload, payload_len);
-    }
-    if (rtc_codec_equal(codec_name, "h265") ||
-        rtc_codec_equal(codec_name, "hevc")) {
-        return rtc_h265_keyframe(payload, payload_len);
-    }
-    if (rtc_codec_equal(codec_name, "vp8")) {
-        return rtc_vp8_keyframe(payload, payload_len);
-    }
-    if (rtc_codec_equal(codec_name, "vp9")) {
-        return payload_len > 0 && (payload[0] & 0x48) == 0x08;
-    }
-    return 0;
 }
 
 static turbo_media_webrtc_track_binding_t *rtc_find_binding_by_track(
@@ -516,32 +384,16 @@ static int rtc_backend_rtp(void *user_data,
                            size_t packet_len) {
     turbo_media_webrtc_session_t *session = (turbo_media_webrtc_session_t *)user_data;
     turbo_media_webrtc_track_binding_t *binding;
-    turbo_media_frame_t frame;
-    uint32_t timestamp;
     int rc;
 
-    if (!session || session->closing || !session->protocol_session ||
-        !packet || packet_len < TURBO_MEDIA_WEBRTC_RTP_HEADER_SIZE) {
+    if (!session || session->closing || !session->protocol_session) {
         return TURBO_MEDIA_ERR_INVALID;
     }
     binding = rtc_find_binding_by_track(session, backend_track);
     if (!binding) return TURBO_MEDIA_ERR_NOT_FOUND;
 
-    timestamp = ((uint32_t)packet[4] << 24) |
-                ((uint32_t)packet[5] << 16) |
-                ((uint32_t)packet[6] << 8) |
-                packet[7];
-    memset(&frame, 0, sizeof(frame));
-    frame.track_id = binding->info.track_id;
-    frame.data = packet;
-    frame.size = packet_len;
-    frame.pts = timestamp;
-    frame.dts = timestamp;
-    frame.is_keyframe = rtc_packet_is_keyframe(
-        binding->info.codec_name, packet, packet_len);
-
-    rc = turbo_media_server_protocol_session_publish(
-        session->protocol_session, &frame);
+    rc = turbo_media_server_protocol_session_publish_rtp(
+        session->protocol_session, binding->info.track_id, packet, packet_len);
     if (rc != TURBO_MEDIA_OK) session->last_error = rc;
     return rc;
 }

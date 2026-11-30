@@ -1,5 +1,6 @@
 #include "turbo_media_server.h"
 #include "media_source_internal.h"
+#include <turbo_rtp_packet.h>
 #include <threads/threads.h>
 
 #include <stdlib.h>
@@ -43,6 +44,7 @@ typedef enum {
     RUNTIME_OPEN,
     RUNTIME_OPEN_RTMP_PLAYER,
     RUNTIME_PUBLISH,
+    RUNTIME_PUBLISH_RTP,
     RUNTIME_CLOSE
 } runtime_command_kind_t;
 
@@ -388,9 +390,105 @@ static void runtime_close_on_owner(turbo_media_protocol_session_t *session) {
     free(session);
 }
 
+static int media_rtp_codec_equal(const char *lhs, const char *rhs) {
+    unsigned char a;
+    unsigned char b;
+
+    if (!lhs || !rhs) return 0;
+    while (*lhs && *rhs) {
+        a = (unsigned char)*lhs++;
+        b = (unsigned char)*rhs++;
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + ('a' - 'A'));
+        if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + ('a' - 'A'));
+        if (a != b) return 0;
+    }
+    return *lhs == '\0' && *rhs == '\0';
+}
+
+static int media_rtp_h264_keyframe(const uint8_t *payload, size_t payload_len) {
+    uint8_t nal_type;
+    size_t offset;
+
+    if (!payload || payload_len == 0) return 0;
+    nal_type = (uint8_t)(payload[0] & 0x1F);
+    if (nal_type == 5) return 1;
+    if (nal_type == 28 && payload_len > 1) {
+        return (payload[1] & 0x80) != 0 && (payload[1] & 0x1F) == 5;
+    }
+    if (nal_type != 24) return 0;
+
+    offset = 1;
+    while (payload_len - offset >= 2) {
+        size_t nal_size = ((size_t)payload[offset] << 8) | payload[offset + 1];
+        offset += 2;
+        if (nal_size > payload_len - offset) return 0;
+        if (nal_size > 0 && (payload[offset] & 0x1F) == 5) return 1;
+        offset += nal_size;
+    }
+    return 0;
+}
+
+static int media_rtp_h265_keyframe(const uint8_t *payload, size_t payload_len) {
+    uint8_t nal_type;
+
+    if (!payload || payload_len < 2) return 0;
+    nal_type = (uint8_t)((payload[0] >> 1) & 0x3F);
+    if (nal_type >= 19 && nal_type <= 21) return 1;
+    if (nal_type == 49 && payload_len > 2) {
+        nal_type = (uint8_t)(payload[2] & 0x3F);
+        return (payload[2] & 0x80) != 0 && nal_type >= 19 && nal_type <= 21;
+    }
+    return 0;
+}
+
+static int media_rtp_vp8_keyframe(const uint8_t *payload, size_t payload_len) {
+    size_t offset = 1;
+    uint8_t descriptor;
+
+    if (!payload || payload_len < 2) return 0;
+    descriptor = payload[0];
+    if ((descriptor & 0x80) != 0) {
+        uint8_t extension;
+        if (offset >= payload_len) return 0;
+        extension = payload[offset++];
+        if ((extension & 0x80) != 0) {
+            if (offset >= payload_len) return 0;
+            if ((payload[offset++] & 0x80) != 0) {
+                if (offset >= payload_len) return 0;
+                offset++;
+            }
+        }
+        if ((extension & 0x40) != 0) {
+            if (offset >= payload_len) return 0;
+            offset++;
+        }
+        if ((extension & 0x30) != 0) {
+            if (offset >= payload_len) return 0;
+            offset++;
+        }
+    }
+    if (offset >= payload_len) return 0;
+    return (descriptor & 0x10) != 0 && (payload[offset] & 0x01) == 0;
+}
+
+static int media_rtp_is_keyframe(const char *codec_name, const rtp_packet_t *packet) {
+    const uint8_t *payload = packet->payload;
+    const size_t payload_len = packet->payload_len;
+    if (media_rtp_codec_equal(codec_name, "h264"))
+        return media_rtp_h264_keyframe(payload, payload_len);
+    if (media_rtp_codec_equal(codec_name, "h265") ||
+        media_rtp_codec_equal(codec_name, "hevc"))
+        return media_rtp_h265_keyframe(payload, payload_len);
+    if (media_rtp_codec_equal(codec_name, "vp8"))
+        return media_rtp_vp8_keyframe(payload, payload_len);
+    if (media_rtp_codec_equal(codec_name, "vp9"))
+        return payload_len > 0 && (payload[0] & 0x48) == 0x08;
+    return 0;
+}
+
 static int runtime_publish_on_owner(
     turbo_media_protocol_session_t *session,
-    const turbo_media_frame_t *frame) {
+    const turbo_media_frame_t *frame, int rtp) {
     if (!session || !frame) return TURBO_MEDIA_ERR_INVALID;
     if (session->role != TURBO_MEDIA_PROTOCOL_ROLE_PUBLISHER)
         return TURBO_MEDIA_ERR_STATE;
@@ -398,6 +496,23 @@ static int runtime_publish_on_owner(
         return TURBO_MEDIA_ERR_FULL;
     turbo_media_source_t *source = session_source(session);
     if (!source) return TURBO_MEDIA_ERR_NOT_FOUND;
+    turbo_media_frame_t normalized;
+    if (rtp) {
+        turbo_media_track_info_t track;
+        rtp_packet_t packet;
+        const int status = turbo_media_source_get_track(source, frame->track_id, &track);
+        if (status != TURBO_MEDIA_OK) return status;
+        if (track.clock_rate <= 0 || rtp_packet_parse(&packet, frame->data, frame->size) != 0)
+            return TURBO_MEDIA_ERR_INVALID;
+        normalized = (turbo_media_frame_t){
+            .track_id = frame->track_id, .data = frame->data, .size = frame->size,
+            .pts = packet.header.timestamp, .dts = packet.header.timestamp,
+            .is_keyframe = track.type == TURBO_MEDIA_TRACK_VIDEO &&
+                packet.header.payload_type == track.payload_type &&
+                media_rtp_is_keyframe(track.codec_name, &packet)
+        };
+        frame = &normalized;
+    }
     int rc = turbo_media_source_publish(source, frame);
     if (rc != TURBO_MEDIA_OK) return rc;
     sync_mutex_lock(&session->runtime->stats_mutex);
@@ -430,8 +545,10 @@ static int runtime_execute(turbo_media_server_runtime_t *runtime,
         return runtime_open_on_owner(runtime, &config, command->args.open.session);
     }
     case RUNTIME_PUBLISH:
+    case RUNTIME_PUBLISH_RTP:
         return runtime_publish_on_owner(command->args.publish.session,
-                                        command->args.publish.frame);
+                                        command->args.publish.frame,
+                                        command->kind == RUNTIME_PUBLISH_RTP);
     case RUNTIME_CLOSE:
         runtime_close_on_owner(command->args.close);
         return TURBO_MEDIA_OK;
@@ -481,6 +598,18 @@ int turbo_media_server_protocol_session_publish(
     runtime_command_t command = {
         .kind = RUNTIME_PUBLISH,
         .args.publish = {session, frame}
+    };
+    return runtime_submit(session->runtime, &command);
+}
+
+int turbo_media_server_protocol_session_publish_rtp(
+    turbo_media_protocol_session_t *session,
+    int track_id, const uint8_t *packet, size_t packet_len) {
+    if (!session) return TURBO_MEDIA_ERR_INVALID;
+    const turbo_media_frame_t frame = {.track_id = track_id, .data = packet, .size = packet_len};
+    runtime_command_t command = {
+        .kind = RUNTIME_PUBLISH_RTP,
+        .args.publish = {session, &frame}
     };
     return runtime_submit(session->runtime, &command);
 }
@@ -754,22 +883,4 @@ int turbo_media_server_rtsp_open_play(turbo_media_server_runtime_t *runtime,
                                                     replay_cached,
                                                     source_generation,
                                                     session);
-}
-
-int turbo_media_server_rtsp_publish_interleaved(turbo_media_protocol_session_t *session,
-                                                uint8_t channel,
-                                                const uint8_t *payload,
-                                                size_t payload_len,
-                                                uint32_t timestamp_ms) {
-    turbo_media_frame_t frame;
-
-    if (!payload && payload_len > 0) return TURBO_MEDIA_ERR_INVALID;
-
-    memset(&frame, 0, sizeof(frame));
-    frame.track_id = (int)channel;
-    frame.data = payload;
-    frame.size = payload_len;
-    frame.pts = timestamp_ms;
-    frame.dts = timestamp_ms;
-    return turbo_media_server_protocol_session_publish(session, &frame);
 }

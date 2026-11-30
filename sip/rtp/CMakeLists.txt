@@ -18,4 +18,4 @@ install(FILES include/rtcp-header.h include/turbo_rtp_packet.h
               ${PROJECT_SOURCE_DIR}/media/codec/include/turbo_export.h
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT RTP)
 
-add_subdirectory(ice)
+
