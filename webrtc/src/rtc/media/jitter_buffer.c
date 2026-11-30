@@ -226,6 +226,20 @@ static int group_candidate(const jitter_buffer_t *jb, uint64_t group_ntp, int64_
   return 0;
 }
 
+int jitter_buffer_playout_phase_error_ms(const jitter_buffer_t *jb, int64_t *error_ms) {
+  if (!jb || !error_ms || jb->sync_members < 2u || !eligible(jb)) return -1;
+  int64_t candidate;
+  if (group_candidate(jb, jb->sync_ntp, &candidate) != 0) return -1;
+  /* The initial preferred origin was selected by subtracting the bounded
+   * hold from the common origin. Compare the latest SR against that
+   * fixed schedule, rather than against packet arrival or the poll clock. */
+  const int64_t initial = jb->sync_local_ms - (int64_t)jb->sync_delay_ms;
+  if ((initial > 0 && candidate < INT64_MIN + initial) ||
+      (initial < 0 && candidate > INT64_MAX + initial)) return -1;
+  *error_ms = candidate - initial;
+  return 0;
+}
+
 size_t jitter_buffer_synchronize(jitter_buffer_t *const *buffers, size_t count) {
   size_t synchronized = 0;
   for (size_t i = 0; i < count; ++i) {

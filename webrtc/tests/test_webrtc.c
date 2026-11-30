@@ -494,10 +494,15 @@ static int rtc_native_wait_sender_reports(turbo_media_webrtc_session_t *session,
             return TURBO_MEDIA_ERR_STATE;
         const int track0_sync = turbo_media_track_playout_synchronized(turbo_media_get_track(ctx, 0));
         const int track1_sync = turbo_media_track_playout_synchronized(turbo_media_get_track(ctx, 1));
+        int64_t phase0 = 0, phase1 = 0;
+        const int phase0_status = turbo_media_track_playout_phase_error_ms(
+            turbo_media_get_track(ctx, 0), &phase0);
+        const int phase1_status = turbo_media_track_playout_phase_error_ms(
+            turbo_media_get_track(ctx, 1), &phase1);
         if (!mapped &&
             (atomic_load_explicit(&capture->video.mapped_reports, memory_order_acquire) ||
              atomic_load_explicit(&capture->audio.mapped_reports, memory_order_acquire) ||
-             track0_sync || track1_sync))
+             track0_sync || track1_sync || phase0_status == 0 || phase1_status == 0))
             return TURBO_MEDIA_ERR_STATE;
         if (atomic_load_explicit(mapped ? &capture->video.mapped_reports :
                 &capture->video.unmapped_reports, memory_order_acquire) &&
@@ -509,7 +514,8 @@ static int rtc_native_wait_sender_reports(turbo_media_webrtc_session_t *session,
             atomic_load_explicit(&capture->audio.cname_reports, memory_order_acquire) >=
                 atomic_load_explicit(&capture->audio.unmapped_reports, memory_order_acquire) +
                 atomic_load_explicit(&capture->audio.mapped_reports, memory_order_acquire) &&
-            (!mapped || (track0_sync && track1_sync)))
+            (!mapped || (track0_sync && track1_sync &&
+                phase0_status == 0 && phase1_status == 0)))
             return TURBO_MEDIA_OK;
         sleep_ms(1);
     } while (monotonic_ms() - start < RTC_NATIVE_TIMEOUT_MS);

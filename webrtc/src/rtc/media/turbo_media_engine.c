@@ -2178,6 +2178,12 @@ int turbo_media_track_playout_synchronized(const turbo_media_track_t *track) {
       track->jitter->sync_members >= 2u;
 }
 
+int turbo_media_track_playout_phase_error_ms(const turbo_media_track_t *track,
+    int64_t *error_ms) {
+  if (!turbo_media_track_playout_synchronized(track)) return -1;
+  return jitter_buffer_playout_phase_error_ms(track->jitter, error_ms);
+}
+
 void turbo_media_track_set_transport_cc_ext_id(turbo_media_track_t *track, int ext_id) {
   if (!track) {
     return;
