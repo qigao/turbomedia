@@ -15,7 +15,8 @@ typedef struct {
     int track_id[8];
     uint8_t first_byte[8];
     int64_t pts[8], dts[8];
-    int is_keyframe[8];
+    uint64_t sender_ntp[8];
+    int has_sender_ntp[8], is_keyframe[8];
 } runtime_capture_t;
 
 static turbo_media_server_config_t server_config(void) {
@@ -72,6 +73,8 @@ static int runtime_capture_cb(const turbo_media_frame_t *frame,
     capture->first_byte[capture->count] = frame->size > 0 ? frame->data[0] : 0;
     capture->pts[capture->count] = frame->pts;
     capture->dts[capture->count] = frame->dts;
+    capture->sender_ntp[capture->count] = frame->sender_ntp;
+    capture->has_sender_ntp[capture->count] = frame->has_sender_ntp;
     capture->is_keyframe[capture->count] = frame->is_keyframe;
     capture->count++;
     return TURBO_MEDIA_OK;
@@ -794,7 +797,7 @@ suite("turbo_media_server_runtime") {
             turbo_media_server_runtime_destroy(runtime);
         }
 
-        it("publishes RTP in each negotiated track clock and rejects invalid packets") {
+        it("maps RTP clocks to generation-scoped sender reports without changing wire timestamps") {
             turbo_media_server_config_t config = server_config();
             turbo_media_server_runtime_t *runtime = turbo_media_server_runtime_create(&config);
             turbo_media_protocol_session_t *recorder = NULL, *player = NULL;
@@ -815,6 +818,17 @@ suite("turbo_media_server_runtime") {
             static const uint8_t bad_extension[] = {
                 0x90, 0x60, 0, 3, 0, 0, 0, 0x20, 1, 2, 3, 4, 0xbe, 0xde, 0, 1
             };
+            static const uint8_t late[] = {
+                0x80, 0x60, 0, 3, 0xff, 0xff, 0xd5, 0xe0, 1, 2, 3, 4, 0x41, 0x99
+            };
+            static const uint8_t switched[] = {
+                0x80, 0x60, 0, 1, 0, 0, 0, 0x20, 9, 2, 3, 4, 0x41, 0x99
+            };
+            static const uint8_t switched_next[] = {
+                0x80, 0x60, 0, 2, 0, 0, 7, 0x28, 9, 2, 3, 4, 0x41, 0x99
+            };
+            const uint64_t anchor = UINT64_C(0x1234567800000000);
+            const uint64_t after_20ms = UINT64_C(0x12345678051eb851);
             tracks[1] = (turbo_media_track_info_t){
                 .track_id = 1, .type = TURBO_MEDIA_TRACK_AUDIO, .codec_name = "opus",
                 .payload_type = 111, .clock_rate = 48000, .sample_rate = 48000, .channels = 2
@@ -843,6 +857,18 @@ suite("turbo_media_server_runtime") {
             check_equal(capture.count, 0);
             check_equal(turbo_media_server_protocol_session_publish_rtp(recorder, 0,
                 video, sizeof(video)), TURBO_MEDIA_OK);
+            check_equal(capture.has_sender_ntp[0], 0);
+            check_equal(turbo_media_server_protocol_session_sender_report(player, 0,
+                UINT32_C(0x01020304), anchor, UINT32_C(0xfffff908)), TURBO_MEDIA_ERR_STATE);
+            check_equal(turbo_media_server_protocol_session_sender_report(recorder, 7,
+                UINT32_C(0x01020304), anchor, UINT32_C(0xfffff908)), TURBO_MEDIA_ERR_NOT_FOUND);
+            check_equal(turbo_media_server_protocol_session_sender_report(recorder, 0,
+                UINT32_C(0x01020304), anchor, UINT32_C(0xfffff908)), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_protocol_session_sender_report(recorder, 1,
+                UINT32_C(0x05060708), anchor, 47040u), TURBO_MEDIA_OK);
+            /* No report becomes a media frame. Both clocks then map to the
+             * same sender instant, 20 ms after the shared SR time. */
+            check_equal(capture.count, 1);
             check_equal(turbo_media_server_protocol_session_publish_rtp(recorder, 1,
                 audio, sizeof(audio)), TURBO_MEDIA_OK);
             check_equal(turbo_media_server_protocol_session_publish_rtp(recorder, 0,
@@ -858,12 +884,62 @@ suite("turbo_media_server_runtime") {
             check_equal(capture.dts[1], 48000);
             check_equal(capture.pts[2], 16);
             check_equal(capture.dts[2], 16);
+            check_equal(capture.has_sender_ntp[1], 1);
+            check_equal(capture.has_sender_ntp[2], 1);
+            check_equal(capture.sender_ntp[1], after_20ms);
+            check_equal(capture.sender_ntp[2], after_20ms);
             check_true(capture.is_keyframe[0]);
             check_equal(capture.is_keyframe[1], 0);
             check_equal(capture.is_keyframe[2], 0);
+
+            /* Old, zero-clock and unrelated-SSRC reports cannot replace the
+             * current anchor. The reordered packet is 100 ms before the SR. */
+            check_equal(turbo_media_server_protocol_session_sender_report(recorder, 0,
+                UINT32_C(0x01020304), anchor - (UINT64_C(1) << 32), 0u), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_protocol_session_sender_report(recorder, 0,
+                UINT32_C(0x01020304), 0u, 0u), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_protocol_session_sender_report(recorder, 0,
+                UINT32_C(0x09020304), anchor + (UINT64_C(1) << 32), 0u), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_protocol_session_publish_rtp(recorder, 0,
+                late, sizeof(late)), TURBO_MEDIA_OK);
+            check_equal(capture.has_sender_ntp[3], 1);
+            check_equal(capture.sender_ntp[3], anchor - UINT64_C(429496729));
+            /* The new primary SSRC starts unanchored until its own SR. */
+            check_equal(turbo_media_server_protocol_session_publish_rtp(recorder, 0,
+                switched, sizeof(switched)), TURBO_MEDIA_OK);
+            check_equal(capture.has_sender_ntp[4], 0);
+            check_equal(turbo_media_server_protocol_session_sender_report(recorder, 0,
+                UINT32_C(0x01020304), anchor + (UINT64_C(2) << 32), 0u), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_protocol_session_sender_report(recorder, 0,
+                UINT32_C(0x09020304), anchor, 32u), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_protocol_session_publish_rtp(recorder, 0,
+                switched_next, sizeof(switched_next)), TURBO_MEDIA_OK);
+            check_equal(capture.has_sender_ntp[5], 1);
+            check_equal(capture.sender_ntp[5], after_20ms);
+            check_equal(capture.count, 6);
+
+            /* Even the identical key and SSRC in a new generation have no
+             * sender-clock state until a new report has been admitted. */
+            const uint32_t old_generation = description.generation;
+            turbo_media_server_protocol_session_close(player);
+            turbo_media_server_protocol_session_close(recorder);
+            recorder = NULL;
+            player = NULL;
+            check_equal(turbo_media_server_rtsp_open_record_tracks(runtime, NULL,
+                "rtsp://127.0.0.1/live/cam", tracks, 2, &recorder), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_runtime_describe_source(runtime, &key, metadata, 2,
+                &description), TURBO_MEDIA_OK);
+            check_not_equal(description.generation, old_generation);
+            check_equal(turbo_media_server_rtsp_open_play(runtime, NULL, "/live/cam",
+                description.generation, &endpoint, 0, &player), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_protocol_session_publish_rtp(recorder, 0,
+                switched_next, sizeof(switched_next)), TURBO_MEDIA_OK);
+            check_equal(capture.count, 7);
+            check_equal(capture.has_sender_ntp[6], 0);
             turbo_media_server_stats_t stats;
             check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
-            check_equal(stats.frames_published, 3u);
+            check_equal(stats.frames_published, 7u);
+            check_equal(stats.sources_removed, 1u);
             check_equal(stats.subscriptions_failed, 0u);
             turbo_media_server_protocol_session_close(player);
             turbo_media_server_protocol_session_close(recorder);

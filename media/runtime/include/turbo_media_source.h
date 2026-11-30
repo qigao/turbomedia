@@ -76,6 +76,11 @@ typedef struct {
     int64_t duration;
     int is_keyframe;
     uint32_t flags;
+    /* Sender-clock NTP Q32.32 estimate, valid only when has_sender_ntp.
+     * RTP pts/dts remain raw track ticks. Not necessarily UTC; only
+     * reports referencing a common sender clock establish A/V alignment. */
+    uint64_t sender_ntp;
+    int has_sender_ntp;
 } turbo_media_frame_t;
 
 typedef struct {

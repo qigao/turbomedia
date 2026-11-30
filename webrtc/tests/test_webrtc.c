@@ -179,6 +179,8 @@ typedef struct {
     int error;
     int track_id;
     int64_t pts;
+    uint64_t sender_ntp;
+    int has_sender_ntp;
     int is_keyframe;
 } rtc_capture_t;
 
@@ -189,12 +191,35 @@ static int rtc_capture_frame(const turbo_media_frame_t *frame,
     capture->count++;
     capture->track_id = frame->track_id;
     capture->pts = frame->pts;
+    capture->sender_ntp = frame->sender_ntp;
+    capture->has_sender_ntp = frame->has_sender_ntp;
     capture->is_keyframe = frame->is_keyframe;
     return TURBO_MEDIA_OK;
 }
 
 static void rtc_capture_terminal(int status, void *context) {
     rtc_capture_t *capture = context;
+    capture->error = status;
+}
+
+/* One media-owner observer records the first new packet on each track.
+ * Its context is read only after explicit subscription close. */
+typedef struct {
+    rtc_capture_t tracks[2];
+    int error;
+} rtc_native_clock_capture_t;
+
+static int rtc_native_clock_frame(const turbo_media_frame_t *frame, void *context) {
+    rtc_native_clock_capture_t *capture = context;
+    if (frame->track_id < 0 || frame->track_id >= 2)
+        return TURBO_MEDIA_ERR_INVALID;
+    rtc_capture_t *track = &capture->tracks[frame->track_id];
+    if (track->count != 0) return TURBO_MEDIA_ERR_FULL;
+    return rtc_capture_frame(frame, track);
+}
+
+static void rtc_native_clock_terminal(int status, void *context) {
+    rtc_native_clock_capture_t *capture = context;
     capture->error = status;
 }
 
@@ -524,7 +549,7 @@ suite("turbo_media_webrtc") {
     }
 
     group("session bridge") {
-        it("publishes remote WebRTC RTP through ServerRuntime") {
+        it("publishes remote WebRTC RTP and sender-clock metadata through ServerRuntime") {
             turbo_media_server_runtime_t *runtime;
             turbo_media_webrtc_session_config_t config;
             turbo_media_webrtc_session_t *session = NULL;
@@ -585,12 +610,19 @@ suite("turbo_media_webrtc") {
                              runtime, &player_config, &player),
                          TURBO_MEDIA_OK);
 
+            check_equal(rtc_fake_peer->config.on_sender_report(
+                rtc_fake_peer->config.user_data, &rtc_fake_peer->tracks[0],
+                UINT32_C(0x01020304), UINT64_C(0x1234567800000000), 88200u),
+                TURBO_MEDIA_OK);
+            check_equal(capture.count, 0);
             check_equal(rtc_fake_emit_rtp(idr_packet, sizeof(idr_packet)),
                          TURBO_MEDIA_OK);
             check_equal(capture.count, 1);
             check_equal(capture.error, TURBO_MEDIA_OK);
             check_equal(capture.track_id, 0);
             check_equal(capture.pts, 90000);
+            check_equal(capture.has_sender_ntp, 1);
+            check_equal(capture.sender_ntp, UINT64_C(0x12345678051eb851));
             check_true(capture.is_keyframe);
 
             check_equal(turbo_media_webrtc_session_add_ice_candidate(
@@ -973,7 +1005,7 @@ suite("turbo_media_webrtc") {
             turbo_media_server_runtime_destroy(runtime);
         }
 
-        it("bounds mixed publishers, isolates RTSP replay backpressure and reclaims source generations") {
+        it("maps native WHIP sender reports while bounding mixed publishers and reclaiming source generations") {
             static const char uri[] = "rtsp://127.0.0.1:20620/live/whip-production";
             static const uint8_t video_rtp[] = {
                 0x80, 0xe6, 0, 1, 0, 1, 0x5f, 0x90, 1, 2, 3, 4, 0x65, 0x99
@@ -1008,6 +1040,8 @@ suite("turbo_media_webrtc") {
             turbo_rtsp_client_t *stale = NULL, *replacement_player = NULL;
             turbo_peer_connection_t *remote = NULL, *overflow_remote = NULL;
             turbo_media_webrtc_session_t *session = NULL, *overflow_session = NULL;
+            turbo_media_protocol_session_t *clock_observer = NULL;
+            rtc_native_clock_capture_t clock_capture = {0};
             rtc_native_capture_t capture = {
                 .video = {.expected = {
                               {.payload = video_rtp + 12u, .payload_len = sizeof(video_rtp) - 12u,
@@ -1229,6 +1263,7 @@ suite("turbo_media_webrtc") {
                 rtc_native_read_rtsp_av(player, &capture) != 0 ||
                 rtc_native_read_rtsp_exact(other_player, other_first, sizeof(other_first)) != 0)
                 goto native_whip_cleanup;
+            const uint64_t first_pair_at = monotonic_ms();
 
             /* The real WHIP keyframe was admitted before audio. A normal
              * replay subscriber must receive both cached records, proving
@@ -1312,8 +1347,27 @@ suite("turbo_media_webrtc") {
             /* The replacement source has no replay records yet. Its live
              * playback on the same bounded server proves slot retirement. */
             replacement_player = rtc_native_prepare_rtsp_player(&bounded_client, bounded_other_uri, 1u);
-            if (!replacement_player || turbo_rtsp_client_play(replacement_player, "npt=0-") != 0 ||
-                turbo_rtsp_client_send_interleaved_frame(other_pub, 0u,
+            if (!replacement_player || turbo_rtsp_client_play(replacement_player, "npt=0-") != 0)
+                goto native_whip_cleanup;
+            const turbo_media_protocol_session_config_t observe_clock = {
+                .protocol = TURBO_MEDIA_PROTOCOL_PIPELINE, .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER,
+                .key = key, .source_generation = source.generation,
+                .delivery = {rtc_native_clock_frame, rtc_native_clock_terminal, &clock_capture}
+            };
+            if (turbo_media_server_protocol_session_open(runtime, &observe_clock, &clock_observer)
+                    != TURBO_MEDIA_OK)
+                goto native_whip_cleanup;
+            /* The original two packets have already bound the receive SSRCs.
+             * Drive the actual 5s RTCP report timers on both peers, with
+             * bounded scheduling margin. No injected report or local
+             * arrival timestamp may satisfy the metadata assertions below. */
+            do {
+                turbo_peer_connection_poll(remote);
+                if (turbo_media_webrtc_session_pump(session) != TURBO_MEDIA_OK)
+                    goto native_whip_cleanup;
+                sleep_ms(1);
+            } while (monotonic_ms() - first_pair_at < 6000u);
+            if (turbo_rtsp_client_send_interleaved_frame(other_pub, 0u,
                     other_replaced, sizeof(other_replaced)) != 0 ||
                 turbo_media_track_send_rtp_packet(video_send, video_next, sizeof(video_next)) != 0 ||
                 turbo_media_track_send_rtp_packet(audio_send, audio_next, sizeof(audio_next)) != 0 ||
@@ -1323,6 +1377,14 @@ suite("turbo_media_webrtc") {
                 turbo_rtsp_client_recv_interleaved_frame(other_player, &channel, received,
                     sizeof(received), &received_size) == 0 ||
                 turbo_rtsp_client_teardown(other_player) != -1)
+                goto native_whip_cleanup;
+            turbo_media_server_protocol_session_close(clock_observer);
+            clock_observer = NULL;
+            if (clock_capture.error != TURBO_MEDIA_OK ||
+                clock_capture.tracks[0].count != 1 || clock_capture.tracks[1].count != 1 ||
+                clock_capture.tracks[0].pts != 93000 || clock_capture.tracks[1].pts != 48960 ||
+                !clock_capture.tracks[0].has_sender_ntp || !clock_capture.tracks[1].has_sender_ntp ||
+                !clock_capture.tracks[0].sender_ntp || !clock_capture.tracks[1].sender_ntp)
                 goto native_whip_cleanup;
             if (turbo_media_server_runtime_describe_source(runtime, &key, metadata, 8u,
                     &survivor) != TURBO_MEDIA_OK || survivor.generation != source.generation ||
@@ -1342,6 +1404,7 @@ suite("turbo_media_webrtc") {
             result = turbo_media_server_runtime_get_stats(runtime, &stats);
 
         native_whip_cleanup:
+            if (clock_observer) turbo_media_server_protocol_session_close(clock_observer);
             turbo_media_webrtc_session_destroy(overflow_session);
             turbo_media_webrtc_session_destroy(session);
             if (overflow_remote) turbo_peer_connection_destroy(overflow_remote);
@@ -1366,8 +1429,8 @@ suite("turbo_media_webrtc") {
             check_equal(stats.source_count, 0u);
             check_equal(stats.sources_removed, 4u);
             check_equal(stats.tracks_registered, 5u);
-            check_equal(stats.subscriptions_created, 4u);
-            check_equal(stats.subscriptions_removed, 4u);
+            check_equal(stats.subscriptions_created, 5u);
+            check_equal(stats.subscriptions_removed, 5u);
             check_equal(stats.subscriptions_ended, 2u);
             check_equal(stats.subscriptions_failed, 0u);
         }

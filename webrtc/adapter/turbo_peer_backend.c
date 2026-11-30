@@ -177,6 +177,17 @@ static void rtc_backend_rtp_packet(turbo_media_track_t *media_track,
     }
 }
 
+static void rtc_backend_sender_report(turbo_media_track_t *media_track,
+                                      uint32_t ssrc, uint64_t ntp_timestamp,
+                                      uint32_t rtp_timestamp, void *user_data) {
+    turbo_media_webrtc_backend_track_t *track = user_data;
+    (void)media_track;
+    if (!track || !track->active) return;
+    if (track->peer->config.on_sender_report(track->peer->config.user_data,
+            track, ssrc, ntp_timestamp, rtp_timestamp) != 0)
+        rtc_backend_fail(track->peer);
+}
+
 static void rtc_backend_state_changed(turbo_peer_connection_t *connection,
                                       turbo_peer_state_t state,
                                       void *user_data) {
@@ -246,6 +257,7 @@ static void rtc_backend_remote_track(turbo_peer_connection_t *connection,
 
     turbo_media_track_set_user_data(media_track, track);
     turbo_media_track_on_rtp_packet(media_track, rtc_backend_rtp_packet);
+    turbo_media_track_on_sender_report(media_track, rtc_backend_sender_report);
     if (peer->config.on_remote_track(
             peer->config.user_data, track, &track->info) != 0) {
         rtc_backend_fail(peer);
@@ -261,7 +273,7 @@ static turbo_media_webrtc_backend_peer_t *rtc_backend_create(
     size_t i;
 
     if (!config || !config->on_state || !config->on_ice_candidate ||
-        !config->on_remote_track || !config->on_rtp ||
+        !config->on_remote_track || !config->on_rtp || !config->on_sender_report ||
         config->stun_server_count > (size_t)INT_MAX ||
         config->turn_server_count > (size_t)INT_MAX ||
         (config->stun_server_count > 0 && !config->stun_servers) ||

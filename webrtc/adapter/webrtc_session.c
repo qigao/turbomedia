@@ -398,6 +398,23 @@ static int rtc_backend_rtp(void *user_data,
     return rc;
 }
 
+static int rtc_backend_sender_report(void *user_data,
+                                     turbo_media_webrtc_backend_track_t *backend_track,
+                                     uint32_t ssrc, uint64_t ntp_timestamp,
+                                     uint32_t rtp_timestamp) {
+    turbo_media_webrtc_session_t *session = user_data;
+    if (!session || session->closing || !session->protocol_session ||
+        session->role != TURBO_MEDIA_WEBRTC_ROLE_PUBLISHER)
+        return TURBO_MEDIA_ERR_STATE;
+    turbo_media_webrtc_track_binding_t *binding =
+        rtc_find_binding_by_track(session, backend_track);
+    if (!binding) return TURBO_MEDIA_ERR_NOT_FOUND;
+    const int rc = turbo_media_server_protocol_session_sender_report(
+        session->protocol_session, binding->info.track_id, ssrc, ntp_timestamp, rtp_timestamp);
+    if (rc != TURBO_MEDIA_OK) session->last_error = rc;
+    return rc;
+}
+
 static int rtc_add_player_tracks(turbo_media_webrtc_session_t *session) {
     turbo_media_track_metadata_t tracks[TURBO_MEDIA_WEBRTC_MAX_TRACKS];
     turbo_media_source_description_t description;
@@ -493,6 +510,7 @@ int turbo_media_webrtc_session_create_with_backend(
     backend_config.on_ice_candidate = rtc_backend_ice_candidate;
     backend_config.on_remote_track = rtc_backend_remote_track;
     backend_config.on_rtp = rtc_backend_rtp;
+    backend_config.on_sender_report = rtc_backend_sender_report;
     backend_config.user_data = created;
 
     created->peer = backend->create(&backend_config);

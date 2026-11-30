@@ -206,6 +206,12 @@ typedef void (*turbo_media_keyframe_cb)(turbo_media_track_t *track, void *user_d
 typedef void (*turbo_media_rtp_packet_cb)(turbo_media_track_t *track, const uint8_t *packet,
                                           size_t len, void *user_data);
 
+/* Authenticated RTCP SR for an already identified receive SSRC. Values
+ * are from the report, not the local arrival clock. Runs on the same
+ * media receive path as the raw RTP callback. */
+typedef void (*turbo_media_sender_report_cb)(turbo_media_track_t *track,
+    uint32_t ssrc, uint64_t ntp_timestamp, uint32_t rtp_timestamp, void *user_data);
+
 /* =============================================================================
  * Context Functions
  * ============================================================================= */
@@ -387,6 +393,8 @@ TURBO_MEDIA_API void turbo_media_track_on_keyframe_request(turbo_media_track_t *
  */
 TURBO_MEDIA_API void turbo_media_track_on_rtp_packet(turbo_media_track_t *track,
                                                turbo_media_rtp_packet_cb cb);
+TURBO_MEDIA_API void turbo_media_track_on_sender_report(turbo_media_track_t *track,
+                                               turbo_media_sender_report_cb cb);
 
 /**
  * Start media track

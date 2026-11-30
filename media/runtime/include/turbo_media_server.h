@@ -161,10 +161,21 @@ TURBO_MEDIA_API int turbo_media_server_protocol_session_publish(
  * timestamp widened to int64_t (not milliseconds, not a shared A/V clock).
  * Duration is unknown (zero). The packet is borrowed unchanged; codec
  * keyframe classification uses the parsed payload, excluding padding.
- * No timestamp unwrapping or RTCP wall-clock mapping is implied. */
+ * Optional sender_ntp comes from a matching SR anchor; no timestamp
+ * unwrapping or UTC/NTP era inference is implied. */
 TURBO_MEDIA_API int turbo_media_server_protocol_session_publish_rtp(
     turbo_media_protocol_session_t *session,
     int track_id, const uint8_t *packet, size_t packet_len);
+
+/* Submit one decoded RTCP Sender Report on the publisher's source owner.
+ * An anchor applies only to the negotiated primary payload and its SSRC.
+ * A different primary SSRC clears the old anchor; zero NTP, unrelated SSRC
+ * and stale/duplicate SRs do not change it. The mapping is a nearest
+ * signed 32-bit tick delta from the latest SR, not indefinite unwrapping.
+ * This control event neither publishes nor caches a media frame. */
+TURBO_MEDIA_API int turbo_media_server_protocol_session_sender_report(
+    turbo_media_protocol_session_t *session, int track_id, uint32_t ssrc,
+    uint64_t ntp_timestamp, uint32_t rtp_timestamp);
 
 TURBO_MEDIA_API turbo_media_protocol_t turbo_media_server_protocol_session_protocol(
     const turbo_media_protocol_session_t *session);

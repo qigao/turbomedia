@@ -3,6 +3,7 @@
 #ifdef TURBO_MEDIA_HAS_RTSP
 
 #include "turbo_rtsp_sdp.h"
+#include "turbo_rtsp_rtp.h"
 #include "core/uuid.h"
 #include <core/error_codes.h>
 
@@ -696,6 +697,38 @@ static int turbo_media_rtsp_adapter_on_teardown(
     return turbo_rtsp_response_teardown(response);
 }
 
+/* Reuse the native RTCP framing and sender-info parser. Each valid SR
+ * is submitted synchronously in wire order; other RTCP feedback remains
+ * protocol-local. The publisher channel identifies the negotiated track. */
+static int turbo_media_rtsp_adapter_sender_reports(
+    turbo_media_protocol_session_t *publisher, int track_id,
+    const uint8_t *payload, size_t payload_len) {
+    if (!payload || !payload_len) return TURBO_MEDIA_ERR_INVALID;
+    for (size_t offset = 0; offset < payload_len;) {
+        turbo_rtsp_rtcp_header_t header;
+        size_t consumed;
+        const uint8_t *packet = payload + offset;
+        if (turbo_rtsp_rtcp_next_packet(packet, payload_len - offset,
+                &header, &consumed) != 0 ||
+            (header.padding && consumed != payload_len - offset))
+            return TURBO_MEDIA_ERR_INVALID;
+        if (header.packet_type == TURBO_RTSP_RTCP_SR) {
+            turbo_rtsp_rtcp_sender_info_t info;
+            const size_t required = TURBO_RTSP_RTCP_SENDER_INFO_SIZE +
+                (size_t)header.count * TURBO_RTSP_RTCP_REPORT_BLOCK_SIZE;
+            if (header.payload_len < required ||
+                turbo_rtsp_rtcp_parse_sender_info(packet + TURBO_RTSP_RTCP_HEADER_SIZE,
+                    header.payload_len, &info) != 0)
+                return TURBO_MEDIA_ERR_INVALID;
+            const int rc = turbo_media_server_protocol_session_sender_report(
+                publisher, track_id, info.ssrc, info.ntp_timestamp, info.rtp_timestamp);
+            if (rc != TURBO_MEDIA_OK) return rc;
+        }
+        offset += consumed;
+    }
+    return TURBO_MEDIA_OK;
+}
+
 static int turbo_media_rtsp_adapter_on_interleaved(
     turbo_rtsp_session_t *session,
     uint8_t channel,
@@ -714,7 +747,9 @@ static int turbo_media_rtsp_adapter_on_interleaved(
     for (i = 0; i < binding->track_count; ++i) {
         turbo_media_rtsp_adapter_track_t *track = &binding->tracks[i];
         if (!track->setup) continue;
-        if (track->rtcp_channel == (int)channel) return 0;
+        if (track->rtcp_channel == (int)channel)
+            return turbo_media_rtsp_adapter_sender_reports(
+                binding->publisher, track->info.track_id, payload, payload_len);
         if (track->rtp_channel == (int)channel) {
             return turbo_media_server_protocol_session_publish_rtp(
                 binding->publisher, track->info.track_id, payload, payload_len);
