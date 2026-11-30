@@ -316,15 +316,15 @@ void test_jitter_buffer_shared_sender_clock(void) {
   check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc, ntp, a_ts), 0);
   check_equal(jitter_buffer_record_cname(audio, audio_ssrc, cname, sizeof(cname)-1u), 0);
   check_equal(jitter_buffer_record_cname(video, video_ssrc, cname, sizeof(cname)-1u), 0);
-  check_equal(jitter_buffer_synchronize(buffers, 3u), 0u);
+  check_equal(jitter_buffer_synchronize(buffers, 3u, 1030u), 0u);
   check_equal(jitter_buffer_record_sender_report(video, audio_ssrc, ntp, 90000u), -1);
   check_equal(jitter_buffer_record_sender_report(video, video_ssrc, 0u, 90000u), 0);
-  check_equal(jitter_buffer_synchronize(buffers, 3u), 0u);
+  check_equal(jitter_buffer_synchronize(buffers, 3u, 1030u), 0u);
   check_equal(jitter_buffer_record_sender_report(video, video_ssrc, ntp, 90000u), 0);
   check_equal(jitter_buffer_record_cname(other, o0.header.ssrc, "other", 5u), 0);
   check_equal(jitter_buffer_record_sender_report(other, o0.header.ssrc, ntp, 48000u), 0);
 
-  check_equal(jitter_buffer_synchronize(buffers, 3u), 2u);
+  check_equal(jitter_buffer_synchronize(buffers, 3u, 1030u), 2u);
   check_equal(audio->sync_members, 2u);
   check_equal(video->sync_members, 2u);
   check_equal(other->sync_members, 0u);
@@ -353,7 +353,7 @@ void test_jitter_buffer_shared_sender_clock(void) {
   check_equal(audio->sr_ntp, ntp + (UINT64_C(1) << 32u));
   check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), 0);
   check_true(ppm > -0.01 && ppm < 0.01);
-  check_equal(jitter_buffer_synchronize(buffers, 3u), 2u);
+  check_equal(jitter_buffer_synchronize(buffers, 3u, 1030u), 2u);
   check_equal(audio->sync_delay_ms, 30u);
   check_equal(jitter_buffer_playout_phase_error_ms(audio, &phase), 0);
   check_equal(phase, 0);
@@ -374,7 +374,7 @@ void test_jitter_buffer_shared_sender_clock(void) {
   check_equal(jitter_buffer_record_sender_report(video, video_ssrc, ntp, 90000u), 0);
   check_equal(jitter_buffer_sender_rate_error_ppm(video, &ppm), 0);
   check_true(ppm > -5000.01 && ppm < -4999.99);
-  check_equal(jitter_buffer_synchronize(buffers, 3u), 2u);
+  check_equal(jitter_buffer_synchronize(buffers, 3u, 1030u), 2u);
   check_equal(jitter_buffer_playout_phase_error_ms(audio, &phase), 0);
   check_equal(phase, 10);
   check_equal(jitter_buffer_playout_phase_error_ms(video, &phase), 0);
@@ -408,7 +408,7 @@ void test_jitter_buffer_shared_sender_clock(void) {
   ppm = 123.0;
   check_equal(jitter_buffer_sender_rate_error_ppm(video, &ppm), -1);
   check_true(ppm == 123.0);
-  check_equal(jitter_buffer_synchronize(buffers, 3u), 0u);
+  check_equal(jitter_buffer_synchronize(buffers, 3u, 1030u), 0u);
   /* The other track's SR rate is source-local, not group-local. */
   check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), 0);
   check_true(ppm > 9999.99 && ppm < 10000.01);
@@ -421,7 +421,7 @@ void test_jitter_buffer_shared_sender_clock(void) {
   check_equal(jitter_buffer_record_sender_report(video, video_ssrc, ntp, 90000u), 0);
   check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc,
       ntp + (UINT64_C(3) << 32u), a_ts + 144000u), 0);
-  check_equal(jitter_buffer_synchronize(buffers, 3u), 2u);
+  check_equal(jitter_buffer_synchronize(buffers, 3u, 1030u), 2u);
   check_equal(jitter_buffer_record_sender_report(video, video_ssrc,
       ntp + (UINT64_C(1) << 32u), 180000u), 0);
   check_equal(jitter_buffer_sender_rate_error_ppm(video, &ppm), 0);
@@ -429,7 +429,7 @@ void test_jitter_buffer_shared_sender_clock(void) {
   check_equal(jitter_buffer_record_cname(video, video_ssrc, "different", 9u), 0);
   check_equal(video->has_sr, 0);
   check_equal(jitter_buffer_sender_rate_error_ppm(video, &ppm), -1);
-  check_equal(jitter_buffer_synchronize(buffers, 3u), 0u);
+  check_equal(jitter_buffer_synchronize(buffers, 3u, 1030u), 0u);
 
   /* A new source epoch starts local; a 600 ms phase adjustment would
    * exceed the existing maximum delay, so no synchronized group forms. */
@@ -444,7 +444,7 @@ void test_jitter_buffer_shared_sender_clock(void) {
   check_equal(jitter_buffer_record_sender_report(video, video_ssrc, ntp, 90000u), 0);
   check_equal(jitter_buffer_record_cname(audio, audio_ssrc, cname, sizeof(cname)-1u), 0);
   check_equal(jitter_buffer_record_cname(video, video_ssrc, cname, sizeof(cname)-1u), 0);
-  check_equal(jitter_buffer_synchronize(buffers, 3u), 0u);
+  check_equal(jitter_buffer_synchronize(buffers, 3u, 1030u), 0u);
   check_equal(audio->sync_delay_ms, 0u);
   check_equal(video->sync_delay_ms, 0u);
 
@@ -479,6 +479,101 @@ done:
   jitter_buffer_destroy(audio);
   jitter_buffer_destroy(video);
   jitter_buffer_destroy(other);
+}
+
+void test_jitter_buffer_bounded_clock_slew(void) {
+  const uint64_t ntp = UINT64_C(0x1234567800000000);
+  const uint32_t a_ts = UINT32_C(0xfffffff0);
+  const uint32_t v_ts = 90000u;
+  const uint8_t payload[] = {0x33};
+  jitter_buffer_t *audio = jitter_buffer_create(48000u, 50u, 1500u);
+  jitter_buffer_t *video = jitter_buffer_create(90000u, 50u, 1500u);
+  check_not_null(audio);
+  check_not_null(video);
+  if (!audio || !video) goto done;
+  jitter_buffer_t *buffers[] = {audio, video};
+  jitter_buffer_set_delay_bounds(video, 10u, 52u);
+  rtp_packet_t a = make_packet(10u, a_ts, payload, sizeof(payload));
+  rtp_packet_t v = make_packet(20u, v_ts, payload, sizeof(payload));
+  a.header.ssrc = 1u;
+  v.header.ssrc = 2u;
+  check_equal(jitter_buffer_put(audio, &a, 1000u), 0);
+  check_equal(jitter_buffer_put(video, &v, 1030u), 0);
+  check_equal(jitter_buffer_record_cname(audio, 1u, "av", 2u), 0);
+  check_equal(jitter_buffer_record_cname(video, 2u, "av", 2u), 0);
+  check_equal(jitter_buffer_record_sender_report(audio, 1u, ntp, a_ts), 0);
+  check_equal(jitter_buffer_record_sender_report(video, 2u, ntp, v_ts), 0);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 1030u), 2u);
+  check_equal(audio->sync_delay_ms, 30u);
+  check_equal(video->sync_delay_ms, 0u);
+  uint8_t out[16];
+  size_t len;
+  uint32_t ts;
+  int64_t phase;
+  check_equal(jitter_buffer_get(audio, out, sizeof(out), &len, &ts, 1080u), 1);
+  check_equal(jitter_buffer_get(video, out, sizeof(out), &len, &ts, 1080u), 1);
+
+  /* +/-100 ppm accumulates +/-1 ms every ten seconds. Verify the
+   * corrected actual packet release deadlines on both tracks. */
+  for (uint32_t i = 1; i <= 2u; ++i) {
+    const uint64_t report_ntp = ntp + ((uint64_t)i * 10u << 32u);
+    const uint64_t poll_ms = 1030u + (uint64_t)i * 10000u;
+    a.header.sequence = (uint16_t)(10u + i);
+    v.header.sequence = (uint16_t)(20u + i);
+    a.header.timestamp = a_ts + i * 480048u;
+    v.header.timestamp = v_ts + i * 899910u;
+    check_equal(jitter_buffer_record_sender_report(audio, 1u, report_ntp, a.header.timestamp), 0);
+    check_equal(jitter_buffer_record_sender_report(video, 2u, report_ntp, v.header.timestamp), 0);
+    check_equal(jitter_buffer_put(audio, &a, poll_ms - 30u), 0);
+    check_equal(jitter_buffer_put(video, &v, poll_ms), 0);
+    check_equal(jitter_buffer_synchronize(buffers, 2u, poll_ms), 2u);
+    check_equal(audio->sync_delay_ms, 30u - i);
+    check_equal(video->sync_delay_ms, i);
+    check_equal(jitter_buffer_playout_phase_error_ms(audio, &phase), 0);
+    check_equal(phase, 0);
+    check_equal(jitter_buffer_playout_phase_error_ms(video, &phase), 0);
+    check_equal(phase, 0);
+    const uint64_t deadline = poll_ms + 50u;
+    check_equal(jitter_buffer_get(audio, out, sizeof(out), &len, &ts, deadline - 1u), 0);
+    check_equal(jitter_buffer_get(video, out, sizeof(out), &len, &ts, deadline - 1u), 0);
+    check_equal(jitter_buffer_get(audio, out, sizeof(out), &len, &ts, deadline), 1);
+    check_equal(ts, a.header.timestamp);
+    check_equal(jitter_buffer_get(video, out, sizeof(out), &len, &ts, deadline), 1);
+    check_equal(ts, v.header.timestamp);
+  }
+
+  /* A skipped report leaves a two-ms residual. Correct one step only.
+   * The video budget is already exhausted; keep its residual visible. */
+  const uint64_t report_ntp = ntp + (UINT64_C(40) << 32u);
+  check_equal(jitter_buffer_record_sender_report(audio, 1u, report_ntp, a_ts + 4u * 480048u), 0);
+  check_equal(jitter_buffer_record_sender_report(video, 2u, report_ntp, v_ts + 4u * 899910u), 0);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 41030u), 2u);
+  check_equal(audio->sync_delay_ms, 27u);
+  check_equal(video->sync_delay_ms, 2u);
+  check_equal(jitter_buffer_playout_phase_error_ms(audio, &phase), 0);
+  check_equal(phase, 1);
+  check_equal(jitter_buffer_playout_phase_error_ms(video, &phase), 0);
+  check_equal(phase, -2);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 42030u), 2u);
+  check_equal(audio->sync_delay_ms, 27u);
+  check_equal(video->sync_delay_ms, 2u);
+
+  check_equal(jitter_buffer_record_sender_report(audio, 1u,
+      report_ntp + (UINT64_C(1) << 32u), a_ts + 4u * 480048u + 48005u), 0);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 42030u), 2u);
+  check_equal(audio->sync_delay_ms, 26u);
+  /* A new report immediately after a correction cannot bypass cadence. */
+  check_equal(jitter_buffer_record_sender_report(audio, 1u,
+      report_ntp + (UINT64_C(2) << 32u), a_ts + 4u * 480048u + 96010u), 0);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 42031u), 2u);
+  check_equal(audio->sync_delay_ms, 26u);
+  check_equal(jitter_buffer_record_sender_report(video, 2u, 0u, v_ts), 0);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 42032u), 0u);
+  check_equal(audio->sync_delay_ms, 0u);
+  check_equal(video->sync_delay_ms, 0u);
+done:
+  jitter_buffer_destroy(video);
+  jitter_buffer_destroy(audio);
 }
 
 void test_jitter_buffer_set_delay_bounds(void) {
@@ -597,6 +692,7 @@ spec("test_jitter_buffer") {
   /* Delay */
   it("test_jitter_buffer_delay_enforcement") { test_jitter_buffer_delay_enforcement(); };
   it("aligns authenticated CNAME/SR tracks within the playout budget") { test_jitter_buffer_shared_sender_clock(); };
+  it("slews fresh SR pairs within the group delay budget") { test_jitter_buffer_bounded_clock_slew(); };
   it("test_jitter_buffer_set_delay_bounds") { test_jitter_buffer_set_delay_bounds(); };
 
   /* Missing Packets */

@@ -689,7 +689,7 @@ static void process_jitter_buffers(turbo_media_context_t *ctx, uint64_t now) {
   }
   /* Only the media owner establishes groups and retires queued packets.
    * No SDP-only name or local arrival clock supplies an SR anchor. */
-  jitter_buffer_synchronize(buffers, count);
+  jitter_buffer_synchronize(buffers, count, now);
   for (int i = 0; i < ctx->track_count; i++) {
     turbo_media_track_t *track = ctx->tracks[i];
     if (!track || atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE) continue;

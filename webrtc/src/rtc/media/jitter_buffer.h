@@ -62,13 +62,14 @@ typedef struct jitter_buffer_s {
   int has_sr_rate;
   double sr_rate_error_ppm;
 
-  /* Initial group alignment is a bounded, nonnegative hold in addition
-   * to the configured delay. Keep it stable while membership is stable;
-   * later reports do not silently retime a running group. */
+  /* Fixed common group anchor and bounded nonnegative hold in addition
+   * to configured delay. Only new usable SR pairs may slew the hold. */
   size_t sync_members;
   uint64_t sync_ntp;
   int64_t sync_local_ms;
   uint32_t sync_delay_ms;
+  uint64_t sync_slew_ntp;
+  uint64_t sync_last_slew_ms;
 
   /* Configured delay and RFC 3550 interarrival jitter (Q4 ticks).
    * The estimate is observational; it does not automatically retime media. */
@@ -133,12 +134,17 @@ TURBO_MEDIA_API int jitter_buffer_sender_rate_error_ppm(const jitter_buffer_t *j
  * buffers. Group formation uses their existing local RTP deadlines and
  * SR maps; no track is accelerated, and total delay must fit its maximum.
  * Groups with unavailable/conflicting clocks remain explicitly local.
+ * Stable groups apply at most one 1 ms hold correction per new usable
+ * SR pair, at least 100 ms apart, never outside the delay budget.
+ * Rate magnitude above 2000 ppm is not admitted to the controller.
+ * now_ms is the receive owner's monotonic poll clock.
  * Returns the number of currently synchronized tracks. */
 TURBO_MEDIA_API size_t jitter_buffer_synchronize(jitter_buffer_t *const *buffers,
-    size_t count);
+    size_t count, uint64_t now_ms);
 
-/* Observe the latest SR's nominal packet deadline minus the fixed common
- * deadline, at the current RTP reference, rounded to milliseconds.
+/* Observe the current held nominal packet deadline minus the fixed common
+ * deadline inferred from the latest SR at the current RTP reference,
+ * rounded to milliseconds.
  * Positive means the local schedule is late; negative means early.
  * Returns 0 with a measurement, -1 when no usable group mapping exists.
  * No deadline is changed. On failure the output is untouched. */
