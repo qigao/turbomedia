@@ -9,6 +9,7 @@ typedef struct {
     int destroy_calls;
     int start_calls;
     int stop_calls;
+    ivr_status_t stop_status;
     int play_calls;
     int begin_input_calls;
     int end_input_calls;
@@ -48,7 +49,7 @@ static ivr_status_t mock_stop(void *context, const ivr_call_ref_t *call) {
     mock_media_t *mock = (mock_media_t *)context;
     (void)call;
     ++mock->stop_calls;
-    return IVR_OK;
+    return mock->stop_status;
 }
 
 static ivr_status_t mock_begin_input(void *context,
@@ -320,13 +321,28 @@ void test_close_and_drain_release_media_slots(void) {
     check_equal(ivr_worker_open_media_call(g_worker, &g_call), IVR_OK);
     check_equal(ivr_worker_open_media_call(g_worker, &second), IVR_OK);
     check_equal(ivr_worker_close_media_call(g_worker, &g_call), IVR_OK);
-    check_equal(ivr_worker_close_media_call(g_worker, &g_call), IVR_OK);
+    check_equal(ivr_worker_close_media_call(g_worker, &g_call), IVR_ENOTFOUND);
     check_equal((uint32_t)(ivr_worker_active_sessions(g_worker)), (uint32_t)(1));
     check_equal(ivr_worker_begin_drain(g_worker), IVR_OK);
     check_equal((uint32_t)(ivr_worker_active_sessions(g_worker)), (uint32_t)(0));
     check_equal((int)(g_media.stop_calls), (int)(2));
     check_equal((int)(g_media.destroy_calls), (int)(2));
     check_equal(ivr_worker_open_media_call(g_worker, &g_call), IVR_ECLOSED);
+}
+
+void test_close_failure_retires_local_slot_without_claiming_detach(void) {
+    check_equal(create_worker(1), IVR_OK);
+    check_equal(ivr_worker_start(g_worker), IVR_OK);
+    check_equal(ivr_worker_open_media_call(g_worker, &g_call), IVR_OK);
+    g_media.stop_status = IVR_ESTATE;
+    check_equal(ivr_worker_close_media_call(g_worker, &g_call),
+        IVR_EDETACH_UNCONFIRMED);
+    check_equal(ivr_worker_active_sessions(g_worker), (uint32_t)0u);
+    check_equal(g_media.stop_calls, 1);
+    check_equal(g_media.destroy_calls, 1);
+    check_equal(ivr_worker_close_media_call(g_worker, &g_call), IVR_ENOTFOUND);
+    check_equal(g_media.stop_calls, 1);
+    check_equal(g_media.destroy_calls, 1);
 }
 
 void test_old_abi_is_rejected(void) {
@@ -465,6 +481,7 @@ spec("test_ivr_worker") {
   it("test_cancel_is_fenced_to_the_exact_active_input") { test_cancel_is_fenced_to_the_exact_active_input(); };
   it("test_media_event_is_forwarded_without_workflow_processing") { test_media_event_is_forwarded_without_workflow_processing(); };
   it("test_close_and_drain_release_media_slots") { test_close_and_drain_release_media_slots(); };
+  it("test_close_failure_retires_local_slot_without_claiming_detach") { test_close_failure_retires_local_slot_without_claiming_detach(); };
   it("test_old_abi_is_rejected") { test_old_abi_is_rejected(); };
   it("test_inventory_is_owned_versioned_and_bounded") { test_inventory_is_owned_versioned_and_bounded(); };
   it("test_inventory_rejects_unknown_version_limit_and_cursor") { test_inventory_rejects_unknown_version_limit_and_cursor(); };
