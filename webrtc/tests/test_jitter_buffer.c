@@ -35,11 +35,8 @@ void test_jitter_buffer_create(void) {
 }
 
 void test_jitter_buffer_create_null_on_zero(void) {
-  jitter_buffer_t *jb = jitter_buffer_create(0, 50, 1500);
-  /* Should still create with clock_rate = 0 */
-  if (jb) {
-    jitter_buffer_destroy(jb);
-  }
+  check_true(jitter_buffer_create(0, 50, 1500) == NULL);
+  check_true(jitter_buffer_create(48000, 50, 0) == NULL);
 }
 
 /* =============================================================================
@@ -138,23 +135,23 @@ void test_jitter_buffer_reorder(void) {
   rtp_packet_t pkt2 = make_packet(201, 1920, payload2, 1);
   rtp_packet_t pkt3 = make_packet(202, 2880, payload3, 1);
 
-  /* Insert out of order: 1, 3, 2 */
-  jitter_buffer_put(jb, &pkt1, 0);
-  jitter_buffer_put(jb, &pkt3, 5);
-  jitter_buffer_put(jb, &pkt2, 10);
+  /* Reorder even the initial head before its first retirement. */
+  check_equal(jitter_buffer_put(jb, &pkt2, 0), 0);
+  check_equal(jitter_buffer_put(jb, &pkt3, 5), 0);
+  check_equal(jitter_buffer_put(jb, &pkt1, 10), 0);
 
   /* Should get in order: 1, 2, 3 */
   uint8_t out[256];
   size_t out_len;
   uint32_t ts;
 
-  jitter_buffer_get(jb, out, sizeof(out), &out_len, &ts, 100);
+  check_equal(jitter_buffer_get(jb, out, sizeof(out), &out_len, &ts, 100), 1);
   check_equal((uint8_t)(out[0]), (uint8_t)(0xAA));
 
-  jitter_buffer_get(jb, out, sizeof(out), &out_len, &ts, 110);
+  check_equal(jitter_buffer_get(jb, out, sizeof(out), &out_len, &ts, 110), 1);
   check_equal((uint8_t)(out[0]), (uint8_t)(0xBB));
 
-  jitter_buffer_get(jb, out, sizeof(out), &out_len, &ts, 120);
+  check_equal(jitter_buffer_get(jb, out, sizeof(out), &out_len, &ts, 120), 1);
   check_equal((uint8_t)(out[0]), (uint8_t)(0xCC));
 
   jitter_buffer_destroy(jb);
@@ -179,31 +176,51 @@ void test_jitter_buffer_duplicate(void) {
 }
 
 void test_jitter_buffer_late_packet(void) {
-  jitter_buffer_t *jb = jitter_buffer_create(48000, 0, 1500);
+  jitter_buffer_t *jb = jitter_buffer_create(48000, 50, 1500);
   check_not_null(jb);
-
-  /* Insert packets starting at seq 200 (high enough that seq 50 is >128 behind) */
-  uint8_t payload[] = {0xFF};
-  for (int i = 0; i < 10; i++) {
-    rtp_packet_t pkt = make_packet(200 + i, 960 * i, payload, 1);
-    jitter_buffer_put(jb, &pkt, i * 10);
-  }
-
-  /* Read some packets to advance next_seq_out to 205 */
-  uint8_t out[256];
-  size_t out_len;
+  uint8_t payload[] = {0xff};
+  const uint32_t start = UINT32_C(0xfffffff0);
+  rtp_packet_t first = make_packet(65534u, start, payload, 1);
+  rtp_packet_t recovered = make_packet(65535u, start + 960u, payload, 1);
+  rtp_packet_t future = make_packet(0u, start + 1920u, payload, 1);
+  rtp_packet_t late = make_packet(1u, start + 2880u, payload, 1);
+  rtp_packet_t next = make_packet(2u, start + 3840u, payload, 1);
+  uint8_t out[16];
+  size_t len;
   uint32_t ts;
-  for (int i = 0; i < 5; i++) {
-    jitter_buffer_get(jb, out, sizeof(out), &out_len, &ts, 500);
-  }
+  uint16_t missing[4];
 
-  /* Now try to insert a very old packet (seq 50)
-   * diff = seq_diff(50, 205) = -155, which is < -128 (JITTER_BUFFER_SIZE/2)
-   * So this should be rejected as "too late" */
-  rtp_packet_t late_pkt = make_packet(50, 0, payload, 1);
-  int result = jitter_buffer_put(jb, &late_pkt, 600);
-  check_equal((int)(result), (int)(-1)); /* Too late */
+  check_equal(jitter_buffer_put(jb, &first, 1000), 0);
+  check_equal(jitter_buffer_put(jb, &future, 1001), 0);
+  check_equal(jitter_buffer_get(jb, out, sizeof(out), &len, &ts, 1049), 0);
+  check_equal(jitter_buffer_get(jb, out, sizeof(out), &len, &ts, 1050), 1);
+  check_equal(ts, start);
+  check_equal(jitter_buffer_get(jb, out, sizeof(out), &len, &ts, 1069), 0);
+  check_equal(jb->packets_lost, 0u);
+  check_equal(jitter_buffer_get_missing(jb, missing, 4), 1);
+  check_equal(missing[0], 65535u);
 
+  /* A repaired packet is already due, not delayed by another full
+   * arrival-based buffer interval. Both sequence and timestamp wrap. */
+  check_equal(jitter_buffer_put(jb, &recovered, 1070), 0);
+  check_equal(jitter_buffer_get(jb, out, sizeof(out), &len, &ts, 1070), 1);
+  check_equal(ts, start + 960u);
+  check_equal(jitter_buffer_get(jb, out, sizeof(out), &len, &ts, 1089), 0);
+  check_equal(jitter_buffer_get(jb, out, sizeof(out), &len, &ts, 1090), 1);
+  check_equal(ts, start + 1920u);
+  check_equal(jb->packets_lost, 0u);
+
+  check_equal(jitter_buffer_put(jb, &next, 1091), 0);
+  check_equal(jitter_buffer_get(jb, out, sizeof(out), &len, &ts, 1129), 0);
+  check_equal(jitter_buffer_get_missing(jb, missing, 4), 1);
+  check_equal(missing[0], 1u);
+  check_equal(jitter_buffer_get(jb, out, sizeof(out), &len, &ts, 1130), 1);
+  check_equal(ts, start + 3840u);
+  check_equal(jb->packets_lost, 1u);
+  check_equal(jitter_buffer_put(jb, &late, 1131), -1);
+  check_equal(jb->packets_late, 1u);
+  check_equal(jitter_buffer_get_missing(jb, missing, 4), 0);
+  check_true(jitter_buffer_is_empty(jb));
   jitter_buffer_destroy(jb);
 }
 
@@ -212,27 +229,58 @@ void test_jitter_buffer_late_packet(void) {
  * ============================================================================= */
 
 void test_jitter_buffer_delay_enforcement(void) {
-  jitter_buffer_t *jb = jitter_buffer_create(48000, 50, 1500); /* 50ms delay */
-  check_not_null(jb);
-
-  uint8_t payload[] = {0x01};
-  rtp_packet_t pkt = make_packet(1, 960, payload, 1);
-
-  jitter_buffer_put(jb, &pkt, 0);
-
-  uint8_t out[256];
-  size_t out_len;
+  /* Two clocks with distinct timestamp origins, one burst arrival.
+   * The buffers pace by RTP sampling time, not individual arrival delay. */
+  jitter_buffer_t *audio = jitter_buffer_create(48000, 50, 1500);
+  jitter_buffer_t *video = jitter_buffer_create(90000, 50, 1500);
+  check_not_null(audio);
+  check_not_null(video);
+  const uint8_t payload[] = {0x01};
+  rtp_packet_t a0 = make_packet(10, 48000, payload, sizeof(payload));
+  rtp_packet_t a1 = make_packet(11, 48960, payload, sizeof(payload));
+  rtp_packet_t v0 = make_packet(20, 90000, payload, sizeof(payload));
+  rtp_packet_t v1 = make_packet(21, 91800, payload, sizeof(payload));
+  rtp_packet_t v2 = make_packet(22, 91800, payload, sizeof(payload));
+  v2.header.marker = 1;
+  check_equal(jitter_buffer_put(audio, &a0, 1000), 0);
+  check_equal(jitter_buffer_put(audio, &a1, 1000), 0);
+  check_equal(jitter_buffer_put(video, &v0, 1000), 0);
+  check_equal(jitter_buffer_put(video, &v1, 1000), 0);
+  check_equal(jitter_buffer_put(video, &v2, 1000), 0);
+  check_equal(jitter_buffer_get_jitter(audio), 1u);
+  uint8_t out[16];
+  size_t len;
   uint32_t ts;
+  int marker;
+  check_equal(jitter_buffer_get(audio, out, sizeof(out), &len, &ts, 1049), 0);
+  check_equal(jitter_buffer_get(video, out, sizeof(out), &len, &ts, 1049), 0);
+  check_equal(jitter_buffer_get(audio, out, sizeof(out), &len, &ts, 1050), 1);
+  check_equal(ts, 48000u);
+  check_equal(jitter_buffer_get(video, out, sizeof(out), &len, &ts, 1050), 1);
+  check_equal(ts, 90000u);
+  check_equal(jitter_buffer_get(audio, out, sizeof(out), &len, &ts, 1069), 0);
+  check_equal(jitter_buffer_get(video, out, sizeof(out), &len, &ts, 1069), 0);
+  check_equal(jitter_buffer_get(audio, out, sizeof(out), &len, &ts, 1070), 1);
+  check_equal(ts, 48960u);
+  check_equal(jitter_buffer_get_ex(video, out, sizeof(out), &len, &ts, &marker, 1070), 1);
+  check_equal(ts, 91800u);
+  check_equal(marker, 0);
+  check_equal(jitter_buffer_get_ex(video, out, sizeof(out), &len, &ts, &marker, 1070), 1);
+  check_equal(ts, 91800u);
+  check_equal(marker, 1);
+  check_true(jitter_buffer_is_empty(audio));
+  check_true(jitter_buffer_is_empty(video));
 
-  /* Try to get before delay has passed */
-  int result = jitter_buffer_get(jb, out, sizeof(out), &out_len, &ts, 30);
-  check_equal((int)(result), (int)(0)); /* Not ready */
-
-  /* Wait for delay */
-  result = jitter_buffer_get(jb, out, sizeof(out), &out_len, &ts, 60);
-  check_equal((int)(result), (int)(1)); /* Ready now */
-
-  jitter_buffer_destroy(jb);
+  /* Explicit reset creates a fresh local clock, even with a lower tick. */
+  jitter_buffer_reset(video);
+  check_equal(jitter_buffer_get_jitter(video), 0u);
+  rtp_packet_t fresh = make_packet(1, 7, payload, sizeof(payload));
+  check_equal(jitter_buffer_put(video, &fresh, 2000), 0);
+  check_equal(jitter_buffer_get(video, out, sizeof(out), &len, &ts, 2049), 0);
+  check_equal(jitter_buffer_get(video, out, sizeof(out), &len, &ts, 2050), 1);
+  check_equal(ts, 7u);
+  jitter_buffer_destroy(video);
+  jitter_buffer_destroy(audio);
 }
 
 void test_jitter_buffer_set_delay_bounds(void) {

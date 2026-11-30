@@ -1,7 +1,7 @@
 /**
  * Jitter Buffer Implementation
  *
- * Adaptive jitter buffer for RTP packet reordering and playout timing
+ * Bounded RTP sequence reordering and timestamp-paced delivery
  */
 #ifndef JITTER_BUFFER_H
 #define JITTER_BUFFER_H
@@ -31,7 +31,6 @@ typedef struct {
   size_t len;
   uint16_t sequence;
   uint32_t timestamp;
-  uint64_t arrival_time;
   int marker;
   int valid;
 } jitter_slot_t;
@@ -45,12 +44,20 @@ typedef struct jitter_buffer_s {
   uint16_t next_seq_out; /* Next sequence to output */
   int initialized;
   uint32_t clock_rate;
+  /* First admitted packet anchors local monotonic time. Advance the
+   * RTP reference on ordered retirement, including timestamp wrap. */
+  uint64_t origin_ms;
+  uint32_t reference_timestamp;
+  int64_t reference_ticks;
 
-  /* Adaptive jitter estimation */
-  uint32_t target_delay_ms; /* Target playout delay */
+  /* Configured delay and RFC 3550 interarrival jitter (Q4 ticks).
+   * The estimate is observational; it does not automatically retime media. */
+  uint32_t target_delay_ms;
   uint32_t min_delay_ms;
   uint32_t max_delay_ms;
-  uint32_t current_jitter; /* Estimated jitter in timestamp units */
+  uint64_t jitter_q4;
+  uint32_t last_transit;
+  int has_transit;
 
   /* Statistics */
   uint64_t packets_in;
@@ -104,7 +111,9 @@ TURBO_MEDIA_API int jitter_buffer_put(jitter_buffer_t *jb, const rtp_packet_t *p
  * @param len       Output: actual data length
  * @param timestamp Output: RTP timestamp
  * @param now_ms    Current time in milliseconds
- * @return          1 if packet available, 0 if not ready, -1 if lost
+ * @return          1 if packet available, 0 if not due, -1 on invalid input
+ *                  or ambiguous timestamp. Missing sequences are retired
+ *                  when the next queued packet is due and counted as lost.
  */
 TURBO_MEDIA_API int jitter_buffer_get(jitter_buffer_t *jb, uint8_t *data, size_t max_len, size_t *len,
                                 uint32_t *timestamp, uint64_t now_ms);
@@ -158,7 +167,7 @@ TURBO_MEDIA_API int jitter_buffer_is_empty(const jitter_buffer_t *jb);
 TURBO_MEDIA_API int jitter_buffer_get_missing(jitter_buffer_t *jb, uint16_t *missing, int max_count);
 
 /**
- * Set adaptive delay bounds
+ * Clamp configured playout delay to the given bounds
  */
 TURBO_MEDIA_API void jitter_buffer_set_delay_bounds(jitter_buffer_t *jb, uint32_t min_ms,
                                               uint32_t max_ms);
