@@ -5,6 +5,7 @@
 
 #include "turbo_peer_connection.h"
 #include "salts_ice_owner.h"
+#include "turbo_media_engine_internal.h"
 #include "turbo_rtp.h"
 #include "turbo_sdp.h"
 #include "ice/salts_ice.h"
@@ -1311,6 +1312,8 @@ turbo_peer_connection_t *turbo_peer_connection_create(
         return NULL;
     }
     
+    turbo_media_bind_ice_owner(pc->media_ctx, pc->ice_owner);
+
     /* Start gathering candidates immediately */
     if (sync_thread_create(&pc->ice_worker, ice_worker_main, pc) != 0) {
         turbo_media_destroy(pc->media_ctx);

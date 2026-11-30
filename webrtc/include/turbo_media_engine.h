@@ -254,6 +254,13 @@ TURBO_MEDIA_API void *turbo_media_get_user_data(turbo_media_context_t *ctx);
  */
 TURBO_MEDIA_API int turbo_media_setup_srtp(turbo_media_context_t *ctx);
 
+/* Fresh authenticated selected ICE path RTT, in milliseconds. Separate
+ * from sender-side RTCP RTT in track statistics. All output pointers
+ * required; 0 on success, -1 if unavailable, untouched on failure.
+ * No network I/O; uses the owning PeerConnection's published snapshot. */
+TURBO_MEDIA_API int turbo_media_get_path_rtt(const turbo_media_context_t *ctx,
+    uint32_t *rtt_ms, uint32_t *age_ms, uint64_t *generation);
+
 /**
  * Process media timers (call periodically from event loop)
  *

@@ -510,6 +510,10 @@ static int rtc_native_wait_sender_reports(turbo_media_webrtc_session_t *session,
              track0_sync || track1_sync || phase0_status == 0 || phase1_status == 0 ||
              rate0_status == 0 || rate1_status == 0))
             return TURBO_MEDIA_ERR_STATE;
+        uint32_t path_rtt = 0, path_age = 0;
+        uint64_t path_generation = 0;
+        const int path_status = turbo_media_get_path_rtt(ctx, &path_rtt,
+            &path_age, &path_generation);
         if (atomic_load_explicit(mapped ? &capture->video.mapped_reports :
                 &capture->video.unmapped_reports, memory_order_acquire) &&
             atomic_load_explicit(mapped ? &capture->audio.mapped_reports :
@@ -521,7 +525,9 @@ static int rtc_native_wait_sender_reports(turbo_media_webrtc_session_t *session,
                 atomic_load_explicit(&capture->audio.unmapped_reports, memory_order_acquire) +
                 atomic_load_explicit(&capture->audio.mapped_reports, memory_order_acquire) &&
             (!mapped || (track0_sync && track1_sync &&
-                phase0_status == 0 && phase1_status == 0)))
+                phase0_status == 0 && phase1_status == 0 &&
+                path_status == 0 && path_generation != 0 &&
+                path_age < 30000u && path_rtt < 30000u)))
             return TURBO_MEDIA_OK;
         sleep_ms(1);
     } while (monotonic_ms() - start < RTC_NATIVE_TIMEOUT_MS);
