@@ -40,6 +40,9 @@ typedef int (*turbo_media_webrtc_backend_rtp_cb)(
     turbo_media_webrtc_backend_track_t *track,
     const uint8_t *packet,
     size_t packet_len);
+typedef int (*turbo_media_webrtc_backend_sender_report_cb)(
+    void *user_data, turbo_media_webrtc_backend_track_t *track,
+    uint32_t ssrc, uint64_t ntp_timestamp, uint32_t rtp_timestamp);
 
 typedef struct {
     const char *const *stun_servers;
@@ -53,6 +56,7 @@ typedef struct {
     turbo_media_webrtc_backend_ice_cb on_ice_candidate;
     turbo_media_webrtc_backend_remote_track_cb on_remote_track;
     turbo_media_webrtc_backend_rtp_cb on_rtp;
+    turbo_media_webrtc_backend_sender_report_cb on_sender_report;
     void *user_data;
 } turbo_media_webrtc_backend_config_t;
 

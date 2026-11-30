@@ -79,6 +79,7 @@ struct turbo_media_track_s {
   turbo_media_state_cb state_cb;
   turbo_media_keyframe_cb keyframe_cb;
   turbo_media_rtp_packet_cb rtp_packet_cb;
+  turbo_media_sender_report_cb sender_report_cb;
   void *user_data;
 
   /* Statistics */
@@ -925,9 +926,13 @@ static void on_rtcp_packet(int type, const void *data, size_t len, void *user_da
   case RTCP_SR: {
     rtcp_sr_t sr;
 
-    if (len < 28) {
-      break;
+    size_t body_len = len;
+    if (packet[0] & 0x20u) {
+      const size_t padding = packet[len - 1u];
+      if (!padding || padding > len - 4u) break;
+      body_len -= padding;
     }
+    if (body_len < 28u + (size_t)(packet[0] & 0x1fu) * 24u) break;
 
     memset(&sr, 0, sizeof(sr));
     sr.ssrc = read_u32(packet + 4);
@@ -982,8 +987,13 @@ static void handle_rtcp_sr(turbo_media_context_t *ctx, const rtcp_sr_t *sr) {
   for (int i = 0; i < ctx->track_count; i++) {
     turbo_media_track_t *track = ctx->tracks[i];
     if (track->direction & TURBO_MEDIA_DIRECTION_RECVONLY) {
-      if (rtp_session_get_remote_ssrc(track->rtp_session) == sr->ssrc) {
+      const uint32_t remote_ssrc = rtp_session_get_remote_ssrc(track->rtp_session);
+      if (remote_ssrc && remote_ssrc == sr->ssrc) {
         rtp_session_process_sr(track->rtp_session, sr);
+        if (track->sender_report_cb) {
+          const uint64_t ntp = ((uint64_t)sr->ntp_sec << 32u) | sr->ntp_frac;
+          track->sender_report_cb(track, sr->ssrc, ntp, sr->rtp_ts, track->user_data);
+        }
         break;
       }
     }
@@ -1608,6 +1618,10 @@ void turbo_media_track_on_keyframe_request(turbo_media_track_t *track, turbo_med
 
 void turbo_media_track_on_rtp_packet(turbo_media_track_t *track, turbo_media_rtp_packet_cb cb) {
   if (track) track->rtp_packet_cb = cb;
+}
+
+void turbo_media_track_on_sender_report(turbo_media_track_t *track, turbo_media_sender_report_cb cb) {
+  if (track) track->sender_report_cb = cb;
 }
 
 int turbo_media_track_start(turbo_media_track_t *track) {
