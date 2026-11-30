@@ -96,7 +96,6 @@ struct turbo_media_track_s {
 
   /* Statistics */
   turbo_media_stats_t stats;
-  uint64_t last_nack_time;
 };
 
 struct turbo_media_context_s {
@@ -789,10 +788,9 @@ static void process_jitter_buffers(turbo_media_context_t *ctx, uint64_t now) {
         }
       }
 
-      /* Check for missing packets (NACK) */
-      if (now - track->last_nack_time >= 100) {
-        send_nack_for_track(track, ctx, now);
-      }
+      /* Eligibility and retry cadence belong to each missing sequence,
+       * not a track-wide throttle that delays newly detected gaps. */
+      send_nack_for_track(track, ctx, now);
     }
   }
 }
@@ -820,8 +818,8 @@ static void send_nack_for_track(turbo_media_track_t *track, turbo_media_context_
         nack_buf, &nack_len) != 0 ||
       media_srtcp_protect(ctx, nack_buf, &nack_len, sizeof(nack_buf)) < 0)
     return;
+  jitter_buffer_record_nack(track->jitter, missing, missing_count, now, repair_ms);
   turbo_dc_peer_send_transport_data(ctx->peer, nack_buf, nack_len);
-  track->last_nack_time = now;
 }
 
 int turbo_media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size_t len) {

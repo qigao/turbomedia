@@ -69,6 +69,7 @@ void jitter_buffer_reset(jitter_buffer_t *jb) {
 
   for (int i = 0; i < JITTER_BUFFER_SIZE; i++) {
     jb->slots[i].valid = 0;
+    jb->slots[i].nack_attempts = 0;
   }
 
   jb->initialized = 0;
@@ -558,6 +559,7 @@ int jitter_buffer_put(jitter_buffer_t *jb, const rtp_packet_t *pkt, uint64_t now
   slot->sequence = seq;
   slot->timestamp = ts;
   slot->marker = pkt->header.marker ? 1 : 0;
+  slot->nack_attempts = 0;
   slot->valid = 1;
   jb->packets_in++;
   update_jitter(jb, ts, now_ms);
@@ -578,6 +580,18 @@ static jitter_slot_t *next_queued(jitter_buffer_t *jb, unsigned *gap) {
   return NULL;
 }
 
+/* Both ambiguous retirement and normal playout consume the same
+ * sequence window, including missing sequences and their retry state. */
+static void retire_window(jitter_buffer_t *jb, unsigned gap) {
+  for (unsigned i = 0; i <= gap; ++i) {
+    const uint16_t seq = (uint16_t)(jb->next_seq_out + i);
+    jitter_slot_t *slot = &jb->slots[seq & JITTER_BUFFER_MASK];
+    slot->valid = 0;
+    slot->nack_attempts = 0;
+  }
+  jb->next_seq_out = (uint16_t)(jb->next_seq_out + gap + 1u);
+}
+
 int jitter_buffer_get_ex(jitter_buffer_t *jb, uint8_t *data, size_t max_len, size_t *len,
                          uint32_t *timestamp, int *marker, uint64_t now_ms) {
   if (!jb || !data || !len) return -1;
@@ -591,8 +605,7 @@ int jitter_buffer_get_ex(jitter_buffer_t *jb, uint8_t *data, size_t max_len, siz
   if (timestamp_position(jb, slot->timestamp, &position) != 0) {
     /* A discontinuous ambiguous packet cannot pin the queue. */
     jb->packets_lost += gap + 1u;
-    jb->next_seq_out = (uint16_t)(slot->sequence + 1u);
-    slot->valid = 0;
+    retire_window(jb, gap);
     return -1;
   }
   if (!timestamp_due(jb, position, now_ms)) return 0;
@@ -605,8 +618,7 @@ int jitter_buffer_get_ex(jitter_buffer_t *jb, uint8_t *data, size_t max_len, siz
   jb->reference_timestamp = slot->timestamp;
   jb->reference_ticks = position;
   jb->packets_lost += gap;
-  jb->next_seq_out = (uint16_t)(slot->sequence + 1u);
-  slot->valid = 0;
+  retire_window(jb, gap);
   jb->packets_out++;
   return 1;
 }
@@ -652,11 +664,34 @@ int jitter_buffer_get_count(const jitter_buffer_t *jb) {
 
 int jitter_buffer_is_empty(const jitter_buffer_t *jb) { return jitter_buffer_get_count(jb) == 0; }
 
+enum {
+  JITTER_NACK_MAX_ATTEMPTS = 3,
+  JITTER_NACK_MIN_INTERVAL_MS = 20,
+  JITTER_NACK_UNKNOWN_INTERVAL_MS = 100
+};
+
+static uint32_t nack_interval_ms(uint32_t repair_ms) {
+  if (!repair_ms) return JITTER_NACK_UNKNOWN_INTERVAL_MS;
+  return repair_ms < JITTER_NACK_MIN_INTERVAL_MS ?
+      JITTER_NACK_MIN_INTERVAL_MS : repair_ms;
+}
+
+static int nack_retry_due(const jitter_slot_t *slot, uint16_t seq,
+                          uint64_t now_ms, uint32_t interval_ms) {
+  if (!slot->nack_attempts || slot->sequence != seq) return 1;
+  if (slot->nack_attempts >= JITTER_NACK_MAX_ATTEMPTS ||
+      now_ms < slot->last_nack_ms) return 0;
+  const uint32_t wait = slot->nack_wait_ms > interval_ms ?
+      slot->nack_wait_ms : interval_ms;
+  return now_ms - slot->last_nack_ms >= wait;
+}
+
 int jitter_buffer_get_missing(jitter_buffer_t *jb, uint16_t *missing, int max_count,
     uint64_t now_ms, uint32_t repair_ms) {
   if (!jb || !missing || !jb->initialized || max_count <= 0 ||
       now_ms > UINT64_MAX - repair_ms) return 0;
   const uint64_t arrival_ms = now_ms + repair_ms;
+  const uint32_t interval = nack_interval_ms(repair_ms);
   int count = 0;
   unsigned first = 0;
   /* Each gap retires no later than its following queued packet's
@@ -669,12 +704,35 @@ int jitter_buffer_get_missing(jitter_buffer_t *jb, uint16_t *missing, int max_co
     int64_t position;
     if (first < i && timestamp_position(jb, slot->timestamp, &position) == 0 &&
         !timestamp_due(jb, position, arrival_ms)) {
-      for (unsigned j = first; j < i && count < max_count; ++j)
-        missing[count++] = (uint16_t)(jb->next_seq_out + j);
+      for (unsigned j = first; j < i && count < max_count; ++j) {
+        const uint16_t gap_seq = (uint16_t)(jb->next_seq_out + j);
+        const jitter_slot_t *gap_slot = &jb->slots[gap_seq & JITTER_BUFFER_MASK];
+        if (nack_retry_due(gap_slot, gap_seq, now_ms, interval))
+          missing[count++] = gap_seq;
+      }
     }
     first = i + 1u;
   }
   return count;
+}
+
+void jitter_buffer_record_nack(jitter_buffer_t *jb, const uint16_t *missing,
+    int count, uint64_t now_ms, uint32_t repair_ms) {
+  const uint32_t interval = nack_interval_ms(repair_ms);
+  for (int i = 0; i < count; ++i) {
+    const uint16_t seq = missing[i];
+    const int diff = rtp_seq_diff(seq, jb->next_seq_out);
+    if (diff < 0 || diff >= JITTER_BUFFER_SIZE / 2) continue;
+    jitter_slot_t *slot = &jb->slots[seq & JITTER_BUFFER_MASK];
+    if (slot->valid || !nack_retry_due(slot, seq, now_ms, interval)) continue;
+    if (slot->sequence != seq) {
+      slot->sequence = seq;
+      slot->nack_attempts = 0;
+    }
+    ++slot->nack_attempts;
+    slot->last_nack_ms = now_ms;
+    slot->nack_wait_ms = interval;
+  }
 }
 
 void jitter_buffer_set_delay_bounds(jitter_buffer_t *jb, uint32_t min_ms, uint32_t max_ms) {

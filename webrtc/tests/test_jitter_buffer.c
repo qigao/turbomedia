@@ -836,6 +836,65 @@ void test_jitter_buffer_get_missing(void) {
   check_equal(jb->packets_lost, 20u);
   check_equal(jitter_buffer_get_missing(jb, missing, 32, 140u, 0u), 0);
   jitter_buffer_destroy(jb);
+
+  /* A pending retry belongs only to its missing sequence. Exercise
+   * sequence wrap, a shorter replacement estimate, new independent
+   * gaps, unknown timing, bounded attempts and a still-future deadline. */
+  jb = jitter_buffer_create(48000, 300, 1500);
+  check_not_null(jb);
+  if (!jb) return;
+  first = make_packet(65534u, 0u, payload, 1);
+  middle = make_packet(0u, 1920u, payload, 1);
+  last = make_packet(2u, 3840u, payload, 1);
+  check_equal(jitter_buffer_put(jb, &first, 1000u), 0);
+  check_equal(jitter_buffer_put(jb, &middle, 1000u), 0);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 1000u, 40u), 1);
+  check_equal(missing[0], 65535u);
+  /* Merely selecting a gap must not spend an attempt. */
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 1000u, 40u), 1);
+  jitter_buffer_record_nack(jb, missing, 1, 1000u, 40u);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 1010u, 5u), 0);
+
+  check_equal(jitter_buffer_put(jb, &last, 1010u), 0);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 1010u, 0u), 1);
+  check_equal(missing[0], 1u);
+  jitter_buffer_record_nack(jb, missing, 1, 1010u, 0u);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 1039u, 5u), 0);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 1040u, 5u), 1);
+  check_equal(missing[0], 65535u);
+  jitter_buffer_record_nack(jb, missing, 1, 1040u, 5u);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 1059u, 5u), 0);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 1060u, 5u), 1);
+  check_equal(missing[0], 65535u);
+  jitter_buffer_record_nack(jb, missing, 1, 1060u, 5u);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 1109u, 5u), 0);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 1110u, 5u), 1);
+  check_equal(missing[0], 1u);
+  jitter_buffer_record_nack(jb, missing, 1, 1110u, 80u);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 1189u, 5u), 0);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 1190u, 5u), 1);
+  check_equal(missing[0], 1u);
+
+  /* Its successor is still not due at 1320 ms (deadline 1380).
+   * The full repair duration makes it ineligible at equality. */
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 1320u, 59u), 1);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 1320u, 60u), 0);
+  rtp_packet_t recovered = make_packet(65535u, 960u, payload, 1);
+  check_equal(jitter_buffer_put(jb, &recovered, 1320u), 0);
+  recovered = make_packet(1u, 2880u, payload, 1);
+  check_equal(jitter_buffer_put(jb, &recovered, 1320u), 0);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 1320u, 5u), 0);
+  for (unsigned i = 0; i < 5u; ++i) {
+    check_equal(jitter_buffer_get(jb, out, sizeof(out), &len, &ts, 1380u), 1);
+    check_equal(ts, i * 960u);
+  }
+  check_equal(jb->packets_lost, 0u);
+  jitter_buffer_reset(jb);
+  check_equal(jitter_buffer_put(jb, &first, 2000u), 0);
+  check_equal(jitter_buffer_put(jb, &middle, 2000u), 0);
+  check_equal(jitter_buffer_get_missing(jb, missing, 32, 2000u, 40u), 1);
+  check_equal(missing[0], 65535u);
+  jitter_buffer_destroy(jb);
 }
 
 /* =============================================================================

@@ -33,6 +33,11 @@ typedef struct {
   uint32_t timestamp;
   int marker;
   int valid;
+  /* For a missing sequence only: bounded feedback submission state.
+   * sequence is the same ring tag used by received packets. */
+  uint64_t last_nack_ms;
+  uint32_t nack_wait_ms;
+  uint8_t nack_attempts;
 } jitter_slot_t;
 
 typedef struct jitter_buffer_s {
@@ -236,6 +241,11 @@ TURBO_MEDIA_API int jitter_buffer_is_empty(const jitter_buffer_t *jb);
  * bounded by the next queued packet's actual playout deadline,
  * including sync and adaptive delay. Missing timestamps are unknown.
  * A repair must be expected strictly before that deadline.
+ * Each sequence may be requested at most three times; retry interval
+ * is max(20 ms, measured repair duration), or 100 ms if unavailable.
+ * An outstanding request also retains its original interval, so a new
+ * shorter estimate cannot prematurely retransmit it. Query is read-only:
+ * account for an actual feedback submission with jitter_buffer_record_nack.
  *
  * @param jb        Jitter buffer
  * @param missing   Output array of missing sequence numbers
@@ -247,6 +257,12 @@ TURBO_MEDIA_API int jitter_buffer_is_empty(const jitter_buffer_t *jb);
  */
 TURBO_MEDIA_API int jitter_buffer_get_missing(jitter_buffer_t *jb, uint16_t *missing, int max_count,
     uint64_t now_ms, uint32_t repair_ms);
+
+/* On the receive owner, record only the selected sequences when their
+ * protected NACK is submitted to transport. No successful wire egress
+ * is implied. A recovered/retired sequence has no pending retry state. */
+TURBO_MEDIA_API void jitter_buffer_record_nack(jitter_buffer_t *jb,
+    const uint16_t *missing, int count, uint64_t now_ms, uint32_t repair_ms);
 
 /**
  * Clamp configured playout delay to the given bounds
