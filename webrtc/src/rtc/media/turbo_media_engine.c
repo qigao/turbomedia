@@ -678,6 +678,18 @@ static void send_rtcp_reports(turbo_media_context_t *ctx, uint64_t now) {
 
 /* Process all jitter buffers */
 static void process_jitter_buffers(turbo_media_context_t *ctx, uint64_t now) {
+  jitter_buffer_t *buffers[TURBO_MEDIA_MAX_TRACKS];
+  size_t count = 0;
+  for (int i = 0; i < ctx->track_count; ++i) {
+    turbo_media_track_t *track = ctx->tracks[i];
+    if (track && track->jitter &&
+        atomic_load(&track->state) == TURBO_MEDIA_STATE_ACTIVE &&
+        (track->direction & TURBO_MEDIA_DIRECTION_RECVONLY))
+      buffers[count++] = track->jitter;
+  }
+  /* Only the media owner establishes groups and retires queued packets.
+   * No SDP-only name or local arrival clock supplies an SR anchor. */
+  jitter_buffer_synchronize(buffers, count);
   for (int i = 0; i < ctx->track_count; i++) {
     turbo_media_track_t *track = ctx->tracks[i];
     if (!track || atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE) continue;
@@ -1010,15 +1022,19 @@ static void on_rtcp_packet(int type, const void *data, size_t len, void *user_da
      * name any of the negotiated receive SSRCs, not just the first. */
     for (int i = 0; i < ctx->track_count; ++i) {
       turbo_media_track_t *track = ctx->tracks[i];
-      if (!(track->direction & TURBO_MEDIA_DIRECTION_RECVONLY) || !track->cname_cb)
+      if (!(track->direction & TURBO_MEDIA_DIRECTION_RECVONLY))
         continue;
       const uint32_t remote_ssrc = rtp_session_get_remote_ssrc(track->rtp_session);
       uint32_t ssrc;
       const char *cname;
       size_t cname_len;
       if (remote_ssrc &&
-          rtcp_sdes_find_cname(packet, len, &remote_ssrc, &ssrc, &cname, &cname_len) == 0)
-        track->cname_cb(track, ssrc, cname, cname_len, track->user_data);
+          rtcp_sdes_find_cname(packet, len, &remote_ssrc, &ssrc, &cname, &cname_len) == 0) {
+        if (track->jitter)
+          jitter_buffer_record_cname(track->jitter, ssrc, cname, cname_len);
+        if (track->cname_cb)
+          track->cname_cb(track, ssrc, cname, cname_len, track->user_data);
+      }
     }
     break;
   }
@@ -1068,10 +1084,11 @@ static void handle_rtcp_sr(turbo_media_context_t *ctx, const rtcp_sr_t *sr) {
       const uint32_t remote_ssrc = rtp_session_get_remote_ssrc(track->rtp_session);
       if (remote_ssrc && remote_ssrc == sr->ssrc) {
         rtp_session_process_sr(track->rtp_session, sr);
-        if (track->sender_report_cb) {
-          const uint64_t ntp = ((uint64_t)sr->ntp_sec << 32u) | sr->ntp_frac;
+        const uint64_t ntp = ((uint64_t)sr->ntp_sec << 32u) | sr->ntp_frac;
+        if (track->jitter)
+          jitter_buffer_record_sender_report(track->jitter, sr->ssrc, ntp, sr->rtp_ts);
+        if (track->sender_report_cb)
           track->sender_report_cb(track, sr->ssrc, ntp, sr->rtp_ts, track->user_data);
-        }
         break;
       }
     }
@@ -1853,6 +1870,7 @@ void turbo_media_track_stop(turbo_media_track_t *track) {
     track->decoder = NULL;
   }
 
+  if (track->jitter) jitter_buffer_reset(track->jitter);
   atomic_store(&track->state, TURBO_MEDIA_STATE_STOPPED);
 
   if (track->state_cb) {
@@ -2148,8 +2166,16 @@ uint32_t turbo_media_track_get_remote_ssrc(turbo_media_track_t *track) {
 
 void turbo_media_track_set_remote_ssrc(turbo_media_track_t *track, uint32_t ssrc) {
   if (track && track->rtp_session) {
+    if (track->jitter && rtp_session_get_remote_ssrc(track->rtp_session) != ssrc)
+      jitter_buffer_reset(track->jitter);
     rtp_session_set_remote_ssrc(track->rtp_session, ssrc);
   }
+}
+
+int turbo_media_track_playout_synchronized(const turbo_media_track_t *track) {
+  return track && track->jitter &&
+      atomic_load(&track->state) == TURBO_MEDIA_STATE_ACTIVE &&
+      track->jitter->sync_members >= 2u;
 }
 
 void turbo_media_track_set_transport_cc_ext_id(turbo_media_track_t *track, int ext_id) {

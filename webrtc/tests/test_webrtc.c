@@ -479,6 +479,9 @@ static void rtc_native_cname(turbo_media_track_t *track, uint32_t ssrc,
 
 static int rtc_native_wait_sender_reports(turbo_media_webrtc_session_t *session,
     turbo_peer_connection_t *remote, rtc_native_capture_t *capture, int mapped) {
+    turbo_media_context_t *ctx = turbo_peer_connection_get_media_context(remote);
+    if (!ctx || turbo_media_get_track_count(ctx) != 2)
+        return TURBO_MEDIA_ERR_STATE;
     const uint64_t start = monotonic_ms();
     do {
         turbo_peer_connection_poll(remote);
@@ -489,9 +492,12 @@ static int rtc_native_wait_sender_reports(turbo_media_webrtc_session_t *session,
             atomic_load_explicit(&capture->video.cname_mismatches, memory_order_acquire) ||
             atomic_load_explicit(&capture->audio.cname_mismatches, memory_order_acquire))
             return TURBO_MEDIA_ERR_STATE;
+        const int track0_sync = turbo_media_track_playout_synchronized(turbo_media_get_track(ctx, 0));
+        const int track1_sync = turbo_media_track_playout_synchronized(turbo_media_get_track(ctx, 1));
         if (!mapped &&
             (atomic_load_explicit(&capture->video.mapped_reports, memory_order_acquire) ||
-             atomic_load_explicit(&capture->audio.mapped_reports, memory_order_acquire)))
+             atomic_load_explicit(&capture->audio.mapped_reports, memory_order_acquire) ||
+             track0_sync || track1_sync))
             return TURBO_MEDIA_ERR_STATE;
         if (atomic_load_explicit(mapped ? &capture->video.mapped_reports :
                 &capture->video.unmapped_reports, memory_order_acquire) &&
@@ -502,7 +508,8 @@ static int rtc_native_wait_sender_reports(turbo_media_webrtc_session_t *session,
                 atomic_load_explicit(&capture->video.mapped_reports, memory_order_acquire) &&
             atomic_load_explicit(&capture->audio.cname_reports, memory_order_acquire) >=
                 atomic_load_explicit(&capture->audio.unmapped_reports, memory_order_acquire) +
-                atomic_load_explicit(&capture->audio.mapped_reports, memory_order_acquire))
+                atomic_load_explicit(&capture->audio.mapped_reports, memory_order_acquire) &&
+            (!mapped || (track0_sync && track1_sync)))
             return TURBO_MEDIA_OK;
         sleep_ms(1);
     } while (monotonic_ms() - start < RTC_NATIVE_TIMEOUT_MS);

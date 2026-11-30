@@ -1,4 +1,5 @@
 #include "media_source_internal.h"
+#include <turbo_rtp_packet.h>
 #include <cstl/hash_map.h>
 
 #include <stdlib.h>
@@ -170,16 +171,8 @@ int turbo_media_source_rtp_metadata(turbo_media_source_t *source,
     }
     if (!track->has_sr) return TURBO_MEDIA_OK;
 
-    /* Nearest signed tick delta relative to the SR, including wraparound.
-     * Exactly half of the RTP modulus is ambiguous. The remaining signed
-     * range multiplied by 2^32 fits int64_t, with division toward zero. */
-    const uint32_t distance = timestamp - track->sr_timestamp;
-    if (distance == UINT32_C(0x80000000)) return TURBO_MEDIA_OK;
-    const int64_t ticks = distance <= INT32_MAX ? (int64_t)distance
-        : (int64_t)distance - INT64_C(4294967296);
-    const int64_t offset = ticks * INT64_C(4294967296) / track->info.clock_rate;
-    *sender_ntp = track->sr_ntp + (uint64_t)offset;
-    *has_sender_ntp = 1;
+    *has_sender_ntp = rtp_timestamp_map_ntp(timestamp, track->sr_timestamp,
+        track->sr_ntp, (uint32_t)track->info.clock_rate, sender_ntp) == 0;
     return TURBO_MEDIA_OK;
 }
 

@@ -44,6 +44,13 @@ void jitter_buffer_destroy(jitter_buffer_t *jb) {
   free(jb);
 }
 
+static void clear_sync(jitter_buffer_t *jb) {
+  jb->sync_members = 0;
+  jb->sync_ntp = 0;
+  jb->sync_local_ms = 0;
+  jb->sync_delay_ms = 0;
+}
+
 void jitter_buffer_reset(jitter_buffer_t *jb) {
   if (!jb) return;
 
@@ -56,6 +63,13 @@ void jitter_buffer_reset(jitter_buffer_t *jb) {
   jb->origin_ms = 0;
   jb->reference_timestamp = 0;
   jb->reference_ticks = 0;
+  jb->has_source_ssrc = 0;
+  jb->source_ssrc = 0;
+  jb->sr_timestamp = 0;
+  jb->sr_ntp = 0;
+  jb->has_sr = 0;
+  jb->cname_len = 0;
+  clear_sync(jb);
   jb->jitter_q4 = 0;
   jb->last_transit = 0;
   jb->has_transit = 0;
@@ -70,10 +84,9 @@ void jitter_buffer_reset(jitter_buffer_t *jb) {
  * ambiguous, so never guess its direction. */
 static int timestamp_position(const jitter_buffer_t *jb, uint32_t timestamp,
                               int64_t *position) {
-  const uint32_t distance = timestamp - jb->reference_timestamp;
-  if (distance == UINT32_C(0x80000000)) return -1;
-  const int64_t delta = distance <= INT32_MAX ? (int64_t)distance :
-      (int64_t)distance - INT64_C(4294967296);
+  int64_t delta;
+  if (rtp_timestamp_delta(timestamp, jb->reference_timestamp, &delta) != 0)
+    return -1;
   if ((delta > 0 && jb->reference_ticks > INT64_MAX - delta) ||
       (delta < 0 && jb->reference_ticks < INT64_MIN - delta))
     return -1;
@@ -87,15 +100,16 @@ static int timestamp_position(const jitter_buffer_t *jb, uint32_t timestamp,
 static int timestamp_due(const jitter_buffer_t *jb, int64_t ticks, uint64_t now_ms) {
   if (now_ms < jb->origin_ms) return 0;
   const uint64_t elapsed = now_ms - jb->origin_ms;
+  const uint64_t delay = (uint64_t)jb->target_delay_ms + jb->sync_delay_ms;
   if (ticks < 0) {
-    if (elapsed >= jb->target_delay_ms) return 1;
-    const uint64_t need_ms = jb->target_delay_ms - elapsed;
+    if (elapsed >= delay) return 1;
+    const uint64_t need_ms = delay - elapsed;
     const uint64_t need_ticks = (need_ms * jb->clock_rate + 999u) / 1000u;
     const uint64_t magnitude = (uint64_t)(-(ticks + 1)) + 1u;
     return magnitude >= need_ticks;
   }
-  if (elapsed < jb->target_delay_ms) return 0;
-  const uint64_t available = elapsed - jb->target_delay_ms;
+  if (elapsed < delay) return 0;
+  const uint64_t available = elapsed - delay;
   const uint64_t seconds = (uint64_t)ticks / jb->clock_rate;
   const uint64_t remainder = (uint64_t)ticks % jb->clock_rate;
   if (available / 1000u != seconds)
@@ -118,9 +132,180 @@ static void update_jitter(jitter_buffer_t *jb, uint32_t timestamp, uint64_t now_
   jb->has_transit = 1;
 }
 
+static int claim_ssrc(jitter_buffer_t *jb, uint32_t ssrc) {
+  if (jb->has_source_ssrc) return jb->source_ssrc == ssrc ? 0 : -1;
+  jb->source_ssrc = ssrc;
+  jb->has_source_ssrc = 1;
+  return 0;
+}
+
+int jitter_buffer_record_sender_report(jitter_buffer_t *jb, uint32_t ssrc,
+    uint64_t ntp, uint32_t timestamp) {
+  if (!jb || !ssrc || claim_ssrc(jb, ssrc) != 0) return -1;
+  if (!ntp) {
+    jb->has_sr = 0;
+    clear_sync(jb);
+    return 0;
+  }
+  if (jb->has_sr) {
+    const uint64_t advance = ntp - jb->sr_ntp;
+    if (!advance || advance >= (UINT64_C(1) << 63u)) return 0;
+  }
+  jb->sr_ntp = ntp;
+  jb->sr_timestamp = timestamp;
+  jb->has_sr = 1;
+  return 0;
+}
+
+int jitter_buffer_record_cname(jitter_buffer_t *jb, uint32_t ssrc,
+    const char *cname, size_t cname_len) {
+  if (!jb || !ssrc || !cname || !cname_len ||
+      cname_len > sizeof(jb->cname) || claim_ssrc(jb, ssrc) != 0)
+    return -1;
+  if (jb->cname_len == cname_len && memcmp(jb->cname, cname, cname_len) == 0)
+    return 0;
+  if (jb->cname_len) {
+    /* A changed synchronization identity requires a fresh SR. */
+    jb->has_sr = 0;
+    clear_sync(jb);
+  }
+  memcpy(jb->cname, cname, cname_len);
+  jb->cname_len = cname_len;
+  return 0;
+}
+
+static int eligible(const jitter_buffer_t *jb) {
+  return jb && jb->initialized && jb->has_sr && jb->cname_len;
+}
+
+static int same_group(const jitter_buffer_t *a, const jitter_buffer_t *b) {
+  return eligible(a) && eligible(b) && a->cname_len == b->cname_len &&
+      memcmp(a->cname, b->cname, a->cname_len) == 0;
+}
+
+/* Preferred local deadline of the last ordered RTP reference, ignoring
+ * any existing sync hold. Round to the next millisecond. */
+static int reference_deadline(const jitter_buffer_t *jb, int64_t *out) {
+  if (jb->origin_ms > (uint64_t)INT64_MAX - jb->target_delay_ms) return -1;
+  const int64_t origin = (int64_t)(jb->origin_ms + jb->target_delay_ms);
+  const int64_t seconds = jb->reference_ticks / jb->clock_rate;
+  if (seconds > (INT64_MAX - 1000) / 1000 ||
+      seconds < (INT64_MIN + 1000) / 1000) return -1;
+  const int64_t fraction = (jb->reference_ticks % jb->clock_rate) * 1000;
+  const int64_t offset = seconds * 1000 + fraction / jb->clock_rate +
+      (fraction > 0 && fraction % jb->clock_rate != 0);
+  if (offset > INT64_MAX - origin) return -1;
+  *out = origin + offset;
+  return 0;
+}
+
+/* Convert a serial NTP difference to nearest milliseconds. Splitting the
+ * Q32.32 representation keeps the computation within 64 bits. */
+static int ntp_delta_ms(uint64_t ntp, uint64_t origin, int64_t *out) {
+  const uint64_t difference = ntp - origin;
+  if (difference == (UINT64_C(1) << 63u)) return -1;
+  const int negative = difference > INT64_MAX;
+  const uint64_t magnitude = negative ? 0u - difference : difference;
+  const int64_t ms = (int64_t)((magnitude >> 32u) * 1000u +
+      (((magnitude & UINT32_MAX) * 1000u + (UINT64_C(1) << 31u)) >> 32u));
+  *out = negative ? -ms : ms;
+  return 0;
+}
+
+static int group_candidate(const jitter_buffer_t *jb, uint64_t group_ntp, int64_t *out) {
+  uint64_t ntp;
+  int64_t deadline, offset;
+  if (rtp_timestamp_map_ntp(jb->reference_timestamp, jb->sr_timestamp,
+          jb->sr_ntp, jb->clock_rate, &ntp) != 0 ||
+      reference_deadline(jb, &deadline) != 0 ||
+      ntp_delta_ms(ntp, group_ntp, &offset) != 0 ||
+      (offset < 0 && deadline > INT64_MAX + offset) ||
+      (offset > 0 && deadline < INT64_MIN + offset))
+    return -1;
+  *out = deadline - offset;
+  return 0;
+}
+
+size_t jitter_buffer_synchronize(jitter_buffer_t *const *buffers, size_t count) {
+  size_t synchronized = 0;
+  for (size_t i = 0; i < count; ++i) {
+    jitter_buffer_t *leader = buffers[i];
+    if (!eligible(leader)) {
+      if (leader) clear_sync(leader);
+      continue;
+    }
+    size_t earlier = 0;
+    for (; earlier < i; ++earlier) {
+      if (same_group(buffers[earlier], leader)) break;
+    }
+    if (earlier < i) continue;
+
+    size_t members = 0;
+    int unchanged = leader->sync_members != 0;
+    for (size_t j = i; j < count; ++j) {
+      const jitter_buffer_t *jb = buffers[j];
+      if (!same_group(leader, jb)) continue;
+      ++members;
+      if (jb->sync_members != leader->sync_members ||
+          jb->sync_ntp != leader->sync_ntp ||
+          jb->sync_local_ms != leader->sync_local_ms)
+        unchanged = 0;
+    }
+    if (members >= 2u && unchanged && leader->sync_members == members) {
+      synchronized += members;
+      continue;
+    }
+
+    uint64_t group_ntp = 0;
+    int64_t latest = INT64_MIN;
+    int valid = members >= 2u &&
+        rtp_timestamp_map_ntp(leader->reference_timestamp, leader->sr_timestamp,
+            leader->sr_ntp, leader->clock_rate, &group_ntp) == 0;
+    for (size_t j = i; valid && j < count; ++j) {
+      const jitter_buffer_t *jb = buffers[j];
+      if (!same_group(leader, jb)) continue;
+      int64_t candidate;
+      if (group_candidate(jb, group_ntp, &candidate) != 0) {
+        valid = 0;
+      } else if (candidate > latest) {
+        latest = candidate;
+      }
+    }
+    /* The group uses the latest preferred origin. No earlier deadline
+     * and no delay beyond the configured buffering budget. */
+    for (size_t j = i; valid && j < count; ++j) {
+      const jitter_buffer_t *jb = buffers[j];
+      if (!same_group(leader, jb)) continue;
+      int64_t candidate;
+      const uint32_t budget = jb->max_delay_ms > jb->target_delay_ms ?
+          jb->max_delay_ms - jb->target_delay_ms : 0u;
+      if (group_candidate(jb, group_ntp, &candidate) != 0 ||
+          (uint64_t)latest - (uint64_t)candidate > budget)
+        valid = 0;
+    }
+    for (size_t j = i; j < count; ++j) {
+      jitter_buffer_t *jb = buffers[j];
+      if (!same_group(leader, jb)) continue;
+      clear_sync(jb);
+      if (valid) {
+        int64_t candidate;
+        if (group_candidate(jb, group_ntp, &candidate) == 0) {
+          jb->sync_members = members;
+          jb->sync_ntp = group_ntp;
+          jb->sync_local_ms = latest;
+          jb->sync_delay_ms = (uint32_t)((uint64_t)latest - (uint64_t)candidate);
+          ++synchronized;
+        }
+      }
+    }
+  }
+  return synchronized;
+}
+
 int jitter_buffer_put(jitter_buffer_t *jb, const rtp_packet_t *pkt, uint64_t now_ms) {
   if (!jb || !pkt || pkt->payload_len > jb->slot_size ||
-      (!pkt->payload && pkt->payload_len)) return -1;
+      (!pkt->payload && pkt->payload_len) ||
+      claim_ssrc(jb, pkt->header.ssrc) != 0) return -1;
 
   const uint16_t seq = pkt->header.sequence;
   const uint32_t ts = pkt->header.timestamp;
@@ -279,6 +464,7 @@ int jitter_buffer_get_missing(jitter_buffer_t *jb, uint16_t *missing, int max_co
 
 void jitter_buffer_set_delay_bounds(jitter_buffer_t *jb, uint32_t min_ms, uint32_t max_ms) {
   if (!jb || min_ms > max_ms) return;
+  clear_sync(jb);
   jb->min_delay_ms = min_ms;
   jb->max_delay_ms = max_ms;
 
