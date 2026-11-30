@@ -16,8 +16,9 @@
 /* A single loopback socket forwards opaque packets between the two
  * actual ICE endpoints. Only their advertised candidate port changes.
  * STUN authentication, DTLS and SRTP remain completely end-to-end.
- * FIFO entries are released after a fixed one-way delay; bursts do not
- * serialize into a sum of per-packet sleeps. Test-only, bounded storage. */
+ * FIFO entries use the delay in effect at admission; a delay transition
+ * never changes a queued datagram's due time. Bursts do not serialize
+ * into a sum of per-packet sleeps. Test-only, bounded storage. */
 enum { RTC_WHEP_ONE_WAY_MS = 75, RTC_WHEP_PROXY_CAPACITY = 64,
        RTC_WHEP_PROXY_BYTES = 2048 };
 #ifdef _WIN32
@@ -48,6 +49,7 @@ struct rtc_whep_proxy_s {
     atomic_int stop;
     atomic_int failed;
     atomic_uint nacks;
+    atomic_uint one_way_ms;
     rtc_whep_proxy_packet_t pending[RTC_WHEP_PROXY_CAPACITY];
 };
 
@@ -108,7 +110,8 @@ static void rtc_whep_proxy_run(void *arg) {
             pkt->destination.sin_port = htons(proxy->receiver_port);
         } else goto failed;
         pkt->len = (size_t)received;
-        pkt->due_ms = monotonic_ms() + RTC_WHEP_ONE_WAY_MS;
+        pkt->due_ms = monotonic_ms() +
+            atomic_load_explicit(&proxy->one_way_ms, memory_order_acquire);
         ++count;
     }
     return;
@@ -138,6 +141,7 @@ rtc_whep_proxy_t *rtc_whep_proxy_create(void) {
     atomic_init(&proxy->stop, 0);
     atomic_init(&proxy->failed, 0);
     atomic_init(&proxy->nacks, 0u);
+    atomic_init(&proxy->one_way_ms, RTC_WHEP_ONE_WAY_MS);
     return proxy;
 failed:
     free(proxy);
@@ -157,6 +161,10 @@ int rtc_whep_proxy_start(rtc_whep_proxy_t *proxy, uint16_t receiver_port,
     proxy->receiver_port = receiver_port;
     proxy->sender_port = sender_port;
     return sync_thread_create(&proxy->thread, rtc_whep_proxy_run, proxy);
+}
+
+void rtc_whep_proxy_set_delay(rtc_whep_proxy_t *proxy, unsigned one_way_ms) {
+    atomic_store_explicit(&proxy->one_way_ms, one_way_ms, memory_order_release);
 }
 
 unsigned rtc_whep_proxy_nacks(const rtc_whep_proxy_t *proxy) {

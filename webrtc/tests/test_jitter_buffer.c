@@ -758,6 +758,32 @@ void test_jitter_buffer_adaptive_group_delay(void) {
   check_equal(audio->adaptive_delay_ms, 5u);
   check_equal(video->adaptive_delay_ms, 8u);
   check_equal(jitter_buffer_get_delay(audio), 55u);
+
+  /* The actual adaptive margin changes both the repair and playout
+   * boundary. With a 500 ms successor timestamp offset and 50 ms
+   * floor, equality rejects a 450 ms repair at 100 ms. Fresh observed
+   * burst variation adds 5 ms and makes the same gap repairable. */
+  jitter_buffer_reset(audio);
+  jitter_buffer_set_delay_bounds(audio, 10u, 90u);
+  a.header.sequence = 10u;
+  a.header.timestamp = 48000u;
+  check_equal(jitter_buffer_put(audio, &a, 16000u), 0);
+  a.header.sequence = 12u;
+  a.header.timestamp = 72000u;
+  check_equal(jitter_buffer_put(audio, &a, 16000u), 0);
+  uint16_t missing[2];
+  check_equal(jitter_buffer_get_missing(audio, missing, 2, 16100u, 450u), 0);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 16100u), 0u);
+  check_equal(jitter_buffer_get_delay(audio), 55u);
+  check_equal(jitter_buffer_get_missing(audio, missing, 2, 16100u, 450u), 1);
+  check_equal(missing[0], 11u);
+  check_equal(jitter_buffer_get_missing(audio, missing, 2, 16100u, 455u), 0);
+  check_equal(jitter_buffer_get(audio, out, sizeof(out), &len, &ts, 16554u), 1);
+  check_equal(ts, 48000u);
+  check_equal(jitter_buffer_get(audio, out, sizeof(out), &len, &ts, 16554u), 0);
+  check_equal(jitter_buffer_get(audio, out, sizeof(out), &len, &ts, 16555u), 1);
+  check_equal(ts, 72000u);
+  check_equal(audio->packets_lost, 1u);
 done:
   jitter_buffer_destroy(video);
   jitter_buffer_destroy(audio);
