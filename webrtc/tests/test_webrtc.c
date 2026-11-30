@@ -591,7 +591,10 @@ static int rtc_whep_qualify_repair(turbo_media_webrtc_session_t *session,
     uint64_t generation;
     if (!audio || turbo_media_track_get_type(audio) != TURBO_RTC_MEDIA_TRACK_AUDIO ||
         turbo_media_get_path_rtt(ctx, &rtt, &age, &generation) != 0 ||
-        !generation || age >= 30000u || rtt >= 250u) return TURBO_MEDIA_ERR_STATE;
+        !generation || age >= 30000u || rtt >= 250u) {
+        fprintf(stderr, "WHEP repair: no qualifying audio/path RTT\n");
+        return TURBO_MEDIA_ERR_STATE;
+    }
 
     rtc_whep_wire_t wire;
     atomic_init(&wire.published, 0u);
@@ -602,6 +605,7 @@ static int rtc_whep_qualify_repair(turbo_media_webrtc_session_t *session,
     unsigned delivered = 0;
     int repaired = 0;
     int result = TURBO_MEDIA_ERR_STATE;
+    const char *stage = "publish burst";
 
     /* Quiesce the previous raw observer before the final episode. The
      * original two-packet SR/CNAME assertions remain unchanged. */
@@ -626,9 +630,11 @@ static int rtc_whep_qualify_repair(turbo_media_webrtc_session_t *session,
 
     const uint64_t deadline = monotonic_ms() + 3000u;
     do {
+        stage = "pump sender";
         if (turbo_media_webrtc_session_pump(session) != TURBO_MEDIA_OK ||
             atomic_load_explicit(&wire.overflow, memory_order_acquire))
             goto done;
+        stage = "receive encrypted wire";
         while (consumed < atomic_load_explicit(&wire.published, memory_order_acquire)) {
             const rtc_whep_datagram_t *pkt = &wire.packets[consumed++];
             if (pkt->len < 4u) goto done;
@@ -669,12 +675,17 @@ static int rtc_whep_qualify_repair(turbo_media_webrtc_session_t *session,
                     delivered |= 4u;
                 } else goto done;
             }
-            if (turbo_media_feed_data(ctx, pkt->bytes, pkt->len) != 0) goto done;
+            if (turbo_media_feed_data(ctx, pkt->bytes, pkt->len) != 0) {
+                stage = "authenticate/admit media";
+                goto done;
+            }
         }
+        stage = "fresh path RTT";
         uint64_t current_generation;
         if (turbo_media_get_path_rtt(ctx, &rtt, &age, &current_generation) != 0 ||
             generation != current_generation || age >= 30000u || rtt >= 250u)
             goto done;
+        stage = "playout";
         turbo_peer_connection_poll(remote);
         if (capture->repair_decode_error) goto done;
         if (repaired && delivered == 7u && capture->repair_frames == 3u &&
@@ -690,6 +701,12 @@ done:
      * Drain the callback before releasing its stack-backed capture. */
     turbo_dc_peer_set_transport_data_handler(dc, NULL, NULL);
     turbo_media_track_on_frame(audio, NULL);
+    if (result != TURBO_MEDIA_OK)
+        fprintf(stderr, "WHEP repair failed: %s, wire=%u consumed=%u delivered=%u "
+            "original=%d repaired=%d decoded=%u decode_error=%d RTT=%u age=%u\n",
+            stage, atomic_load_explicit(&wire.published, memory_order_acquire),
+            consumed, delivered, original != NULL, repaired, capture->repair_frames,
+            capture->repair_decode_error, rtt, age);
     return result;
 }
 

@@ -508,20 +508,12 @@ static void on_ice_data(salts_ice_agent_t *agent, const void *data, size_t len, 
         return;
     }
 
-    if (len == 0) return;
-    uint8_t first_byte = ((const uint8_t *)data)[0];
-
-    if (first_byte >= 128 && first_byte <= 191) {
-        /* RTP/RTCP */
-        if (pc->media_ctx) {
-            turbo_media_feed_data(pc->media_ctx, data, len);
-        }
-    } else if (first_byte >= 20 && first_byte <= 63) {
-        /* DTLS */
-        if (pc->dc_peer) {
-            turbo_dc_peer_feed_transport_data(pc->dc_peer, data, len);
-        }
-    }
+    /* ICE supplies datagrams, not a second RTP/RTCP dispatcher.
+     * Use the same transport owner and registered media callback as
+     * every other DataChannel transport. Callback detachment must
+     * also stop/drain PeerConnection media ingress. */
+    if (pc->dc_peer)
+        turbo_dc_peer_feed_transport_data(pc->dc_peer, data, len);
 }
 
 static void on_dc_state(turbo_dc_peer_t *peer, turbo_dc_state_t old_state,
