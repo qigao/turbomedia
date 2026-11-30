@@ -406,6 +406,18 @@ int turbo_sfu_node_remove_session(turbo_sfu_node_t *node, const char *room_id,
                 }
             }
             sfu_remove_participant(room->sfu, session->participant_id);
+            /* A retiring participant owns both manually and automatically
+               registered published-track inventory. */
+            for (int j = room->track_count - 1; j >= 0; --j) {
+                if (strcmp(room->tracks[j].participant_id,
+                           session->participant_id) != 0) continue;
+                if (j + 1 < room->track_count) {
+                    memmove(&room->tracks[j], &room->tracks[j + 1],
+                            (size_t)(room->track_count - j - 1) *
+                                sizeof(node_track_t));
+                }
+                --room->track_count;
+            }
             if (i + 1 < room->session_count) {
                 memmove(&room->sessions[i], &room->sessions[i + 1],
                         (size_t)(room->session_count - i - 1) * sizeof(node_session_t));

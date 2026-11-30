@@ -11,6 +11,7 @@
 #include "ivr_whep_transport.h"
 #include "ivr_whip_transport.h"
 #include "tinytest.h"
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -271,7 +272,14 @@ static char g_out_path[1024];
 static int g_seq = 0;
 static ivr_whip_transport_t *g_transport = NULL;
 static ivr_whep_transport_t *g_whep_transport = NULL;
-static uint64_t g_whep_audio_frames = 0;
+static ivr_whip_transport_t *g_dialog_whip = NULL;
+static ivr_whep_transport_t *g_dialog_whep = NULL;
+typedef struct {
+    const ivr_call_ref_t *call;
+    atomic_uint_fast64_t frames;
+} audio_probe_t;
+static audio_probe_t g_caller_audio;
+static audio_probe_t g_dialog_audio;
 static ivr_dtmf_ingress_t *g_dtmf_ingress = NULL;
 static ivr_mutex_t g_dtmf_lock;
 static ivr_mutex_t g_media_state_lock;
@@ -308,15 +316,26 @@ static int view_equal(const ivr_bytes_view_t *left,
              memcmp(left->data, right->data, left->size) == 0));
 }
 
-static int call_identity_matches_fixture(const ivr_call_ref_t *call) {
-    return call && call->call_generation == g_call.call_generation &&
-           call->expected_room_version == g_call.expected_room_version &&
-           view_equal(&call->tenant_id, &g_call.tenant_id) &&
-           view_equal(&call->provider_session_id,
-                      &g_call.provider_session_id) &&
-           view_equal(&call->dialog_id, &g_call.dialog_id) &&
-           view_equal(&call->room_id, &g_call.room_id) &&
-           view_equal(&call->call_id, &g_call.call_id);
+/* Distinct transport identities in the same SFU room. The dialog leg
+   deliberately has its own participant key, not the caller's key. */
+static const ivr_call_ref_t g_dialog_call = {
+    .tenant_id = {"tenant-42", 9},
+    .provider_session_id = {"dialog-session", 14},
+    .dialog_id = {"dialog-leg", 10},
+    .room_id = {"room-42", 7},
+    .call_id = {"dialog-tx", 9},
+    .call_generation = 2,
+    .expected_room_version = 1};
+
+static int call_identity_matches(const ivr_call_ref_t *call,
+                                 const ivr_call_ref_t *expected) {
+    return call && call->call_generation == expected->call_generation &&
+           call->expected_room_version == expected->expected_room_version &&
+           view_equal(&call->tenant_id, &expected->tenant_id) &&
+           view_equal(&call->provider_session_id, &expected->provider_session_id) &&
+           view_equal(&call->dialog_id, &expected->dialog_id) &&
+           view_equal(&call->room_id, &expected->room_id) &&
+           view_equal(&call->call_id, &expected->call_id);
 }
 
 static int spawn_sfu(void) {
@@ -348,9 +367,9 @@ static int provision_room(void) {
     return 0;
 }
 
-static int wait_whip_connected(void) {
+static int wait_whip_connected(ivr_whip_transport_t *transport) {
     for (int attempt = 0; attempt < 800; ++attempt) {
-        if (ivr_whip_transport_connected(g_transport)) {
+        if (ivr_whip_transport_connected(transport)) {
             return 1;
         }
         proc_sleep(TEST_MEDIA_STATE_POLL_MS);
@@ -358,9 +377,9 @@ static int wait_whip_connected(void) {
     return 0;
 }
 
-static int wait_whep_connected(void) {
+static int wait_whep_connected(ivr_whep_transport_t *transport) {
     for (int attempt = 0; attempt < 800; ++attempt) {
-        if (ivr_whep_transport_connected(g_whep_transport)) {
+        if (ivr_whep_transport_connected(transport)) {
             return 1;
         }
         proc_sleep(TEST_MEDIA_STATE_POLL_MS);
@@ -402,17 +421,18 @@ static int configure_audio_route(uint32_t publisher_ssrc) {
            strstr(response, " 200 ") != NULL;
 }
 
-static int send_audio_frames(unsigned frame_count) {
+static int send_audio_frames(ivr_whip_transport_t *transport,
+                             const ivr_call_ref_t *call, unsigned frame_count) {
     ivr_media_transport_t publisher;
     static int16_t samples[320];
 
-    ivr_whip_transport_get_transport(g_transport, &publisher);
+    ivr_whip_transport_get_transport(transport, &publisher);
     for (int index = 0; index < 320; ++index) {
         samples[index] = (int16_t)(800 + (index % 11) * 100);
     }
     for (unsigned frame = 0; frame < frame_count; ++frame) {
         if (publisher.play_audio(
-                publisher.context, &g_call, (const uint8_t *)samples,
+                publisher.context, call, (const uint8_t *)samples,
                 sizeof(samples), 16000) != 0) {
             return 0;
         }
@@ -421,9 +441,9 @@ static int send_audio_frames(unsigned frame_count) {
     return 1;
 }
 
-static int wait_whep_frames_greater_than(uint64_t baseline) {
+static int wait_whep_frames_greater_than(const audio_probe_t *probe, uint64_t baseline) {
     for (int attempt = 0; attempt < 200; ++attempt) {
-        if (g_whep_audio_frames > baseline) {
+        if (atomic_load(&probe->frames) > baseline) {
             return 1;
         }
         proc_sleep(TEST_MEDIA_STATE_POLL_MS);
@@ -431,23 +451,47 @@ static int wait_whep_frames_greater_than(uint64_t baseline) {
     return 0;
 }
 
-static int wait_sfu_room_empty(void) {
-    char response[4096];
+typedef struct {
+    int sessions;
+    int participants;
+    int tracks;
+} room_counts_t;
 
+static int read_sfu_room_counts(room_counts_t *counts) {
+    char response[4096];
+    if (http_post("/api/v1/commands", TEST_CTRL_TOKEN,
+                  "{\"type\":\"get_room_stats\",\"room_id\":\"room-42\"}",
+                  response, sizeof(response)) != 0 || !strstr(response, " 200 "))
+        return 0;
+    const char *sessions = strstr(response, "\"session_count\":");
+    const char *participants = strstr(response, "\"participant_count\":");
+    const char *tracks = strstr(response, "\"published_track_count\":");
+    return sessions && participants && tracks &&
+           sscanf(sessions, "\"session_count\":%d", &counts->sessions) == 1 &&
+           sscanf(participants, "\"participant_count\":%d", &counts->participants) == 1 &&
+           sscanf(tracks, "\"published_track_count\":%d", &counts->tracks) == 1;
+}
+
+static int wait_sfu_room_counts(int sessions, int participants, int tracks) {
+    room_counts_t actual;
     for (int attempt = 0; attempt < 40; ++attempt) {
-        memset(response, 0, sizeof(response));
-        if (http_post("/api/v1/commands", TEST_CTRL_TOKEN,
-                      "{\"type\":\"get_room_stats\","
-                      "\"room_id\":\"room-42\"}",
-                      response, sizeof(response)) == 0 &&
-            strstr(response, " 200 ") &&
-            strstr(response, "\"session_count\":0") &&
-            strstr(response, "\"participant_count\":0")) {
-            return 1;
-        }
+        if (read_sfu_room_counts(&actual) &&
+            actual.sessions == sessions && actual.participants == participants &&
+            actual.tracks == tracks) return 1;
         proc_sleep(100);
     }
     return 0;
+}
+
+static int participant_status(const char *participant, int status) {
+    char command[512], response[4096], expected[16];
+    snprintf(command, sizeof(command),
+             "{\"type\":\"get_participant_stats\",\"room_id\":\"room-42\","
+             "\"participant_id\":\"%s\"}", participant);
+    snprintf(expected, sizeof(expected), " %d ", status);
+    return http_post("/api/v1/commands", TEST_CTRL_TOKEN, command,
+                     response, sizeof(response)) == 0 &&
+           strstr(response, expected) != NULL;
 }
 
 static unsigned media_terminal_count(const media_state_counts_t *counts) {
@@ -491,13 +535,11 @@ static int wait_for_media_terminal(const media_state_counts_t *counts,
 static int on_whep_audio(void *context, const ivr_call_ref_t *call,
                          const uint8_t *pcm, size_t length,
                          uint32_t sample_rate, uint64_t rtp_timestamp) {
-    uint64_t *frames = (uint64_t *)context;
+    audio_probe_t *probe = (audio_probe_t *)context;
     (void)rtp_timestamp;
-    if (!frames || !call_identity_matches_fixture(call) || !pcm ||
-        length == 0 || sample_rate == 0) {
-        return -1;
-    }
-    (*frames)++;
+    if (!probe || !call_identity_matches(call, probe->call) || !pcm ||
+        length == 0 || sample_rate == 0) return -1;
+    atomic_fetch_add(&probe->frames, 1u);
     return 0;
 }
 
@@ -507,7 +549,7 @@ static int on_whep_rtp(void *context, const ivr_call_ref_t *call,
                        uint64_t source_generation) {
     ivr_dtmf_input_t input;
     ivr_dtmf_ingress_t *ingress = (ivr_dtmf_ingress_t *)context;
-    if (!ingress || !call_identity_matches_fixture(call) ||
+    if (!ingress || !call_identity_matches(call, &g_call) ||
         payload_type != 126u ||
         ivr_dtmf_ingress_submit_rtp(
             ingress, call, source_generation, rtp_timestamp, payload,
@@ -531,7 +573,7 @@ static void on_media_state(void *context, const ivr_call_ref_t *call,
         return;
     }
     ivr_mutex_lock(&g_media_state_lock);
-    if (!call_identity_matches_fixture(call)) {
+    if (!call_identity_matches(call, &g_call)) {
         counts->invalid_identity++;
         ivr_mutex_unlock(&g_media_state_lock);
         return;
@@ -622,16 +664,27 @@ void setUp(void) {
     wcfg.on_state = on_media_state;
     wcfg.state_context = &g_whep_states;
     wcfg.on_audio = on_whep_audio;
-    wcfg.audio_context = &g_whep_audio_frames;
+    wcfg.audio_context = &g_caller_audio;
     wcfg.telephone_event_payload_type = 126u;
     wcfg.on_rtp = on_whep_rtp;
     wcfg.rtp_context = g_dtmf_ingress;
-    g_whep_audio_frames = 0;
+    g_caller_audio.call = &g_call;
+    atomic_store(&g_caller_audio.frames, 0u);
+    g_dialog_audio.call = &g_dialog_call;
+    atomic_store(&g_dialog_audio.frames, 0u);
     check_equal(ivr_whep_transport_create(&wcfg, &g_whep_transport), IVR_OK);
     check_not_null(g_whep_transport);
 }
 
 void tearDown(void) {
+    if (g_dialog_whep) {
+        ivr_whep_transport_destroy(g_dialog_whep);
+        g_dialog_whep = NULL;
+    }
+    if (g_dialog_whip) {
+        ivr_whip_transport_destroy(g_dialog_whip);
+        g_dialog_whip = NULL;
+    }
     if (g_whep_transport) {
         ivr_whep_transport_destroy(g_whep_transport);
         g_whep_transport = NULL;
@@ -809,10 +862,10 @@ void test_whep_subscribe_connect_and_stop(void) {
                                     sizeof(samples), 16000)), (int)(0));
         proc_sleep(20);
     }
-    for (int i = 0; i < 200 && g_whep_audio_frames == 0; ++i) {
+    for (int i = 0; i < 200 && atomic_load(&g_caller_audio.frames) == 0; ++i) {
         proc_sleep(25);
     }
-    check_true(g_whep_audio_frames > 0);
+    check_true(atomic_load(&g_caller_audio.frames) > 0);
     check_true(ivr_whep_transport_frames_received(g_whep_transport) > 0);
     whep_states = media_state_snapshot(&g_whep_states);
     check_equal((uint64_t)(whep_states.input_stalled), (uint64_t)(1u));
@@ -898,21 +951,21 @@ void test_sfu_restart_reconnects_same_call_and_resumes_rtp(void) {
     uint32_t publisher_ssrc;
 
     check_equal(ivr_whip_transport_start(g_transport, &g_call), IVR_OK);
-    check_true(wait_whip_connected());
+    check_true(wait_whip_connected(g_transport));
     publisher_ssrc = ivr_whip_transport_ssrc(g_transport);
     check_true(publisher_ssrc != 0u);
     check_true(configure_audio_route(publisher_ssrc));
     check_equal(ivr_whep_transport_start(g_whep_transport, &g_call,
                                          "call-42-rx"), IVR_OK);
-    check_true(wait_whep_connected());
-    check_true(send_audio_frames(30u));
-    check_true(wait_whep_frames_greater_than(0u));
+    check_true(wait_whep_connected(g_whep_transport));
+    check_true(send_audio_frames(g_transport, &g_call, 30u));
+    check_true(wait_whep_frames_greater_than(&g_caller_audio, 0u));
 
     whip_before = media_state_snapshot(&g_whip_states);
     whep_before = media_state_snapshot(&g_whep_states);
     whip_terminal_before = media_terminal_count(&g_whip_states);
     whep_terminal_before = media_terminal_count(&g_whep_states);
-    frames_before_restart = g_whep_audio_frames;
+    frames_before_restart = atomic_load(&g_caller_audio.frames);
 
     kill_child(&g_sfu);
     check_true(wait_for_media_terminal(&g_whip_states, whip_terminal_before));
@@ -932,13 +985,13 @@ void test_sfu_restart_reconnects_same_call_and_resumes_rtp(void) {
     check_true(spawn_sfu());
     check_true(provision_room());
     check_equal(ivr_whip_transport_start(g_transport, &g_call), IVR_OK);
-    check_true(wait_whip_connected());
+    check_true(wait_whip_connected(g_transport));
     publisher_ssrc = ivr_whip_transport_ssrc(g_transport);
     check_true(publisher_ssrc != 0u);
     check_true(configure_audio_route(publisher_ssrc));
     check_equal(ivr_whep_transport_start(g_whep_transport, &g_call,
                                          "call-42-rx"), IVR_OK);
-    check_true(wait_whep_connected());
+    check_true(wait_whep_connected(g_whep_transport));
 
     whip_after = media_state_snapshot(&g_whip_states);
     whep_after = media_state_snapshot(&g_whep_states);
@@ -949,17 +1002,120 @@ void test_sfu_restart_reconnects_same_call_and_resumes_rtp(void) {
     check_equal((uint64_t)(whip_after.invalid_identity), (uint64_t)(0u));
     check_equal((uint64_t)(whep_after.invalid_identity), (uint64_t)(0u));
 
-    frames_after_reconnect = g_whep_audio_frames;
+    frames_after_reconnect = atomic_load(&g_caller_audio.frames);
     check_true(frames_after_reconnect >= frames_before_restart);
-    check_true(send_audio_frames(30u));
-    check_true(wait_whep_frames_greater_than(frames_after_reconnect));
+    check_true(send_audio_frames(g_transport, &g_call, 30u));
+    check_true(wait_whep_frames_greater_than(&g_caller_audio, frames_after_reconnect));
     check_true(ivr_whip_transport_connected(g_transport));
     check_true(ivr_whep_transport_connected(g_whep_transport));
 
     check_equal((int)(ivr_whep_transport_stop(g_whep_transport, &g_call)), (int)(0));
     ivr_whip_transport_get_transport(g_transport, &publisher);
     check_equal((int)(publisher.stop(publisher.context, &g_call)), (int)(0));
-    check_true(wait_sfu_room_empty());
+    check_true(wait_sfu_room_counts(0, 0, 0));
+}
+
+/* Real local DELETE of both dialog-owned legs while a distinct caller
+   publisher/receiver remains active. The retained pair must deliver fresh
+   audio, not merely retain a connected flag or stale room row. */
+void test_owned_dialog_detach_preserves_other_media(void) {
+    check_equal(ivr_whip_transport_start(g_transport, &g_call), IVR_OK);
+    check_true(wait_whip_connected(g_transport));
+    const uint32_t caller_ssrc = ivr_whip_transport_ssrc(g_transport);
+    check_true(caller_ssrc != 0u);
+    check_true(configure_audio_route(caller_ssrc));
+    check_equal(ivr_whep_transport_start(g_whep_transport, &g_call,
+                                         "call-42-rx"), IVR_OK);
+    check_true(wait_whep_connected(g_whep_transport));
+    check_true(send_audio_frames(g_transport, &g_call, 30u));
+    check_true(wait_whep_frames_greater_than(&g_caller_audio, 0u));
+
+    room_counts_t baseline = {0};
+    check_true(read_sfu_room_counts(&baseline));
+    check_equal(baseline.sessions, 2);
+    check_equal(baseline.participants, 2);
+    check_true(baseline.tracks >= 1);
+
+    char url[64];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d", TEST_SFU_PORT);
+    ivr_whip_transport_config_t wc = {
+        .sfu_base_url = url, .media_token = TEST_MEDIA_TOKEN,
+        .allow_plaintext_loopback = 1, .allow_loopback = 1,
+        .sample_rate = 16000, .connect_timeout_ms = 15000};
+    ivr_whep_transport_config_t rc = {
+        .sfu_base_url = url, .media_token = TEST_MEDIA_TOKEN,
+        .allow_plaintext_loopback = 1, .allow_loopback = 1,
+        .sample_rate = 16000, .connect_timeout_ms = 15000,
+        .on_audio = on_whep_audio, .audio_context = &g_dialog_audio};
+    check_equal(ivr_whip_transport_create(&wc, &g_dialog_whip), IVR_OK);
+    check_equal(ivr_whep_transport_create(&rc, &g_dialog_whep), IVR_OK);
+    check_equal(ivr_whip_transport_start(g_dialog_whip, &g_dialog_call), IVR_OK);
+    check_true(wait_whip_connected(g_dialog_whip));
+    const uint32_t dialog_ssrc = ivr_whip_transport_ssrc(g_dialog_whip);
+    check_true(dialog_ssrc != 0u);
+    char response[4096], command[1024];
+    snprintf(command, sizeof(command),
+             "{\"type\":\"register_published_track\",\"room_id\":\"room-42\","
+             "\"participant_id\":\"dialog-tx\",\"track_id\":\"dialog-published\","
+             "\"main_ssrc\":%u,\"layer_ssrcs\":[%u],"
+             "\"kind\":\"audio\",\"codec_name\":\"opus\"}",
+             dialog_ssrc, dialog_ssrc);
+    check_equal(http_post("/api/v1/commands", TEST_CTRL_TOKEN, command,
+                          response, sizeof(response)), 0);
+    check_not_null(strstr(response, " 200 "));
+    check_equal(http_post("/api/v1/commands", TEST_CTRL_TOKEN,
+                "{\"type\":\"set_track_subscription\",\"room_id\":\"room-42\","
+                "\"receiver_participant_id\":\"dialog-rx\","
+                "\"track_id\":\"caller-audio-42\",\"enabled\":true,"
+                "\"muted\":false,\"policy_source\":\"ivr\"}",
+                response, sizeof(response)), 0);
+    check_not_null(strstr(response, " 200 "));
+    check_equal(ivr_whep_transport_start(g_dialog_whep, &g_dialog_call,
+                                         "dialog-rx"), IVR_OK);
+    check_true(wait_whep_connected(g_dialog_whep));
+    check_true(send_audio_frames(g_transport, &g_call, 30u));
+    check_true(wait_whep_frames_greater_than(&g_dialog_audio, 0u));
+
+    room_counts_t before = {0};
+    check_true(read_sfu_room_counts(&before));
+    check_equal(before.sessions, 4);
+    check_equal(before.participants, 4);
+    check_true(before.tracks > baseline.tracks);
+    ivr_media_transport_t dialog_sender;
+    ivr_whip_transport_get_transport(g_dialog_whip, &dialog_sender);
+    ivr_call_ref_t wrong = g_dialog_call;
+    wrong.call_generation++;
+    check_equal(dialog_sender.stop(dialog_sender.context, &wrong), -1);
+    check_equal(ivr_whep_transport_stop(g_dialog_whep, &wrong), -1);
+    check_true(wait_sfu_room_counts(4, 4, before.tracks));
+
+    check_equal(ivr_whep_transport_stop(g_dialog_whep, &g_dialog_call), 0);
+    check_false(ivr_whep_transport_connected(g_dialog_whep));
+    check_true(wait_sfu_room_counts(3, 3, before.tracks));
+    check_true(participant_status("dialog-rx", 404));
+    check_true(participant_status("dialog-tx", 200));
+
+    check_equal(dialog_sender.stop(dialog_sender.context, &g_dialog_call), 0);
+    check_false(ivr_whip_transport_connected(g_dialog_whip));
+    check_true(wait_sfu_room_counts(2, 2, baseline.tracks));
+    check_true(participant_status("dialog-tx", 404));
+    check_true(participant_status("call-42", 200));
+    check_true(participant_status("call-42-rx", 200));
+    check_true(ivr_whip_transport_connected(g_transport));
+    check_true(ivr_whep_transport_connected(g_whep_transport));
+    const uint64_t survivor_frames = atomic_load(&g_caller_audio.frames);
+    const uint64_t retired_frames = atomic_load(&g_dialog_audio.frames);
+    check_true(send_audio_frames(g_transport, &g_call, 30u));
+    check_true(wait_whep_frames_greater_than(&g_caller_audio, survivor_frames));
+    check_equal(atomic_load(&g_dialog_audio.frames), retired_frames);
+
+    /* Removing the remaining owned publisher must clear the manually
+       registered caller track too, not just its auto-published track. */
+    ivr_media_transport_t caller_sender;
+    ivr_whip_transport_get_transport(g_transport, &caller_sender);
+    check_equal(ivr_whep_transport_stop(g_whep_transport, &g_call), 0);
+    check_equal(caller_sender.stop(caller_sender.context, &g_call), 0);
+    check_true(wait_sfu_room_counts(0, 0, 0));
 }
 
 spec("test_ivr_whip_transport") {
@@ -970,4 +1126,5 @@ spec("test_ivr_whip_transport") {
   it("test_create_copies_config_and_null_token") { test_create_copies_config_and_null_token(); };
   it("test_whep_subscribe_connect_and_stop") { test_whep_subscribe_connect_and_stop(); };
   it("test_sfu_restart_reconnects_same_call_and_resumes_rtp") { test_sfu_restart_reconnects_same_call_and_resumes_rtp(); };
+  it("test_owned_dialog_detach_preserves_other_media") { test_owned_dialog_detach_preserves_other_media(); };
 }
