@@ -63,12 +63,14 @@ typedef struct jitter_buffer_s {
   double sr_rate_error_ppm;
 
   /* Fixed common group anchor and bounded nonnegative hold in addition
-   * to configured delay. Only new usable SR pairs may slew the hold. */
+   * to configured delay. New usable SR pairs set a finite hold target. */
   size_t sync_members;
   uint64_t sync_ntp;
   int64_t sync_local_ms;
   uint32_t sync_delay_ms;
-  uint64_t sync_slew_ntp;
+  uint32_t sync_target_delay_ms;
+  uint64_t sync_target_ntp;
+  uint64_t sync_target_seen_ms;
   uint64_t sync_last_slew_ms;
 
   /* Configured delay and RFC 3550 interarrival jitter (Q4 ticks).
@@ -134,9 +136,11 @@ TURBO_MEDIA_API int jitter_buffer_sender_rate_error_ppm(const jitter_buffer_t *j
  * buffers. Group formation uses their existing local RTP deadlines and
  * SR maps; no track is accelerated, and total delay must fit its maximum.
  * Groups with unavailable/conflicting clocks remain explicitly local.
- * Stable groups apply at most one 1 ms hold correction per new usable
- * SR pair, at least 100 ms apart, never outside the delay budget.
- * Rate magnitude above 2000 ppm is not admitted to the controller.
+ * Each new usable SR pair sets one absolute hold target within the
+ * delay budget. Stable groups move toward it by at most 1 ms per poll,
+ * at least 100 ms between steps, without banking missed steps.
+ * A target expires 30 s after first observation on the receive owner;
+ * rate magnitude above 2000 ppm cancels the target. No extrapolation.
  * now_ms is the receive owner's monotonic poll clock.
  * Returns the number of currently synchronized tracks. */
 TURBO_MEDIA_API size_t jitter_buffer_synchronize(jitter_buffer_t *const *buffers,

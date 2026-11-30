@@ -49,7 +49,9 @@ static void clear_sync(jitter_buffer_t *jb) {
   jb->sync_ntp = 0;
   jb->sync_local_ms = 0;
   jb->sync_delay_ms = 0;
-  jb->sync_slew_ntp = 0;
+  jb->sync_target_delay_ms = 0;
+  jb->sync_target_ntp = 0;
+  jb->sync_target_seen_ms = 0;
   jb->sync_last_slew_ms = 0;
 }
 
@@ -265,26 +267,48 @@ int jitter_buffer_playout_phase_error_ms(const jitter_buffer_t *jb, int64_t *err
   return 0;
 }
 
-/* One 1 ms correction per new usable SR pair, at least 100 ms apart.
- * Raw rate outliers remain observable but cannot drive this controller.
- * A fixed group anchor and bounded hold leave saturation measurable. */
+/* Each newly observed SR pair establishes one bounded absolute hold
+ * target. Subsequent owner polls move toward it, not toward a moving
+ * packet-reference residual. A missing, expired or unusable report
+ * stops the controller without reverting the already applied hold. */
 static void slew_group_member(jitter_buffer_t *jb, uint64_t now_ms) {
-  if (!jb->has_sr_rate || jb->sync_slew_ntp == jb->sr_ntp ||
-      now_ms < jb->sync_last_slew_ms ||
-      now_ms - jb->sync_last_slew_ms < 100u)
+  if (now_ms < jb->sync_last_slew_ms || now_ms < jb->sync_target_seen_ms)
     return;
-  jb->sync_slew_ntp = jb->sr_ntp;
-  jb->sync_last_slew_ms = now_ms;
-  if (jb->sr_rate_error_ppm < -2000.0 || jb->sr_rate_error_ppm > 2000.0)
+  if (jb->sync_target_ntp != jb->sr_ntp) {
+    jb->sync_target_ntp = jb->sr_ntp;
+    jb->sync_target_seen_ms = now_ms;
+    jb->sync_target_delay_ms = jb->sync_delay_ms;
+    int64_t phase;
+    if (jb->has_sr_rate && jb->sr_rate_error_ppm >= -2000.0 &&
+        jb->sr_rate_error_ppm <= 2000.0 &&
+        jitter_buffer_playout_phase_error_ms(jb, &phase) == 0) {
+      const uint32_t budget = jb->max_delay_ms > jb->target_delay_ms ?
+          jb->max_delay_ms - jb->target_delay_ms : 0u;
+      const int64_t hold = jb->sync_delay_ms;
+      /* Clamp before subtraction, including extreme signed residuals. */
+      if (phase >= hold)
+        jb->sync_target_delay_ms = 0;
+      else if (phase <= hold - (int64_t)budget)
+        jb->sync_target_delay_ms = budget;
+      else
+        jb->sync_target_delay_ms = (uint32_t)(hold - phase);
+    }
+  }
+
+  /* Freshness starts at the first owner poll that observes the new
+   * SR. Never extrapolate it or bank correction steps across idle polls. */
+  if (now_ms - jb->sync_target_seen_ms >= 30000u) {
+    jb->sync_target_delay_ms = jb->sync_delay_ms;
     return;
-  int64_t phase;
-  if (jitter_buffer_playout_phase_error_ms(jb, &phase) != 0) return;
-  const uint32_t budget = jb->max_delay_ms > jb->target_delay_ms ?
-      jb->max_delay_ms - jb->target_delay_ms : 0u;
-  if (phase > 0 && jb->sync_delay_ms > 0u)
+  }
+  if (now_ms - jb->sync_last_slew_ms < 100u) return;
+  if (jb->sync_delay_ms > jb->sync_target_delay_ms)
     --jb->sync_delay_ms;
-  else if (phase < 0 && jb->sync_delay_ms < budget)
+  else if (jb->sync_delay_ms < jb->sync_target_delay_ms)
     ++jb->sync_delay_ms;
+  else
+    return;
+  jb->sync_last_slew_ms = now_ms;
 }
 
 size_t jitter_buffer_synchronize(jitter_buffer_t *const *buffers, size_t count,
@@ -359,7 +383,9 @@ size_t jitter_buffer_synchronize(jitter_buffer_t *const *buffers, size_t count,
           jb->sync_ntp = group_ntp;
           jb->sync_local_ms = latest;
           jb->sync_delay_ms = (uint32_t)((uint64_t)latest - (uint64_t)candidate);
-          jb->sync_slew_ntp = jb->sr_ntp;
+          jb->sync_target_delay_ms = jb->sync_delay_ms;
+          jb->sync_target_ntp = jb->sr_ntp;
+          jb->sync_target_seen_ms = now_ms;
           jb->sync_last_slew_ms = now_ms;
           ++synchronized;
         }
