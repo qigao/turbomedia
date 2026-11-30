@@ -579,6 +579,9 @@ static int g_prepare_calls = 0;
 static int g_release_calls = 0;
 static atomic_int g_media_result_calls;
 static atomic_int g_last_media_result_status;
+static atomic_int g_media_result_admission;
+static atomic_int g_media_result_attempts;
+static atomic_uint_fast64_t g_last_media_result_generation;
 static atomic_int g_media_event_calls;
 static atomic_int g_media_event_result;
 static atomic_int g_inventory_page_calls;
@@ -596,8 +599,11 @@ static ivr_status_t test_observe_media_result(
     void *context, const ivr_media_command_result_t *result) {
     (void)context;
     atomic_store(&g_last_media_result_status, result->status_code);
-    atomic_fetch_add(&g_media_result_calls, 1);
-    return IVR_OK;
+    atomic_store(&g_last_media_result_generation, result->operation_generation);
+    atomic_fetch_add(&g_media_result_attempts, 1);
+    ivr_status_t status = (ivr_status_t)atomic_load(&g_media_result_admission);
+    if (status == IVR_OK) atomic_fetch_add(&g_media_result_calls, 1);
+    return status;
 }
 
 static ivr_status_t test_observe_media_event(
@@ -742,6 +748,9 @@ void setUp(void) {
     g_release_calls = 0;
     atomic_store(&g_media_result_calls, 0);
     atomic_store(&g_last_media_result_status, IVR_OK);
+    atomic_store(&g_media_result_admission, IVR_OK);
+    atomic_store(&g_media_result_attempts, 0);
+    atomic_store(&g_last_media_result_generation, 0u);
     atomic_store(&g_media_event_calls, 0);
     atomic_store(&g_media_event_result, IVR_OK);
     atomic_store(&g_inventory_page_calls, 0);
@@ -852,6 +861,20 @@ void test_live_join_reply_idempotent_stale(void) {
     check_equal((uint64_t)((uint64_t)summary.version), (uint64_t)(2u));
 }
 
+/* Acceptance and owner settlement are separate; wait for both, not just
+   the callback's counter, before issuing another command. */
+static int wait_media_results(int count) {
+    for (int i = 0; i < 200; ++i) {
+        if (atomic_load(&g_media_result_calls) >= count) {
+            ivr_control_adapter_stats_t stats;
+            ivr_control_adapter_get_stats(g_adapter, &stats);
+            if (stats.pending_media_results == 0u) return 1;
+        }
+        ivr_thread_sleep_ms(20);
+    }
+    return 0;
+}
+
 static void test_dialog_media_route_close(ivr_status_t close_result) {
     ivr_media_command_t command;
     ivr_media_command_t received;
@@ -892,9 +915,7 @@ static void test_dialog_media_route_close(ivr_status_t close_result) {
     check_equal((uint64_t)(received.operation_generation), (uint64_t)(command.operation_generation));
     check_equal(ivr_control_gateway_send_media_result(
                                   g_gateway, &received, IVR_OK, "", ""), IVR_OK);
-    for (int i = 0; i < 200 && atomic_load(&g_media_result_calls) == 0; ++i) {
-        ivr_thread_sleep_ms(20);
-    }
+    check_true(wait_media_results(1));
     check_equal((int)(atomic_load(&g_media_result_calls)), (int)(1));
     check_equal(ivr_control_adapter_get_worker(
                                   g_adapter, "ivr-worker-test", &worker), IVR_OK);
@@ -941,9 +962,7 @@ static void test_dialog_media_route_close(ivr_status_t close_result) {
                                   sizeof(worker_id)), IVR_EBUSY);
     check_equal(ivr_control_gateway_send_media_result(
                                   g_gateway, &received, IVR_OK, "", ""), IVR_OK);
-    for (int i = 0; i < 200 && atomic_load(&g_media_result_calls) < 2; ++i) {
-        ivr_thread_sleep_ms(20);
-    }
+    check_true(wait_media_results(2));
     check_equal(atomic_load(&g_media_result_calls), 2);
     ivr_mutex_lock(&g_reply_lock);
     g_command_ready = 0;
@@ -973,14 +992,51 @@ static void test_dialog_media_route_close(ivr_status_t close_result) {
     check_equal(ivr_control_adapter_get_worker(
                                   g_adapter, "ivr-worker-test", &worker), IVR_OK);
     check_equal(worker.active_sessions, (uint32_t)1u);
+    /* The typed transport result is real and correlated, but the application
+       queue is full. The route must own the exact outcome until acceptance. */
+    atomic_store(&g_media_result_admission, IVR_ENOSPC);
+    const int attempts = atomic_load(&g_media_result_attempts);
     check_equal(ivr_control_gateway_send_media_result(
                                   g_gateway, &received, close_result,
                                   close_result == IVR_OK ? "" : "media.detach_unconfirmed",
                                   close_result == IVR_OK ? "" : "remote detach unconfirmed"), IVR_OK);
-    for (int i = 0;
-         i < 200 && atomic_load(&g_media_result_calls) < 3; ++i) {
+    for (int i = 0; i < 200; ++i) {
+        ivr_control_adapter_get_stats(g_adapter, &stats);
+        if (stats.pending_media_results == 1u &&
+            atomic_load(&g_media_result_attempts) > attempts) break;
         ivr_thread_sleep_ms(20);
     }
+    check_equal(stats.pending_media_results, (uint32_t)1u);
+    check_equal(stats.dialogs, (uint32_t)1u);
+    check_equal(atomic_load(&g_media_result_calls), 2);
+    check_equal(ivr_control_adapter_get_worker(
+                                  g_adapter, "ivr-worker-test", &worker), IVR_OK);
+    check_equal(worker.active_sessions, (uint32_t)0u);
+    check_equal(ivr_control_adapter_send_media_command(
+                                  g_adapter, &command, worker_id,
+                                  sizeof(worker_id)), IVR_EBUSY);
+    /* A conflicting duplicate may not replace the retained terminal. */
+    check_equal(ivr_control_gateway_send_media_result(
+                                  g_gateway, &received, IVR_OK, "", ""), IVR_OK);
+    for (int i = 0; i < 200; ++i) {
+        ivr_control_adapter_get_stats(g_adapter, &stats);
+        if (stats.bridge.media_result_rejects > rejects + 1u) break;
+        ivr_thread_sleep_ms(20);
+    }
+    check_equal(stats.bridge.media_result_rejects, rejects + 2u);
+    check_equal(atomic_load(&g_media_result_calls), 2);
+    /* Loss of the worker after receipt must not overwrite a known outcome. */
+    atomic_store(&g_live_clock_offset_ms, 20000u);
+    ivr_control_adapter_poll(g_adapter);
+    check_equal(atomic_load(&g_media_event_calls), 0);
+    check_equal(atomic_load(&g_media_result_calls), 2);
+    ivr_control_adapter_get_stats(g_adapter, &stats);
+    check_equal(stats.pending_media_results, (uint32_t)1u);
+    atomic_store(&g_media_result_admission, IVR_OK);
+    ivr_control_adapter_poll(g_adapter);
+    check_true(wait_media_results(3));
+    check_equal(atomic_load(&g_last_media_result_generation), (uint64_t)9u);
+    check_equal(atomic_load(&g_media_event_calls), 0);
     check_equal((int)(atomic_load(&g_media_result_calls)), (int)(3));
     check_equal(atomic_load(&g_last_media_result_status), (int)close_result);
     check_equal(ivr_control_adapter_get_worker(
@@ -994,10 +1050,10 @@ static void test_dialog_media_route_close(ivr_status_t close_result) {
                                   g_gateway, &received, IVR_OK, "", ""), IVR_OK);
     for (int i = 0; i < 200; ++i) {
         ivr_control_adapter_get_stats(g_adapter, &stats);
-        if (stats.bridge.media_result_rejects > rejects + 1u) break;
+        if (stats.bridge.media_result_rejects > rejects + 2u) break;
         ivr_thread_sleep_ms(20);
     }
-    check_equal(stats.bridge.media_result_rejects, rejects + 2u);
+    check_equal(stats.bridge.media_result_rejects, rejects + 3u);
     check_equal(atomic_load(&g_media_result_calls), 3);
     snprintf(command.message_id, sizeof(command.message_id), "iris-close-repeat");
     command.operation_generation++;
@@ -1026,9 +1082,7 @@ void test_media_cancel_tracks_the_exact_active_input(void) {
     check_equal(send_and_decode_media_command(&command, &received), IVR_OK);
     check_equal(ivr_control_gateway_send_media_result(
                                   g_gateway, &received, IVR_OK, "", ""), IVR_OK);
-    for (int i = 0; i < 200 && atomic_load(&g_media_result_calls) < 1; ++i) {
-        ivr_thread_sleep_ms(20);
-    }
+    check_true(wait_media_results(1));
     check_equal((int)(atomic_load(&g_media_result_calls)), (int)(1));
 
     make_live_media_command(&command, IVR_MEDIA_COMMAND_INPUT_START,
@@ -1040,9 +1094,7 @@ void test_media_cancel_tracks_the_exact_active_input(void) {
     check_equal((uint64_t)(received.input_generation), (uint64_t)(7));
     check_equal(ivr_control_gateway_send_media_result(
                                   g_gateway, &received, IVR_OK, "", ""), IVR_OK);
-    for (int i = 0; i < 200 && atomic_load(&g_media_result_calls) < 2; ++i) {
-        ivr_thread_sleep_ms(20);
-    }
+    check_true(wait_media_results(2));
     check_equal((int)(atomic_load(&g_media_result_calls)), (int)(2));
 
     make_live_media_command(&command, IVR_MEDIA_COMMAND_CANCEL,
@@ -1059,9 +1111,7 @@ void test_media_cancel_tracks_the_exact_active_input(void) {
     check_equal((uint64_t)(received.input_generation), (uint64_t)(7));
     check_equal(ivr_control_gateway_send_media_result(
                                   g_gateway, &received, IVR_OK, "", ""), IVR_OK);
-    for (int i = 0; i < 200 && atomic_load(&g_media_result_calls) < 3; ++i) {
-        ivr_thread_sleep_ms(20);
-    }
+    check_true(wait_media_results(3));
     check_equal((int)(atomic_load(&g_media_result_calls)), (int)(3));
     check_equal(ivr_control_adapter_send_media_command(
                                         g_adapter, &command,
@@ -1186,9 +1236,7 @@ void test_worker_loss_persists_fact_before_releasing_dialog_route(void) {
                                   g_codec, g_command, g_command_len, &received), IVR_OK);
     check_equal(ivr_control_gateway_send_media_result(
                                   g_gateway, &received, IVR_OK, "", ""), IVR_OK);
-    for (int i = 0; i < 200 && atomic_load(&g_media_result_calls) == 0; ++i) {
-        ivr_thread_sleep_ms(20);
-    }
+    check_true(wait_media_results(1));
     check_equal((int)(atomic_load(&g_media_result_calls)), (int)(1));
 
     atomic_store(&g_media_event_result, IVR_ENOSPC);

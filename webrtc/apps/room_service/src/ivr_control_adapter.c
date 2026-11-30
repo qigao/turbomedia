@@ -71,7 +71,10 @@ typedef enum {
     IVR_CONTROL_DIALOG_OPENING = 1,
     IVR_CONTROL_DIALOG_ACTIVE = 2,
     IVR_CONTROL_DIALOG_CLOSING = 3,
-    IVR_CONTROL_DIALOG_WORKER_LOST = 4
+    IVR_CONTROL_DIALOG_WORKER_LOST = 4,
+    /* Local worker resource retired; the bounded route owns its result
+       until the upstream observer accepts it. */
+    IVR_CONTROL_DIALOG_RETIRED = 5
 } ivr_control_dialog_state_t;
 
 /* Authoritative media-route fact owned by RoomService. Upstream workflow
@@ -92,6 +95,9 @@ typedef struct {
     ivr_media_command_kind_t pending_operation_kind;
     char pending_input_id[IVR_MEDIA_ID_CAPACITY];
     uint64_t pending_input_generation;
+    ivr_media_command_result_t pending_result;
+    int result_pending;
+    int result_delivering;
     char active_input_id[IVR_MEDIA_ID_CAPACITY];
     uint64_t active_input_generation;
     char worker_lost_event_id[128];
@@ -1144,7 +1150,8 @@ ivr_status_t ivr_control_adapter_rebind_dialog(
             if (!free_route) free_route = route;
             continue;
         }
-        if (strcmp(route->worker_id, record->worker_id) == 0 &&
+        if (route->state != IVR_CONTROL_DIALOG_RETIRED &&
+            strcmp(route->worker_id, record->worker_id) == 0 &&
             strcmp(route->worker_instance_id, record->worker_instance_id) ==
                 0 &&
             route->worker_connection_generation == record->worker_epoch) {
@@ -1155,6 +1162,7 @@ ivr_status_t ivr_control_adapter_rebind_dialog(
                    record->provider_session_id) == 0 &&
             strcmp(route->dialog_id, record->dialog_id) == 0) {
             int exact = route->state == IVR_CONTROL_DIALOG_ACTIVE &&
+                        route->pending_operation_kind == 0 &&
                         route->call_generation == record->call_generation &&
                         strcmp(route->room_id, record->room_id) == 0 &&
                         strcmp(route->call_id, record->call_id) == 0 &&
@@ -1236,7 +1244,8 @@ ivr_status_t ivr_control_adapter_complete_worker_reconcile(
     }
     for (uint32_t i = 0; i < adapter->dialog_capacity; ++i) {
         const ivr_control_dialog_route_t *route = &adapter->dialogs[i];
-        if (route->valid && strcmp(route->worker_id, worker_id) == 0 &&
+        if (route->valid && route->state != IVR_CONTROL_DIALOG_RETIRED &&
+            strcmp(route->worker_id, worker_id) == 0 &&
             strcmp(route->worker_instance_id, worker_instance_id) == 0 &&
             route->worker_connection_generation == worker_epoch) {
             ++bound_count;
@@ -1505,7 +1514,9 @@ static ivr_status_t ivr_control_dialog_prepare_command(
             ivr_control_worker_state_t worker_state =
                 worker ? ivr_control_worker_effective_state(&worker->value, now_ms)
                        : IVR_CONTROL_WORKER_EXPIRED;
-            if (route->state != IVR_CONTROL_DIALOG_ACTIVE ||
+            if (route->result_pending) {
+                status = IVR_EBUSY;
+            } else if (route->state != IVR_CONTROL_DIALOG_ACTIVE ||
                 !ivr_control_dialog_identity_matches(route, command) || !worker ||
                 strcmp(worker->value.instance_id,
                        route->worker_instance_id) != 0 ||
@@ -1579,8 +1590,9 @@ static void ivr_control_dialog_rollback_send(
     ivr_control_dialog_route_t *route = ivr_control_dialog_find_locked(
         adapter, command->tenant_id, command->provider_session_id,
         command->dialog_id);
-    if (route && ivr_control_dialog_matches_operation(
-                     route, command->message_id, command->operation_generation)) {
+    if (route && !route->result_pending &&
+        ivr_control_dialog_matches_operation(
+            route, command->message_id, command->operation_generation)) {
         if (route->state == IVR_CONTROL_DIALOG_OPENING) {
             ivr_control_worker_entry_t *worker =
                 ivr_control_worker_find_locked(adapter, route->worker_id);
@@ -1901,10 +1913,33 @@ static uint64_t ivr_control_adapter_get_room_version(void *ctx,
     return a ? ivr_control_room_version(a->service, room_id) : 0;
 }
 
+/* Called with seq_lock held, returns with it held. The route remains
+   occupied while the callback is in flight. Only delivery is retried; the
+   authenticated result and resource accounting are already committed. */
+static void ivr_control_dialog_deliver_result_locked(
+    ivr_control_adapter_t *adapter, ivr_control_dialog_route_t *route) {
+    if (!route->result_pending || route->result_delivering) return;
+    const ivr_media_command_result_t result = route->pending_result;
+    route->result_delivering = 1;
+    ivr_mutex_unlock(&adapter->seq_lock);
+    const ivr_status_t status = adapter->media_observer.on_media_result(
+        adapter->media_observer.context, &result);
+    ivr_mutex_lock(&adapter->seq_lock);
+    route->result_delivering = 0;
+    if (status != IVR_OK) return;
+    if (route->state == IVR_CONTROL_DIALOG_RETIRED) {
+        memset(route, 0, sizeof(*route));
+        --adapter->dialog_count;
+    } else {
+        route->result_pending = 0;
+        memset(&route->pending_result, 0, sizeof(route->pending_result));
+        ivr_control_dialog_clear_operation(route);
+    }
+}
+
 static ivr_status_t ivr_control_adapter_on_media_result(
     void *ctx, const ivr_media_command_result_t *result) {
     ivr_control_adapter_t *adapter = (ivr_control_adapter_t *)ctx;
-    int reconciliation_only = 0;
     if (!adapter || !result || !adapter->media_observer.on_media_result) {
         return IVR_ESTATE;
     }
@@ -1914,7 +1949,7 @@ static ivr_status_t ivr_control_adapter_on_media_result(
         result->dialog_id);
     ivr_control_worker_entry_t *worker =
         route ? ivr_control_worker_find_locked(adapter, route->worker_id) : NULL;
-    if (!route || !worker ||
+    if (!route || !worker || route->result_pending ||
         route->call_generation != result->call_generation ||
         strcmp(route->room_id, result->room_id) != 0 ||
         strcmp(route->call_id, result->call_id) != 0 ||
@@ -1932,7 +1967,6 @@ static ivr_status_t ivr_control_adapter_on_media_result(
         ivr_mutex_unlock(&adapter->seq_lock);
         return IVR_EVERSION;
     }
-    reconciliation_only = route->reconciliation_only;
     if (route->state == IVR_CONTROL_DIALOG_OPENING) {
         if (worker->value.reserved_sessions == 0 ||
             (result->status_code == IVR_OK &&
@@ -1945,8 +1979,7 @@ static ivr_status_t ivr_control_adapter_on_media_result(
             worker->value.active_sessions++;
             route->state = IVR_CONTROL_DIALOG_ACTIVE;
         } else {
-            memset(route, 0, sizeof(*route));
-            if (adapter->dialog_count > 0) adapter->dialog_count--;
+            route->state = IVR_CONTROL_DIALOG_RETIRED;
         }
     } else if (route->state == IVR_CONTROL_DIALOG_CLOSING) {
         if (result->status_code == IVR_OK ||
@@ -1956,8 +1989,7 @@ static ivr_status_t ivr_control_adapter_on_media_result(
             if (worker->value.active_sessions > 0) {
                 worker->value.active_sessions--;
             }
-            memset(route, 0, sizeof(*route));
-            if (adapter->dialog_count > 0) adapter->dialog_count--;
+            route->state = IVR_CONTROL_DIALOG_RETIRED;
         } else {
             route->state = IVR_CONTROL_DIALOG_ACTIVE;
         }
@@ -1977,11 +2009,22 @@ static ivr_status_t ivr_control_adapter_on_media_result(
             route->active_input_generation = 0;
         }
     }
-    if (route->valid) ivr_control_dialog_clear_operation(route);
+    if (route->reconciliation_only) {
+        if (route->state == IVR_CONTROL_DIALOG_RETIRED) {
+            memset(route, 0, sizeof(*route));
+            --adapter->dialog_count;
+        } else {
+            ivr_control_dialog_clear_operation(route);
+        }
+    } else {
+        route->pending_result = *result;
+        route->result_pending = 1;
+        ivr_control_dialog_deliver_result_locked(adapter, route);
+    }
     ivr_mutex_unlock(&adapter->seq_lock);
-    if (reconciliation_only) return IVR_OK;
-    return adapter->media_observer.on_media_result(
-        adapter->media_observer.context, result);
+    /* Receipt succeeded even if the observer is backpressured: the result
+       now belongs to the route, not to the transport callback. */
+    return IVR_OK;
 }
 
 static ivr_status_t ivr_control_adapter_on_media_event(
@@ -2586,7 +2629,8 @@ static void ivr_control_dialog_recover_worker_loss(
 
     ivr_mutex_lock(&adapter->seq_lock);
     if (index >= adapter->dialog_capacity ||
-        !adapter->dialogs[index].valid) {
+        !adapter->dialogs[index].valid ||
+        adapter->dialogs[index].result_pending) {
         ivr_mutex_unlock(&adapter->seq_lock);
         return;
     }
@@ -2619,7 +2663,7 @@ static void ivr_control_dialog_recover_worker_loss(
 
         ivr_mutex_lock(&adapter->seq_lock);
         ivr_control_dialog_route_t *route = &adapter->dialogs[index];
-        if (route->valid &&
+        if (route->valid && !route->result_pending &&
             route->state != IVR_CONTROL_DIALOG_WORKER_LOST &&
             strcmp(route->provider_session_id,
                    snapshot.provider_session_id) == 0 &&
@@ -2753,6 +2797,9 @@ void ivr_control_adapter_poll(ivr_control_adapter_t *adapter) {
         ivr_control_assignment_recover_worker_loss(adapter, i);
     }
     for (uint32_t i = 0; i < adapter->dialog_capacity; i++) {
+        ivr_mutex_lock(&adapter->seq_lock);
+        ivr_control_dialog_deliver_result_locked(adapter, &adapter->dialogs[i]);
+        ivr_mutex_unlock(&adapter->seq_lock);
         ivr_control_dialog_recover_worker_loss(adapter, i, now_ms);
     }
 
@@ -2878,6 +2925,9 @@ void ivr_control_adapter_get_stats(const ivr_control_adapter_t *adapter,
     out->assignment_capacity = adapter->assignment_capacity;
     out->assignment_high_water = adapter->assignment_high_water;
     out->dialogs = adapter->dialog_count;
+    for (uint32_t i = 0u; i < adapter->dialog_capacity; ++i) {
+        if (adapter->dialogs[i].result_pending) ++out->pending_media_results;
+    }
     out->dialog_capacity = adapter->dialog_capacity;
     out->dialog_high_water = adapter->dialog_high_water;
     out->lease_expired_total = adapter->lease_expired_total;
@@ -3144,8 +3194,17 @@ ivr_status_t ivr_control_adapter_destroy(ivr_control_adapter_t *adapter) {
     if (!adapter) {
         return IVR_OK;
     }
+    if (adapter->bridge &&
+        ivr_control_adapter_stop(adapter) != IVR_OK) return IVR_ESTATE;
+    ivr_mutex_lock(&adapter->seq_lock);
+    for (uint32_t i = 0u; i < adapter->dialog_capacity; ++i) {
+        if (adapter->dialogs[i].result_pending) {
+            ivr_mutex_unlock(&adapter->seq_lock);
+            return IVR_EBUSY;
+        }
+    }
+    ivr_mutex_unlock(&adapter->seq_lock);
     if (adapter->bridge) {
-        if (ivr_control_adapter_stop(adapter) != IVR_OK) return IVR_ESTATE;
         if (ivr_room_bridge_destroy(adapter->bridge) != IVR_OK)
             return IVR_ESTATE;
         adapter->bridge = NULL;

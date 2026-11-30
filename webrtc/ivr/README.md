@@ -51,8 +51,8 @@ A typed session-close result reports success only for an exact live slot whose
 transport stop succeeded. A missing slot is `IVR_ENOTFOUND`; an in-progress
 transition is `IVR_EBUSY`. If local media is destroyed but transport shutdown
 fails, `IVR_EDETACH_UNCONFIRMED` is returned and forwarded unchanged by the
-RoomService observer. The retired local route is removed, never restored to
-ACTIVE. This is not proof of remote bridge deletion; the application must not
+RoomService observer. The retired local resource is not restored to ACTIVE;
+the route retains its terminal until the observer accepts it. This is not proof of remote bridge deletion; the application must not
 publish a successful CCXML unjoin or resume a dialog based on that failure.
 The canonical close API is `ivr_worker_close_media_operation()`: a nonzero
 operation generation must be strictly newer than the last operation, and the
@@ -65,8 +65,20 @@ operation returns BUSY; a mismatched or duplicate result cannot mutate or
 settle the route. A deadline is an admission limit, not a promise that an
 already admitted remote DELETE has completed before that time.
 
-Delivery retention after observer backpressure or transport loss, remote
-cleanup reconciliation, and actual SFU deletion evidence remain in #307.
+After authenticated receipt, RoomService settles worker resource accounting
+once and keeps a copy of the immutable result in the same bounded dialog
+route. An observer returning non-OK has accepted nothing; the existing
+adapter poll retries only delivery, without repeating the media command.
+Retired routes still consume one route slot until acceptance and do not
+count as live worker media. A later worker loss cannot replace an already
+received result. Duplicate/mismatched results are rejected even while the
+observer is full. The stats expose `pending_media_results`; destruction
+returns BUSY rather than silently dropping these received results.
+
+This retention is process-local. It does not prove delivery from the worker
+to RoomService after a WebSocket send failure or process restart. Missing
+terminal handling, worker-side retention/ACK, remote cleanup reconciliation,
+and actual SFU deletion evidence remain in #307.
 
 Media callbacks copy events into a bounded MPSC-to-single-consumer queue. The application
 owner loop serializes those events to CHTTP H1 WebSocket. Queue full returns `IVR_ENOSPC`; shutdown
