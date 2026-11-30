@@ -1290,9 +1290,9 @@ static int rtc_native_qualify_restart(void) {
         turbo_peer_connection_poll(receiver);
         if (rtc_whep_proxy_failed(new_proxy) || pcm.error ||
             atomic_load_explicit(&wire.overflow, memory_order_acquire)) goto done;
-        if (turbo_media_get_path_rtt(ctx, &rtt, &age, &generation) == 0 &&
-            (generation == old_generation || rtt >= 120u)) goto done;
-        if (repaired && pcm.frames == 3u && generation &&
+        const int measured = turbo_media_get_path_rtt(ctx, &rtt, &age, &generation) == 0;
+        if (measured && (generation == old_generation || rtt >= 120u)) goto done;
+        if (repaired && pcm.frames == 3u && measured &&
             rtc_whep_proxy_nacks(new_proxy) > 0u &&
             rtc_whep_proxy_nacks(old_proxy) == old_feedback) {
             result = 0;

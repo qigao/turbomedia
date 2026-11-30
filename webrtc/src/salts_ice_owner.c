@@ -82,6 +82,7 @@ struct turbo_ice_owner_s {
     ice_gathering_state_t cached_gathering_state;
     ice_path_rtt_t cached_path_rtt;
     uint64_t cached_path_rtt_at_ms;
+    int has_selected_path;
     int has_path_rtt;
     unsigned path_update_depth;
     ice_candidate_t local_candidates[ICE_MAX_CANDIDATES];
@@ -103,8 +104,10 @@ static void turbo_ice_owner_on_state_change(
     sync_mutex_lock(&owner->mutex);
     owner->cached_state = new_state;
     if ((new_state != ICE_STATE_CONNECTED && new_state != ICE_STATE_COMPLETED) ||
-        (old_state != ICE_STATE_CONNECTED && old_state != ICE_STATE_COMPLETED))
+        (old_state != ICE_STATE_CONNECTED && old_state != ICE_STATE_COMPLETED)) {
+        owner->has_selected_path = 0;
         owner->has_path_rtt = 0;
+    }
     callback = owner->callbacks.on_state_change;
     callback_user_data = owner->callbacks.user_data;
     sync_mutex_unlock(&owner->mutex);
@@ -219,11 +222,14 @@ static int turbo_ice_owner_execute(
 static void turbo_ice_owner_refresh_path_rtt(turbo_ice_owner_t *owner) {
     ice_path_rtt_t sample;
     const uint64_t now = monotonic_ms();
-    const int available = ice_agent_get_selected_pair_rtt(owner->agent, &sample) == 0;
+    const int selected = ice_agent_get_selected_pair(owner->agent, NULL, NULL) == 0;
+    const int available = selected &&
+        ice_agent_get_selected_pair_rtt(owner->agent, &sample) == 0;
     sync_mutex_lock(&owner->mutex);
-    owner->has_path_rtt = available && !owner->close_requested && !owner->stopping &&
+    owner->has_selected_path = selected && !owner->close_requested && !owner->stopping &&
         (owner->cached_state == ICE_STATE_CONNECTED ||
          owner->cached_state == ICE_STATE_COMPLETED);
+    owner->has_path_rtt = available && owner->has_selected_path;
     if (owner->has_path_rtt) {
         owner->cached_path_rtt = sample;
         owner->cached_path_rtt_at_ms = now;
@@ -244,6 +250,7 @@ static int turbo_ice_owner_execute_command(
     if (changes_path) {
         sync_mutex_lock(&owner->mutex);
         ++owner->path_update_depth;
+        owner->has_selected_path = 0;
         owner->has_path_rtt = 0;
         sync_mutex_unlock(&owner->mutex);
     }
@@ -465,6 +472,7 @@ void turbo_ice_owner_close(turbo_ice_owner_t *owner) {
     }
     sync_mutex_lock(&owner->mutex);
     owner->close_requested = 1;
+    owner->has_selected_path = 0;
     owner->has_path_rtt = 0;
     agent = owner->agent;
     sync_mutex_unlock(&owner->mutex);
@@ -597,6 +605,7 @@ turbo_ice_path_status_t turbo_ice_owner_get_path_rtt(
     turbo_ice_path_status_t rc = TURBO_ICE_PATH_UNAVAILABLE;
     sync_mutex_lock(&owner->mutex);
     if (!owner->close_requested && !owner->stopping && !owner->path_update_depth &&
+        owner->has_selected_path &&
         (owner->cached_state == ICE_STATE_CONNECTED ||
          owner->cached_state == ICE_STATE_COMPLETED)) {
         rc = TURBO_ICE_PATH_UNMEASURED;
