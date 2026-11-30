@@ -517,6 +517,7 @@ int turbo_media_setup_srtp(turbo_media_context_t *ctx) {
     if (track->srtp_recv_session) srtp_session_destroy(track->srtp_recv_session);
     track->srtp_send_session = new_send[i];
     track->srtp_recv_session = new_recv[i];
+    rtp_session_reset_rtt(track->rtp_session);
     new_send[i] = NULL;
     new_recv[i] = NULL;
   }
@@ -608,9 +609,9 @@ static void send_rtcp_reports(turbo_media_context_t *ctx, uint64_t now) {
     rtcp_compound_t rtcp;
     rtcp_compound_init(&rtcp, buf, sizeof(buf));
 
+    rtcp_sr_t sr = {0};
     if (track->direction & TURBO_MEDIA_DIRECTION_SENDONLY) {
       /* Build Sender Report */
-      rtcp_sr_t sr;
       rtp_session_build_sr(track->rtp_session, &sr);
       media_apply_relay_clock(track, now, &sr);
 
@@ -670,6 +671,8 @@ static void send_rtcp_reports(turbo_media_context_t *ctx, uint64_t now) {
     if (len > 0) {
       /* Protect and send */
       if (media_srtcp_protect(ctx, buf, &len, sizeof(buf)) < 0) continue;
+      if (track->direction & TURBO_MEDIA_DIRECTION_SENDONLY)
+        rtp_session_record_sent_sr(track->rtp_session, &sr, get_time_ms());
       turbo_dc_peer_send_transport_data(ctx->peer, buf, len);
     }
   }
@@ -997,6 +1000,12 @@ static void on_rtcp_packet(int type, const void *data, size_t len, void *user_da
     sr.packet_count = read_u32(packet + 20);
     sr.octet_count = read_u32(packet + 24);
     handle_rtcp_sr(ctx, &sr);
+    const uint8_t block_count = packet[0] & 0x1fu;
+    for (uint8_t i = 0; i < block_count; ++i) {
+      rtcp_rr_block_t block;
+      parse_rtcp_rr_block(packet + 28u + (size_t)i * 24u, &block);
+      handle_rtcp_rr(ctx, &block);
+    }
     break;
   }
 
@@ -1089,7 +1098,7 @@ static void handle_rtcp_rr(turbo_media_context_t *ctx, const rtcp_rr_block_t *bl
     turbo_media_track_t *track = ctx->tracks[i];
     if (track->direction & TURBO_MEDIA_DIRECTION_SENDONLY) {
       if (rtp_session_get_ssrc(track->rtp_session) == block->ssrc) {
-        rtp_session_process_rr(track->rtp_session, block);
+        rtp_session_process_rr(track->rtp_session, block, get_time_ms());
         break;
       }
     }
@@ -1854,6 +1863,8 @@ void turbo_media_track_stop(turbo_media_track_t *track) {
   }
 
   if (track->jitter) jitter_buffer_reset(track->jitter);
+  /* Partial track construction may not own an RTP session yet. */
+  if (track->rtp_session) rtp_session_reset_rtt(track->rtp_session);
   atomic_store(&track->state, TURBO_MEDIA_STATE_STOPPED);
 
   if (track->state_cb) {
@@ -2107,6 +2118,7 @@ void turbo_media_track_request_keyframe(turbo_media_track_t *track) {
 void turbo_media_track_get_stats(turbo_media_track_t *track, turbo_media_stats_t *stats) {
   if (!track || !stats) return;
   memcpy(stats, &track->stats, sizeof(turbo_media_stats_t));
+  stats->rtt_ms = rtp_session_get_rtt_ms(track->rtp_session, get_time_ms());
 }
 
 turbo_media_state_t turbo_media_track_get_state(turbo_media_track_t *track) {
@@ -2300,7 +2312,6 @@ static void handle_rtcp_twcc(turbo_media_context_t *ctx, const rtcp_twcc_t *twcc
 
         /* Update stats */
         track->stats.bitrate_bps = bwe.estimated_bw_bps;
-        track->stats.rtt_ms = bwe.rtt_ms;
         track->stats.fraction_lost = bwe.packet_loss_ratio;
       }
       break;

@@ -37,7 +37,11 @@ struct rtp_session_s {
   /* RTCP timing */
   uint32_t last_sr_ntp;
   uint64_t last_sr_time_ms;
+  uint32_t sent_sr_lsr;
+  uint64_t sent_sr_ms;
+  int sent_sr_pending;
   uint32_t rtt_ms;
+  uint64_t rtt_sample_ms;
 };
 
 static atomic_uint_fast32_t g_ssrc_counter = 0x9E3779B9u;
@@ -223,12 +227,17 @@ int rtp_session_build_rr_block(rtp_session_t *session, uint32_t ssrc, rtcp_rr_bl
   /* LSR: middle 32 bits of last SR NTP timestamp */
   block->lsr = session->last_sr_ntp;
 
-  /* DLSR: delay since last SR in 1/65536 seconds */
-  if (session->last_sr_time_ms > 0) {
-    uint64_t delay_ms = get_time_ms() - session->last_sr_time_ms;
-    block->dlsr = (uint32_t)((delay_ms * 65536) / 1000);
-  } else {
-    block->dlsr = 0;
+  /* DLSR is local elapsed monotonic time, never wall-clock time. */
+  const uint64_t now_ms = monotonic_ms();
+  block->dlsr = 0;
+  if (block->lsr) {
+    if (now_ms < session->last_sr_time_ms ||
+        now_ms - session->last_sr_time_ms >= UINT64_C(65536000)) {
+      block->lsr = 0; /* Cannot echo an expired/unusable compact timestamp. */
+    } else {
+      const uint64_t delay_ms = now_ms - session->last_sr_time_ms;
+      block->dlsr = (uint32_t)((delay_ms * 65536u) / 1000u);
+    }
   }
 
   return 0;
@@ -239,25 +248,56 @@ void rtp_session_process_sr(rtp_session_t *session, const rtcp_sr_t *sr) {
 
   /* Store middle 32 bits of NTP timestamp for LSR calculation */
   session->last_sr_ntp = ((sr->ntp_sec & 0xFFFF) << 16) | (sr->ntp_frac >> 16);
-  session->last_sr_time_ms = get_time_ms();
+  session->last_sr_time_ms = monotonic_ms();
 }
 
-void rtp_session_process_rr(rtp_session_t *session, const rtcp_rr_block_t *block) {
-  if (!session || !block) return;
+/* Only the latest uniquely identifiable submitted SR is eligible.
+ * Compact LSR is a correlation key, not a local wall-clock timestamp.
+ * A repeated/backward key cannot identify a distinct submission. */
+void rtp_session_record_sent_sr(rtp_session_t *session, const rtcp_sr_t *sr,
+    uint64_t now_ms) {
+  const uint32_t lsr = ((sr->ntp_sec & 0xffffu) << 16u) | (sr->ntp_frac >> 16u);
+  session->sent_sr_pending = 0;
+  if (sr->ssrc != session->ssrc || !lsr) return;
+  const uint32_t advance = lsr - session->sent_sr_lsr;
+  if (session->sent_sr_lsr && (!advance || advance >= UINT32_C(0x80000000)))
+    return;
+  session->sent_sr_lsr = lsr;
+  session->sent_sr_ms = now_ms;
+  session->sent_sr_pending = 1;
+}
 
-  /* Only process if it's about our SSRC */
-  if (block->ssrc != session->ssrc) return;
-
-  /* Calculate RTT if we have LSR/DLSR */
-  if (block->lsr != 0) {
-    uint32_t dlsr = block->dlsr;
-
-    /* RTT = now - LSR - DLSR (all in 1/65536 seconds) */
-    /* This is simplified - real impl needs NTP to local clock mapping */
-    if (block->dlsr > 0) {
-      session->rtt_ms = (dlsr * 1000) / 65536; /* Approximate */
-    }
+void rtp_session_process_rr(rtp_session_t *session, const rtcp_rr_block_t *block,
+    uint64_t now_ms) {
+  if (!session->sent_sr_pending || block->ssrc != session->ssrc ||
+      block->lsr != session->sent_sr_lsr || now_ms < session->sent_sr_ms)
+    return;
+  const uint64_t elapsed = now_ms - session->sent_sr_ms;
+  if (elapsed >= 30000u) {
+    session->sent_sr_pending = 0;
+    return;
   }
+  /* Both intervals are converted to the same units before subtracting.
+   * DLSR describes remote dwell, not RTT. Reject impossible dwell. */
+  const uint64_t elapsed_q16 = elapsed * 65536u;
+  const uint64_t dwell_q16 = (uint64_t)block->dlsr * 1000u;
+  if (dwell_q16 > elapsed_q16) return;
+  const uint64_t residual = elapsed_q16 - dwell_q16;
+  const uint32_t rounded = (uint32_t)((residual + 65535u) / 65536u);
+  session->rtt_ms = rounded ? rounded : 1u;
+  session->rtt_sample_ms = now_ms;
+  session->sent_sr_pending = 0;
+}
+
+uint32_t rtp_session_get_rtt_ms(const rtp_session_t *session, uint64_t now_ms) {
+  if (!session->rtt_ms || now_ms < session->rtt_sample_ms ||
+      now_ms - session->rtt_sample_ms >= 30000u) return 0u;
+  return session->rtt_ms;
+}
+
+void rtp_session_reset_rtt(rtp_session_t *session) {
+  session->sent_sr_pending = 0;
+  session->rtt_ms = 0;
 }
 
 void rtp_session_get_stats(const rtp_session_t *session, rtp_session_stats_t *stats) {
@@ -273,7 +313,7 @@ void rtp_session_get_stats(const rtp_session_t *session, rtp_session_stats_t *st
   stats->base_seq = session->base_seq;
   stats->last_sr_ntp = session->last_sr_ntp;
   stats->last_sr_time = session->last_sr_time_ms;
-  stats->rtt_ms = session->rtt_ms;
+  stats->rtt_ms = rtp_session_get_rtt_ms(session, monotonic_ms());
 }
 
 uint32_t rtp_session_get_ssrc(const rtp_session_t *session) { return session ? session->ssrc : 0; }

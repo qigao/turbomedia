@@ -214,11 +214,10 @@ int twcc_tracker_process_feedback(twcc_tracker_t *tracker, const rtcp_twcc_t *tw
   uint64_t now_us = get_time_us();
   tracker->last_feedback_time_us = now_us;
 
-  /* Calculate packet loss and RTT */
+  /* Calculate packet loss. Remote arrival times and local send times
+   * have different clock origins; their difference is not RTT. */
   int received_count = 0;
   int lost_count = 0;
-  uint64_t total_rtt_us = 0;
-  int rtt_samples = 0;
 
   for (int i = 0; i < twcc->num_packets; i++) {
     const twcc_packet_status_t *pkt = &twcc->packets[i];
@@ -229,12 +228,6 @@ int twcc_tracker_process_feedback(twcc_tracker_t *tracker, const rtcp_twcc_t *tw
         tracker->history[idx].acked = 1;
         received_count++;
 
-        /* Calculate RTT */
-        uint64_t rtt_us = pkt->arrival_time_us - tracker->history[idx].send_time_us;
-        if (rtt_us > 0 && rtt_us < 10000000) { /* Sanity check: < 10 seconds */
-          total_rtt_us += rtt_us;
-          rtt_samples++;
-        }
       } else {
         lost_count++;
       }
@@ -243,7 +236,6 @@ int twcc_tracker_process_feedback(twcc_tracker_t *tracker, const rtcp_twcc_t *tw
 
   int total_packets = received_count + lost_count;
   float loss_ratio = total_packets > 0 ? (float)lost_count / total_packets : 0.0f;
-  uint32_t rtt_ms = rtt_samples > 0 ? (uint32_t)(total_rtt_us / rtt_samples / 1000) : 0;
 
   /* Simple bandwidth estimation (Google Congestion Control inspired) */
   int congestion_detected = 0;
@@ -281,7 +273,6 @@ int twcc_tracker_process_feedback(twcc_tracker_t *tracker, const rtcp_twcc_t *tw
   result->target_bitrate_bps = tracker->current_bitrate_bps;
   result->estimated_bw_bps = tracker->current_bitrate_bps;
   result->packet_loss_ratio = loss_ratio;
-  result->rtt_ms = rtt_ms;
   result->congestion_detected = congestion_detected;
 
   return 0;

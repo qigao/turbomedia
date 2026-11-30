@@ -512,6 +512,73 @@ void test_rtp_seq_diff(void) {
   check_equal((int)(rtp_seq_diff(65535, 1)), (int)(-2));
 }
 
+void test_rtp_session_correlated_rtt(void) {
+  const rtp_session_config_t config = {.ssrc = 42u, .clock_rate = 90000u};
+  rtp_session_t *session = rtp_session_create(&config);
+  check_not_null(session);
+  if (!session) return;
+  rtcp_sr_t sr = {.ssrc = 42u, .ntp_sec = 0x1234ffffu, .ntp_frac = 0x80000000u};
+  rtcp_rr_block_t rr = {.ssrc = 42u, .lsr = 0xffff8000u, .dlsr = 32768u};
+  /* DLSR alone, including a matching but unsubmitted SR, proves nothing. */
+  rtp_session_process_rr(session, &rr, 1600u);
+  check_equal(rtp_session_get_rtt_ms(session, 1600u), 0u);
+  rtp_session_record_sent_sr(session, &sr, 1000u);
+  rr.ssrc = 43u;
+  rtp_session_process_rr(session, &rr, 1600u);
+  rr.ssrc = 42u;
+  rr.lsr++;
+  rtp_session_process_rr(session, &rr, 1600u);
+  rr.lsr--;
+  rtp_session_process_rr(session, &rr, 1400u); /* dwell exceeds elapsed */
+  check_equal(rtp_session_get_rtt_ms(session, 1400u), 0u);
+  rtp_session_process_rr(session, &rr, 1600u);
+  check_equal(rtp_session_get_rtt_ms(session, 1600u), 100u);
+  rtp_session_process_rr(session, &rr, 2000u); /* duplicate cannot refresh */
+  check_equal(rtp_session_get_rtt_ms(session, 31599u), 100u);
+  check_equal(rtp_session_get_rtt_ms(session, 31600u), 0u);
+
+  /* Compact NTP wrap is forward; the relayed NTP epoch is irrelevant. */
+  sr.ntp_sec++;
+  rr.lsr = 0x00008000u;
+  rr.dlsr = 0u;
+  rtp_session_record_sent_sr(session, &sr, 32000u);
+  rtp_session_process_rr(session, &rr, 32025u);
+  check_equal(rtp_session_get_rtt_ms(session, 32025u), 25u);
+  rtp_session_reset_rtt(session);
+  rtp_session_record_sent_sr(session, &sr, 33000u); /* repeated LSR */
+  rtp_session_process_rr(session, &rr, 33030u);
+  check_equal(rtp_session_get_rtt_ms(session, 33030u), 0u);
+  sr.ntp_sec++;
+  rr.lsr = 0x00018000u;
+  rtp_session_record_sent_sr(session, &sr, 34000u);
+  rtp_session_process_rr(session, &rr, 64000u); /* expired submission */
+  check_equal(rtp_session_get_rtt_ms(session, 64000u), 0u);
+  sr.ntp_sec++;
+  rr.lsr = 0x00028000u;
+  rtp_session_record_sent_sr(session, &sr, 65000u);
+  sr.ntp_sec++;
+  rtp_session_record_sent_sr(session, &sr, 66000u);
+  rtp_session_process_rr(session, &rr, 66020u); /* replaced report */
+  check_equal(rtp_session_get_rtt_ms(session, 66020u), 0u);
+  rr.lsr = 0x00038000u;
+  rtp_session_process_rr(session, &rr, 66020u);
+  check_equal(rtp_session_get_rtt_ms(session, 66020u), 20u);
+
+  rtp_session_reset_rtt(session);
+  sr.ntp_sec--; /* backward compact key */
+  rr.lsr = 0x00028000u;
+  rtp_session_record_sent_sr(session, &sr, 67000u);
+  rtp_session_process_rr(session, &rr, 67020u);
+  check_equal(rtp_session_get_rtt_ms(session, 67020u), 0u);
+  sr.ntp_sec = 0u;
+  sr.ntp_frac = 0u;
+  rr.lsr = 0u;
+  rtp_session_record_sent_sr(session, &sr, 68000u);
+  rtp_session_process_rr(session, &rr, 68020u);
+  check_equal(rtp_session_get_rtt_ms(session, 68020u), 0u);
+  rtp_session_destroy(session);
+}
+
 /* =============================================================================
  * Main
  * ============================================================================= */
@@ -541,6 +608,7 @@ spec("test_rtp") {
   it("test_rtp_session_send_sequence_increment") { test_rtp_session_send_sequence_increment(); };
   it("test_rtp_session_send_with_marker") { test_rtp_session_send_with_marker(); };
   it("test_rtp_session_stats") { test_rtp_session_stats(); };
+  it("correlates actual submitted SR and RR dwell in monotonic time") { test_rtp_session_correlated_rtt(); };
   it("test_rtp_history_rejects_invalid_capacities") { test_rtp_history_rejects_invalid_capacities(); };
   it("test_rtp_history_roundtrips_full_capacity_packet") { test_rtp_history_roundtrips_full_capacity_packet(); };
 

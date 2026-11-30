@@ -163,7 +163,7 @@ typedef struct {
 
   /* Quality metrics */
   uint32_t jitter_ms;
-  uint32_t rtt_ms;
+  uint32_t rtt_ms;       /* Fresh sender-side correlated SR/RR RTT; zero unavailable */
   uint32_t bitrate_bps; /* Current bitrate */
   float fraction_lost;  /* 0.0 - 1.0 */
 } turbo_media_stats_t;
