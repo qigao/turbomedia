@@ -1,3 +1,13 @@
+/* Test-only loopback UDP impairment; production transport is unchanged. */
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 #include "turbo_media_webrtc.h"
 #include "turbo_media_webrtc_backend.h"
 #include "turbo_pipeline.h"
@@ -332,6 +342,9 @@ typedef struct {
     uint32_t repair_first_ts;
     unsigned repair_frames;
     int repair_decode_error;
+    uint32_t suppressed_first_ts;
+    unsigned suppressed_frames;
+    int suppressed_decode_error;
 } rtc_native_track_capture_t;
 
 typedef struct {
@@ -539,6 +552,194 @@ static int rtc_native_wait_sender_reports(turbo_media_webrtc_session_t *session,
     return TURBO_MEDIA_ERR_STATE;
 }
 
+/* A single loopback socket forwards opaque packets between the two
+ * actual ICE endpoints. Only their advertised candidate port changes.
+ * STUN authentication, DTLS and SRTP remain completely end-to-end.
+ * FIFO entries are released after a fixed one-way delay; bursts do not
+ * serialize into a sum of per-packet sleeps. Test-only, bounded storage. */
+enum { RTC_WHEP_ONE_WAY_MS = 75, RTC_WHEP_PROXY_CAPACITY = 64,
+       RTC_WHEP_PROXY_BYTES = 2048, RTC_WHEP_MIN_RTT_MS = 150 };
+#ifdef _WIN32
+typedef SOCKET rtc_whep_socket_t;
+typedef int rtc_whep_socklen_t;
+#define RTC_WHEP_INVALID_SOCKET INVALID_SOCKET
+#define rtc_whep_socket_close closesocket
+#else
+typedef int rtc_whep_socket_t;
+typedef socklen_t rtc_whep_socklen_t;
+#define RTC_WHEP_INVALID_SOCKET (-1)
+#define rtc_whep_socket_close close
+#endif
+
+typedef struct {
+    struct sockaddr_in destination;
+    uint64_t due_ms;
+    size_t len;
+    uint8_t bytes[RTC_WHEP_PROXY_BYTES];
+} rtc_whep_proxy_packet_t;
+
+typedef struct {
+    rtc_whep_socket_t socket;
+    sync_thread_t thread;
+    uint16_t port;
+    uint16_t receiver_port;
+    uint16_t sender_port;
+    atomic_int stop;
+    atomic_int failed;
+    atomic_uint nacks;
+    rtc_whep_proxy_packet_t pending[RTC_WHEP_PROXY_CAPACITY];
+} rtc_whep_proxy_t;
+
+static void rtc_whep_proxy_run(void *arg) {
+    rtc_whep_proxy_t *proxy = arg;
+    unsigned head = 0, count = 0;
+    while (!atomic_load_explicit(&proxy->stop, memory_order_acquire)) {
+        const uint64_t now = monotonic_ms();
+        while (count && proxy->pending[head].due_ms <= now) {
+            const rtc_whep_proxy_packet_t *pkt = &proxy->pending[head];
+#ifdef _WIN32
+            const int sent = sendto(proxy->socket, (const char *)pkt->bytes,
+                (int)pkt->len, 0, (const struct sockaddr *)&pkt->destination,
+                (int)sizeof(pkt->destination));
+#else
+            const ssize_t sent = sendto(proxy->socket, pkt->bytes, pkt->len, 0,
+                (const struct sockaddr *)&pkt->destination, sizeof(pkt->destination));
+#endif
+            if (sent < 0 || (size_t)sent != pkt->len) goto failed;
+            head = (head + 1u) % RTC_WHEP_PROXY_CAPACITY;
+            --count;
+        }
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(proxy->socket, &readable);
+        struct timeval timeout = {0, 5000};
+#ifdef _WIN32
+        const int ready = select(0, &readable, NULL, NULL, &timeout);
+#else
+        const int ready = select(proxy->socket + 1, &readable, NULL, NULL, &timeout);
+#endif
+        if (ready < 0) goto failed;
+        if (!ready) continue;
+        if (count == RTC_WHEP_PROXY_CAPACITY) goto failed;
+        rtc_whep_proxy_packet_t *pkt =
+            &proxy->pending[(head + count) % RTC_WHEP_PROXY_CAPACITY];
+        struct sockaddr_in source = {0};
+        rtc_whep_socklen_t source_len = (rtc_whep_socklen_t)sizeof(source);
+#ifdef _WIN32
+        const int received = recvfrom(proxy->socket, (char *)pkt->bytes,
+            (int)sizeof(pkt->bytes), 0, (struct sockaddr *)&source, &source_len);
+#else
+        const ssize_t received = recvfrom(proxy->socket, pkt->bytes,
+            sizeof(pkt->bytes), 0, (struct sockaddr *)&source, &source_len);
+#endif
+        if (received <= 0 || source.sin_family != AF_INET ||
+            source.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) goto failed;
+        const uint16_t source_port = ntohs(source.sin_port);
+        pkt->destination = source;
+        if (source_port == proxy->receiver_port) {
+            pkt->destination.sin_port = htons(proxy->sender_port);
+            /* The SRTCP common header stays in cleartext. Count requests
+             * on the actual return wire, not inferred missing packets. */
+            if (received >= 12 && pkt->bytes[1] == 205u &&
+                (pkt->bytes[0] & 0xdfu) == 0x81u)
+                atomic_fetch_add_explicit(&proxy->nacks, 1u, memory_order_release);
+        } else if (source_port == proxy->sender_port) {
+            pkt->destination.sin_port = htons(proxy->receiver_port);
+        } else goto failed;
+        pkt->len = (size_t)received;
+        pkt->due_ms = monotonic_ms() + RTC_WHEP_ONE_WAY_MS;
+        ++count;
+    }
+    return;
+failed:
+    atomic_store_explicit(&proxy->failed, 1, memory_order_release);
+}
+
+static rtc_whep_proxy_t *rtc_whep_proxy_create(void) {
+#ifdef _WIN32
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return NULL;
+#endif
+    rtc_whep_proxy_t *proxy = calloc(1, sizeof(*proxy));
+    if (!proxy) goto failed;
+    proxy->socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (proxy->socket == RTC_WHEP_INVALID_SOCKET) goto failed;
+    struct sockaddr_in address = {0};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    rtc_whep_socklen_t size = (rtc_whep_socklen_t)sizeof(address);
+    if (bind(proxy->socket, (const struct sockaddr *)&address, size) != 0 ||
+        getsockname(proxy->socket, (struct sockaddr *)&address, &size) != 0) {
+        rtc_whep_socket_close(proxy->socket);
+        goto failed;
+    }
+    proxy->port = ntohs(address.sin_port);
+    atomic_init(&proxy->stop, 0);
+    atomic_init(&proxy->failed, 0);
+    atomic_init(&proxy->nacks, 0u);
+    return proxy;
+failed:
+    free(proxy);
+#ifdef _WIN32
+    WSACleanup();
+#endif
+    return NULL;
+}
+
+static void rtc_whep_proxy_destroy(rtc_whep_proxy_t *proxy) {
+    if (!proxy) return;
+    atomic_store_explicit(&proxy->stop, 1, memory_order_release);
+    if (proxy->thread) {
+        sync_thread_join(&proxy->thread);
+        sync_thread_destroy(&proxy->thread);
+    }
+    rtc_whep_socket_close(proxy->socket);
+    free(proxy);
+#ifdef _WIN32
+    WSACleanup();
+#endif
+}
+
+/* Use the canonical SDP parser/generator. Select the same IPv4 loopback
+ * candidate on every BUNDLE member; discard alternatives so the agents
+ * cannot nominate an unimpeded path. Return the actual endpoint port. */
+static int rtc_whep_proxy_rewrite_sdp(char *text, size_t capacity,
+    uint16_t proxy_port, uint16_t *endpoint_port) {
+    sdp_session_t *sdp = calloc(1, sizeof(*sdp));
+    if (!sdp) return -1;
+    int rc = -1;
+    uint16_t port = 0;
+    if (sdp_parse(text, strlen(text), sdp) != 0 || sdp->media_count < 1)
+        goto done;
+    for (int i = 0; i < sdp->media_count; ++i) {
+        sdp_media_t *media = &sdp->media[i];
+        int found = -1;
+        for (int j = 0; j < media->candidate_count; ++j) {
+            const sdp_candidate_t *candidate = &media->candidates[j];
+            if (candidate->component == 1 &&
+                strcmp(candidate->transport, "udp") == 0 &&
+                strcmp(candidate->type, "host") == 0 &&
+                strcmp(candidate->address, "127.0.0.1") == 0) {
+                found = j;
+                break;
+            }
+        }
+        if (found < 0) goto done;
+        const sdp_candidate_t candidate = media->candidates[found];
+        if (!candidate.port || (port && candidate.port != port)) goto done;
+        port = candidate.port;
+        media->candidates[0] = candidate;
+        media->candidates[0].port = proxy_port;
+        media->candidate_count = 1;
+    }
+    if (sdp_generate(sdp, text, capacity) <= 0) goto done;
+    *endpoint_port = port;
+    rc = 0;
+done:
+    free(sdp);
+    return rc;
+}
+
 /* Capture only transport-delivered encrypted media in the final
  * WHEP episode. The existing DC owner is the single producer and the
  * test controller is the sole media feed/timer owner. No production
@@ -591,7 +792,7 @@ static int rtc_whep_qualify_repair(turbo_media_webrtc_session_t *session,
     uint64_t generation;
     if (!audio || turbo_media_track_get_type(audio) != TURBO_RTC_MEDIA_TRACK_AUDIO ||
         turbo_media_get_path_rtt(ctx, &rtt, &age, &generation) != 0 ||
-        !generation || age >= 30000u || rtt >= 250u) {
+        !generation || age >= 30000u || rtt < RTC_WHEP_MIN_RTT_MS || rtt >= 400u) {
         fprintf(stderr, "WHEP repair: no qualifying audio/path RTT\n");
         return TURBO_MEDIA_ERR_STATE;
     }
@@ -614,9 +815,9 @@ static int rtc_whep_qualify_repair(turbo_media_webrtc_session_t *session,
     turbo_dc_peer_set_transport_data_handler(dc, rtc_whep_capture_wire, &wire);
     /* Publish a short burst ahead of its RTP playout time. Derive the
      * RTP epoch from the first published audio packet, with explicit
-     * 400 ms headroom to tolerate native CI scheduling variation. */
+     * 750 ms headroom for the deliberately delayed bidirectional path. */
     capture->repair_first_ts = 48000u +
-        (uint32_t)((monotonic_ms() - initial_send_ms + 400u) * 48u);
+        (uint32_t)((monotonic_ms() - initial_send_ms + 750u) * 48u);
     turbo_media_track_on_frame(audio, rtc_whep_repair_pcm);
 
     for (unsigned i = 0; i < 3u; ++i) {
@@ -683,7 +884,8 @@ static int rtc_whep_qualify_repair(turbo_media_webrtc_session_t *session,
         stage = "fresh path RTT";
         uint64_t current_generation;
         if (turbo_media_get_path_rtt(ctx, &rtt, &age, &current_generation) != 0 ||
-            generation != current_generation || age >= 30000u || rtt >= 250u)
+            generation != current_generation || age >= 30000u ||
+            rtt < RTC_WHEP_MIN_RTT_MS || rtt >= 400u)
             goto done;
         stage = "playout";
         turbo_peer_connection_poll(remote);
@@ -707,6 +909,141 @@ done:
             stage, atomic_load_explicit(&wire.published, memory_order_acquire),
             consumed, delivered, original != NULL, repaired, capture->repair_frames,
             capture->repair_decode_error, rtt, age);
+    return result;
+}
+
+/* Fresh receive epoch, 50 ms configured floor and 40 ms successor
+ * timestamp spacing. Suppress repair while the successor is still in
+ * the future: the real path RTT alone exceeds the entire 90 ms budget.
+ * The preceding positive episode proved actual SRTCP NACK and repair
+ * on this same transport. */
+static void rtc_whep_suppressed_pcm(turbo_media_track_t *track,
+    const uint8_t *data, size_t len, uint64_t timestamp, void *context) {
+    rtc_native_track_capture_t *capture = context;
+    (void)track;
+    (void)data;
+    const uint64_t expected = (uint64_t)capture->suppressed_first_ts +
+        (capture->suppressed_frames == 0u ? 0u : 1920u);
+    if (capture->suppressed_frames >= 2u || timestamp != expected || len != 3840u)
+        capture->suppressed_decode_error = 1;
+    else
+        ++capture->suppressed_frames;
+}
+
+static int rtc_whep_qualify_suppression(turbo_media_webrtc_session_t *session,
+    turbo_peer_connection_t *remote, turbo_rtsp_client_t *publisher,
+    rtc_native_track_capture_t *capture, rtc_whep_proxy_t *proxy) {
+    turbo_media_context_t *ctx = turbo_peer_connection_get_media_context(remote);
+    turbo_dc_peer_t *dc = turbo_peer_connection_get_dc_peer(remote);
+    turbo_media_track_t *audio = turbo_media_get_track(ctx, 0);
+    uint32_t rtt = 0, age = 0;
+    uint64_t generation = 0, current_generation = 0;
+    if (turbo_media_get_path_rtt(ctx, &rtt, &age, &generation) != 0 ||
+        rtt < RTC_WHEP_MIN_RTT_MS || !generation) return TURBO_MEDIA_ERR_STATE;
+    const unsigned feedback = atomic_load_explicit(&proxy->nacks, memory_order_acquire);
+    if (!feedback) return TURBO_MEDIA_ERR_STATE;
+
+    rtc_whep_wire_t wire;
+    atomic_init(&wire.published, 0u);
+    atomic_init(&wire.overflow, 0);
+    const rtc_whep_datagram_t *packets[3] = {0};
+    unsigned consumed = 0, observed = 0;
+    int result = TURBO_MEDIA_ERR_STATE;
+
+    /* Prior ingress is already detached/drained. Reset only playout,
+     * keep the existing DTLS/SRTP session and the measured ICE path. */
+    turbo_media_track_stop(audio);
+    if (turbo_media_track_start(audio) != 0) return TURBO_MEDIA_ERR_STATE;
+    capture->suppressed_first_ts = capture->repair_first_ts + 2880u;
+    turbo_media_track_on_frame(audio, rtc_whep_suppressed_pcm);
+    turbo_dc_peer_set_transport_data_handler(dc, rtc_whep_capture_wire, &wire);
+    for (unsigned i = 0; i < 3u; ++i) {
+        const uint32_t ts = capture->suppressed_first_ts + i * 960u;
+        uint8_t packet[] = {0x80u, 0xe1u, 0u, (uint8_t)(7u + i),
+            (uint8_t)(ts >> 24u), (uint8_t)(ts >> 16u), (uint8_t)(ts >> 8u), (uint8_t)ts,
+            5u, 6u, 7u, 8u, 0xf8u, 0xffu, 0xfeu};
+        if (turbo_rtsp_client_send_interleaved_frame(publisher, 2u, packet,
+                sizeof(packet)) != 0) goto done;
+    }
+
+    uint64_t deadline = monotonic_ms() + 3000u;
+    do {
+        if (turbo_media_webrtc_session_pump(session) != TURBO_MEDIA_OK ||
+            atomic_load_explicit(&wire.overflow, memory_order_acquire) ||
+            atomic_load_explicit(&proxy->failed, memory_order_acquire)) goto done;
+        while (consumed < atomic_load_explicit(&wire.published, memory_order_acquire)) {
+            const rtc_whep_datagram_t *pkt = &wire.packets[consumed++];
+            if (pkt->len < 12u || (pkt->bytes[1] >= 192u && pkt->bytes[1] <= 223u))
+                continue; /* No SR/CNAME anchor in this fresh playout epoch. */
+            if ((pkt->bytes[1] & 0x7fu) != 111u) goto done;
+            const uint32_t ts = ((uint32_t)pkt->bytes[4] << 24u) |
+                ((uint32_t)pkt->bytes[5] << 16u) |
+                ((uint32_t)pkt->bytes[6] << 8u) | pkt->bytes[7];
+            if (ts < capture->suppressed_first_ts) continue; /* Old repair already retired. */
+            const uint32_t offset = ts - capture->suppressed_first_ts;
+            if (offset % 960u || offset / 960u >= 3u || packets[offset / 960u])
+                goto done;
+            packets[offset / 960u] = pkt;
+            ++observed;
+        }
+        if (observed == 3u) break;
+        sleep_ms(1);
+    } while (monotonic_ms() < deadline);
+    if (observed != 3u) goto done;
+    const uint16_t first_seq = (uint16_t)(((uint16_t)packets[0]->bytes[2] << 8u) |
+                                          packets[0]->bytes[3]);
+    for (unsigned i = 1; i < 3u; ++i) {
+        const uint16_t seq = (uint16_t)(((uint16_t)packets[i]->bytes[2] << 8u) |
+                                        packets[i]->bytes[3]);
+        if (seq != (uint16_t)(first_seq + i)) goto done;
+    }
+
+    /* Drop the middle original, admit both neighbors into a fresh
+     * clock. No receive callbacks or timer calls can retire this gap
+     * before the first explicit poll. */
+    if (turbo_media_feed_data(ctx, packets[0]->bytes, packets[0]->len) != 0 ||
+        turbo_media_feed_data(ctx, packets[2]->bytes, packets[2]->len) != 0 ||
+        turbo_media_get_path_rtt(ctx, &rtt, &age, &current_generation) != 0 ||
+        current_generation != generation || rtt < RTC_WHEP_MIN_RTT_MS) goto done;
+    turbo_peer_connection_poll(remote);
+    if (capture->suppressed_frames || capture->suppressed_decode_error)
+        goto done; /* First frame is not due, so neither is its successor. */
+
+    /* Observe the actual return wire for longer than an entire round
+     * trip. No NACK and no recovered middle frame may appear. */
+    deadline = monotonic_ms() + 800u;
+    do {
+        if (turbo_media_webrtc_session_pump(session) != TURBO_MEDIA_OK ||
+            atomic_load_explicit(&wire.overflow, memory_order_acquire) ||
+            atomic_load_explicit(&proxy->failed, memory_order_acquire) ||
+            atomic_load_explicit(&proxy->nacks, memory_order_acquire) != feedback ||
+            capture->suppressed_decode_error) goto done;
+        turbo_peer_connection_poll(remote);
+        while (consumed < atomic_load_explicit(&wire.published, memory_order_acquire)) {
+            const rtc_whep_datagram_t *pkt = &wire.packets[consumed++];
+            if (pkt->len < 12u || (pkt->bytes[1] >= 192u && pkt->bytes[1] <= 223u))
+                continue;
+            const uint32_t ts = ((uint32_t)pkt->bytes[4] << 24u) |
+                ((uint32_t)pkt->bytes[5] << 16u) |
+                ((uint32_t)pkt->bytes[6] << 8u) | pkt->bytes[7];
+            if (ts >= capture->suppressed_first_ts) goto done;
+        }
+        sleep_ms(1);
+    } while (monotonic_ms() < deadline);
+    if (capture->suppressed_frames == 2u && !capture->suppressed_decode_error &&
+        turbo_media_get_path_rtt(ctx, &rtt, &age, &current_generation) == 0 &&
+        current_generation == generation && rtt >= RTC_WHEP_MIN_RTT_MS &&
+        atomic_load_explicit(&proxy->nacks, memory_order_acquire) == feedback)
+        result = TURBO_MEDIA_OK;
+done:
+    turbo_dc_peer_set_transport_data_handler(dc, NULL, NULL);
+    turbo_media_track_on_frame(audio, NULL);
+    if (result != TURBO_MEDIA_OK)
+        fprintf(stderr, "WHEP RTT suppression: observed=%u frames=%u error=%d RTT=%u "
+            "feedback=%u/%u proxy_failed=%d\n", observed, capture->suppressed_frames,
+            capture->suppressed_decode_error, rtt, feedback,
+            atomic_load_explicit(&proxy->nacks, memory_order_acquire),
+            atomic_load_explicit(&proxy->failed, memory_order_acquire));
     return result;
 }
 
@@ -1896,6 +2233,7 @@ suite("turbo_media_webrtc") {
             turbo_rtsp_client_t *rtsp_player = NULL, *rejected_rtsp = NULL, *replacement_rtsp = NULL;
             turbo_peer_connection_t *remote = NULL, *slow_remote = NULL, *rejected_remote = NULL;
             turbo_media_webrtc_session_t *session = NULL, *slow_session = NULL, *rejected_session = NULL;
+            rtc_whep_proxy_t *proxy = NULL;
             rtc_native_capture_t capture = {
                 .video = {.expected = {
                               {.payload = video_rtp + 12u, .payload_len = sizeof(video_rtp) - 12u,
@@ -1948,7 +2286,7 @@ suite("turbo_media_webrtc") {
             };
             const turbo_media_track_config_t audio_config = {
                 .type = TURBO_RTC_MEDIA_TRACK_AUDIO, .direction = TURBO_MEDIA_DIRECTION_RECVONLY,
-                .codec = TURBO_CODEC_OPUS,
+                .codec = TURBO_CODEC_OPUS, .jitter_buffer_ms = 50u,
                 .audio = {.sample_rate = 48000, .channels = 2, .bitrate = 64000, .frame_size_ms = 20}
             };
             const turbo_media_track_config_t video_config = {
@@ -1991,7 +2329,10 @@ suite("turbo_media_webrtc") {
 
             remote = rtc_native_offer_receiver(&audio_config, &video_config,
                 &capture, offer, sizeof(offer));
-            if (!remote) goto native_whep_cleanup;
+            proxy = rtc_whep_proxy_create();
+            if (!remote || !proxy ||
+                rtc_whep_proxy_rewrite_sdp(offer, sizeof(offer), proxy->port,
+                    &proxy->receiver_port) != 0) goto native_whep_cleanup;
             const turbo_media_webrtc_session_config_t player = {
                 .runtime = runtime, .role = TURBO_MEDIA_WEBRTC_ROLE_PLAYER,
                 .resource_path = "/live/whep-production", .remote_offer_sdp = offer,
@@ -2008,6 +2349,10 @@ suite("turbo_media_webrtc") {
             check_contains(answer, "profile-level-id=42e01f");
             check_contains(answer, "packetization-mode=1");
             if (rtc_native_expect_cname(&capture, answer) != 0 ||
+                rtc_whep_proxy_rewrite_sdp(answer, sizeof(answer), proxy->port,
+                    &proxy->sender_port) != 0 ||
+                proxy->receiver_port == proxy->sender_port ||
+                sync_thread_create(&proxy->thread, rtc_whep_proxy_run, proxy) != 0 ||
                 turbo_peer_connection_set_remote_description(remote, "answer", answer) != 0)
                 goto native_whep_cleanup;
             if (rtc_native_wait(session, remote, &capture, 0u) != TURBO_MEDIA_OK)
@@ -2124,7 +2469,9 @@ suite("turbo_media_webrtc") {
                 rtc_native_wait_sender_reports(session, remote, &capture, 1) != TURBO_MEDIA_OK)
                 goto native_whep_cleanup;
             if (rtc_whep_qualify_repair(session, remote, publisher, &capture.audio,
-                    initial_send_ms) != TURBO_MEDIA_OK)
+                    initial_send_ms) != TURBO_MEDIA_OK ||
+                rtc_whep_qualify_suppression(session, remote, publisher, &capture.audio,
+                    proxy) != TURBO_MEDIA_OK)
                 goto native_whep_cleanup;
             if (turbo_rtsp_client_teardown(publisher) != 0)
                 goto native_whep_cleanup;
@@ -2144,6 +2491,7 @@ suite("turbo_media_webrtc") {
             if (rejected_remote) turbo_peer_connection_destroy(rejected_remote);
             if (slow_remote) turbo_peer_connection_destroy(slow_remote);
             if (remote) turbo_peer_connection_destroy(remote);
+            rtc_whep_proxy_destroy(proxy);
             turbo_rtsp_client_destroy(replacement_rtsp);
             turbo_rtsp_client_destroy(rejected_rtsp);
             turbo_rtsp_client_destroy(rtsp_player);
@@ -2165,7 +2513,9 @@ suite("turbo_media_webrtc") {
             check_greater_equal(atomic_load_explicit(&capture.audio.cname_reports, memory_order_acquire), 2u);
             check_equal(capture.audio.repair_frames, 3u);
             check_equal(capture.audio.repair_decode_error, 0);
-            check_equal(stats.frames_published, 7u);
+            check_equal(capture.audio.suppressed_frames, 2u);
+            check_equal(capture.audio.suppressed_decode_error, 0);
+            check_equal(stats.frames_published, 10u);
             check_equal(stats.source_count, 0u);
             check_equal(stats.sources_removed, 1u);
             check_equal(atomic_load_explicit(&slow_capture.video.packets, memory_order_acquire), 0u);
