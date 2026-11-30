@@ -75,10 +75,26 @@ received result. Duplicate/mismatched results are rejected even while the
 observer is full. The stats expose `pending_media_results`; destruction
 returns BUSY rather than silently dropping these received results.
 
-This retention is process-local. It does not prove delivery from the worker
-to RoomService after a WebSocket send failure or process restart. Missing
-terminal handling, worker-side retention/ACK, remote cleanup reconciliation,
-and actual SFU deletion evidence remain in #307.
+Worker-to-RoomService delivery now uses `MediaResultReceiptV1` (type 12009).
+The Worker owner reserves a bounded result slot before executing a command,
+fills the outcome once, and sends the head of its ordered outbox until an
+exact receipt is accepted. Socket enqueue success is not acknowledgement.
+RoomService acknowledges only an authenticated result whose host accepted
+ownership. The receipt echoes the complete outcome, including errors. Each
+live registered WebSocket route retains its last receipt; an identical
+retransmission gets the same receipt without a second host call, while a
+conflicting result is rejected. The sender advances only after accepting the
+head receipt, so older receipts cannot release a newer result.
+
+This guarantee is process-local and scoped to one authenticated route and
+connection epoch. A changed epoch with unresolved results, exhausted result
+capacity, or shutdown with unacknowledged results fails explicitly; it does
+not retransmit media commands, claim detach success, or replay old receipts
+over a replacement route. The worker stops on an unresolved delivery fault.
+Cross-epoch reconciliation/terminal inventory, process-restart durability,
+remote cleanup reconciliation, and actual SFU deletion evidence remain in
+#307. RoomService and worker must be updated together; no older wire
+protocol fallback is provided.
 
 Media callbacks copy events into a bounded MPSC-to-single-consumer queue. The application
 owner loop serializes those events to CHTTP H1 WebSocket. Queue full returns `IVR_ENOSPC`; shutdown

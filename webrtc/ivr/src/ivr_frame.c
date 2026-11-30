@@ -36,6 +36,7 @@ static const ivr_type_entry_t kTypes[] = {
     {IVR_TYPE_CALL_DISPATCH_RESULT_V2, "CallDispatchResultV2", IVR_KIND_RESULT},
     {IVR_TYPE_MEDIA_COMMAND_RESULT_V1, "MediaCommandResultV1", IVR_KIND_RESULT},
     {IVR_TYPE_WORKER_MEDIA_INVENTORY_PAGE_V1, "WorkerMediaInventoryPageV1", IVR_KIND_RESULT},
+    {IVR_TYPE_MEDIA_RESULT_RECEIPT_V1, "MediaResultReceiptV1", IVR_KIND_RESULT},
     {IVR_TYPE_CONFERENCE_PARTICIPANT_JOINED_EVENT_V1,
      "ConferenceParticipantJoinedEventV1", IVR_KIND_EVENT},
     {IVR_TYPE_DTMF_FINAL_EVENT_V1, "DtmfFinalEventV1", IVR_KIND_EVENT},

@@ -427,6 +427,36 @@ void test_stale_version_rejected(void) {
     check_equal((uint64_t)(g_applied), (uint64_t)(0u));
 }
 
+static ivr_status_t send_test_media_result(
+    ivr_control_gateway_t *gateway, const ivr_media_command_t *command,
+    int status, const char *code, const char *message) {
+    ivr_media_command_result_t result;
+    ivr_media_result_init(&result, command);
+    result.status_code = status;
+    snprintf(result.error_code, sizeof(result.error_code), "%s", code);
+    snprintf(result.error_message, sizeof(result.error_message), "%s", message);
+    return ivr_control_gateway_send_media_result(gateway, &result);
+}
+
+/* Receipts are actual frames returned by the bridge, not a test-side
+   inference from the local handler counter. */
+static int wait_test_media_receipt(ivr_media_command_result_t *out) {
+    for (int i = 0; i < 400; ++i) {
+        int received = 0;
+        ivr_mutex_lock(&g_reply_lock);
+        if (g_reply_ready &&
+            ivr_media_result_decode(g_codec, IVR_MEDIA_RESULT_RECEIPT,
+                                    g_reply, g_reply_len, out) == IVR_OK) {
+            g_reply_ready = 0;
+            received = 1;
+        }
+        ivr_mutex_unlock(&g_reply_lock);
+        if (received) return 1;
+        ivr_thread_sleep_ms(20);
+    }
+    return 0;
+}
+
 void test_media_result_and_event_are_forwarded_as_facts(void) {
     ivr_media_command_t command;
     ivr_event_view_t event;
@@ -449,7 +479,7 @@ void test_media_result_and_event_are_forwarded_as_facts(void) {
     snprintf(command.call_id, sizeof(command.call_id), "call-42");
     command.call_generation = 7;
     command.operation_generation = 9;
-    check_equal(ivr_control_gateway_send_media_result(
+    check_equal(send_test_media_result(
                                   g_gateway, &command, IVR_OK, "", ""), IVR_OK);
     check_true(wait_atomic_count(&g_media_result_count, 1, 8000));
     check_equal(g_media_result.message_id, "media-op-1");
@@ -457,6 +487,27 @@ void test_media_result_and_event_are_forwarded_as_facts(void) {
     check_equal(g_media_result.provider_session_id, "session-42");
     check_equal(g_media_result.dialog_id, "dialog-42");
     check_equal((uint64_t)(g_media_result.operation_generation), (uint64_t)(9));
+    ivr_media_command_result_t receipt;
+    check_true(wait_test_media_receipt(&receipt));
+    check_true(ivr_media_result_equal(&receipt, &g_media_result));
+    /* Deliberately replay the exact result as if the first receipt was lost.
+       This returns the same receipt without another host callback. */
+    check_equal(send_test_media_result(
+                                  g_gateway, &command, IVR_OK, "", ""), IVR_OK);
+    check_true(wait_test_media_receipt(&receipt));
+    check_true(ivr_media_result_equal(&receipt, &g_media_result));
+    check_equal(atomic_load(&g_media_result_count), 1);
+    /* A contradictory outcome with the same operation identity must not ACK. */
+    check_equal(send_test_media_result(
+                         g_gateway, &command, IVR_ESTATE, "media.state", "conflict"), IVR_OK);
+    ivr_room_bridge_stats_t conflict_stats;
+    for (int i = 0; i < 200; ++i) {
+        ivr_room_bridge_get_stats(g_bridge, &conflict_stats);
+        if (conflict_stats.media_result_rejects == 1u) break;
+        ivr_thread_sleep_ms(20);
+    }
+    check_equal(conflict_stats.media_result_rejects, (uint64_t)1u);
+    check_equal(atomic_load(&g_media_result_count), 1);
 
     event.event_id.data = "media-event-1";
     event.event_id.size = 13;
@@ -494,6 +545,8 @@ void test_media_result_and_event_are_forwarded_as_facts(void) {
     memset(&stats, 0, sizeof(stats));
     ivr_room_bridge_get_stats(g_bridge, &stats);
     check_equal((uint64_t)(stats.media_results), (uint64_t)(1));
+    check_equal(stats.media_result_receipt_replays, (uint64_t)1u);
+    check_equal(stats.media_result_receipt_send_failures, (uint64_t)0u);
     check_equal((uint64_t)(stats.media_events), (uint64_t)(1));
     check_equal((uint64_t)(g_applied), (uint64_t)(0));
 }
@@ -514,7 +567,7 @@ void test_media_result_with_spoofed_worker_is_rejected(void) {
     snprintf(command.call_id, sizeof(command.call_id), "call-42");
     command.call_generation = 1;
     command.operation_generation = 1;
-    check_equal(ivr_control_gateway_send_media_result(
+    check_equal(send_test_media_result(
                                   g_gateway, &command, IVR_OK, "", ""), IVR_OK);
     ivr_thread_sleep_ms(200);
     check_equal((int)(atomic_load(&g_media_result_count)), (int)(0));

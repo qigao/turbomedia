@@ -318,6 +318,24 @@ message MediaCommandResultV1 {
   string error_message;
 }
 
+// Receipt of an authenticated, retained media outcome. It echoes the exact
+// result, including failures, and is not a second execution or success event.
+[id(12009)]
+message MediaResultReceiptV1 {
+  uint64 call_generation;
+  uint64 operation_generation;
+  int32 status_code;
+  string message_id;
+  string tenant_id;
+  string provider_session_id;
+  string dialog_id;
+  string worker_id;
+  string room_id;
+  string call_id;
+  string error_code;
+  string error_message;
+}
+
 // `records_json` is a bounded JSON array because the current DataBind schema
 // language has no repeated message field. Its exact item schema is versioned
 // by inventory_version and validated before the page reaches RoomService.
