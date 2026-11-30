@@ -11,8 +11,11 @@ suite("SaltsNet ICE owner") {
       turbo_ice_owner_t *owner = turbo_ice_owner_create(&config, NULL);
       char ufrag[32] = {0};
       char pwd[64] = {0};
+      ice_path_rtt_t sample = {.rtt_ms = 123u};
 
       check_not_null(owner);
+      check_equal(turbo_ice_owner_get_path_rtt(owner, &sample), -1);
+      check_equal(sample.rtt_ms, 123u);
       check_equal(turbo_ice_owner_get_state(owner), ICE_STATE_NEW);
       check_equal(
           turbo_ice_owner_get_local_credentials(
@@ -23,6 +26,8 @@ suite("SaltsNet ICE owner") {
 
       turbo_ice_owner_close(owner);
       check_equal(turbo_ice_owner_get_state(owner), ICE_STATE_CLOSED);
+      check_equal(turbo_ice_owner_get_path_rtt(owner, &sample), -1);
+      check_equal(sample.rtt_ms, 123u);
       check_equal(turbo_ice_owner_end_of_candidates(owner),
                   ICE_AGENT_ERROR_CLOSED);
       check_equal(turbo_ice_owner_set_allow_loopback(owner, 1),

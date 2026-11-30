@@ -5,6 +5,7 @@
  */
 #include "turbo_media_engine.h"
 #include "jitter_buffer.h"
+#include "turbo_media_engine_internal.h"
 #include "core/tlog.h"
 #if defined(TURBO_MEDIA_PRODUCT_CLIENT)
 #include "capture.h"
@@ -100,6 +101,7 @@ struct turbo_media_track_s {
 
 struct turbo_media_context_s {
   turbo_dc_peer_t *peer;
+  turbo_ice_owner_t *ice_owner; /* Borrowed from owning PeerConnection. */
   void *user_data;
   srtp_session_t *rtcp_session;
   sync_mutex_t srtp_mutex;
@@ -534,6 +536,21 @@ fail:
   return -1;
 }
 
+void turbo_media_bind_ice_owner(turbo_media_context_t *ctx, turbo_ice_owner_t *owner) {
+  ctx->ice_owner = owner;
+}
+
+int turbo_media_get_path_rtt(const turbo_media_context_t *ctx, uint32_t *rtt_ms,
+    uint32_t *age_ms, uint64_t *generation) {
+  if (!ctx || !rtt_ms || !age_ms || !generation) return -1;
+  ice_path_rtt_t sample;
+  if (turbo_ice_owner_get_path_rtt(ctx->ice_owner, &sample) != 0) return -1;
+  *rtt_ms = sample.rtt_ms;
+  *age_ms = sample.age_ms;
+  *generation = sample.path_generation;
+  return 0;
+}
+
 int turbo_media_handle_timers(turbo_media_context_t *ctx) {
   if (!ctx) return 0;
 
@@ -784,10 +801,13 @@ static void process_jitter_buffers(turbo_media_context_t *ctx, uint64_t now) {
 static void send_nack_for_track(turbo_media_track_t *track, turbo_media_context_t *ctx,
                                 uint64_t now) {
   uint16_t missing[16];
-  /* No qualified receive-path RTT exists yet. RR's DLSR is remote
-   * report delay, and the current TWCC metric is not a round trip.
-   * Zero requests deadline-only admission, not a measured zero RTT. */
-  const int missing_count = jitter_buffer_get_missing(track->jitter, missing, 16, now, 0u);
+  ice_path_rtt_t path;
+  /* A quantized zero is a real sample; reserve 5 ms for processing
+   * on top of the path RTT. Unknown path retains deadline-only policy.
+   * Never use sender-side SR/RR or remote clock differences here. */
+  const uint32_t repair_ms = turbo_ice_owner_get_path_rtt(ctx->ice_owner, &path) == 0 ?
+      path.rtt_ms + 5u : 0u;
+  const int missing_count = jitter_buffer_get_missing(track->jitter, missing, 16, now, repair_ms);
   if (missing_count == 0) return;
   const uint32_t our_ssrc = rtp_session_get_ssrc(track->rtp_session);
   const uint32_t remote_ssrc = rtp_session_get_remote_ssrc(track->rtp_session);

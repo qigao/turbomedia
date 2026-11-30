@@ -1,12 +1,15 @@
 #include "salts_ice_owner.h"
 
 #include <threads/threads.h>
+#include <core/clock.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 enum {
-    TURBO_ICE_OWNER_POLL_INTERVAL_MS = 10
+    TURBO_ICE_OWNER_POLL_INTERVAL_MS = 10,
+    /* SaltsNet's documented selected-path sample freshness contract. */
+    TURBO_ICE_PATH_RTT_MAX_AGE_MS = 30000
 };
 
 #define TURBO_ICE_OWNER_POLL_INTERVAL_NS \
@@ -77,6 +80,9 @@ struct turbo_ice_owner_s {
     size_t send_count;
     ice_state_t cached_state;
     ice_gathering_state_t cached_gathering_state;
+    ice_path_rtt_t cached_path_rtt;
+    uint64_t cached_path_rtt_at_ms;
+    int has_path_rtt;
     ice_candidate_t local_candidates[ICE_MAX_CANDIDATES];
     int local_candidate_count;
 };
@@ -95,6 +101,9 @@ static void turbo_ice_owner_on_state_change(
     }
     sync_mutex_lock(&owner->mutex);
     owner->cached_state = new_state;
+    if ((new_state != ICE_STATE_CONNECTED && new_state != ICE_STATE_COMPLETED) ||
+        (old_state != ICE_STATE_CONNECTED && old_state != ICE_STATE_COMPLETED))
+        owner->has_path_rtt = 0;
     callback = owner->callbacks.on_state_change;
     callback_user_data = owner->callbacks.user_data;
     sync_mutex_unlock(&owner->mutex);
@@ -204,6 +213,43 @@ static int turbo_ice_owner_execute(
     }
 }
 
+/* Called only on the ICE owner, outside the cache mutex. Reads never
+ * submit an ICE command or wait for network I/O. */
+static void turbo_ice_owner_refresh_path_rtt(turbo_ice_owner_t *owner) {
+    ice_path_rtt_t sample;
+    const uint64_t now = monotonic_ms();
+    const int available = ice_agent_get_selected_pair_rtt(owner->agent, &sample) == 0;
+    sync_mutex_lock(&owner->mutex);
+    owner->has_path_rtt = available && !owner->close_requested && !owner->stopping &&
+        (owner->cached_state == ICE_STATE_CONNECTED ||
+         owner->cached_state == ICE_STATE_COMPLETED);
+    if (owner->has_path_rtt) {
+        owner->cached_path_rtt = sample;
+        owner->cached_path_rtt_at_ms = now;
+    }
+    sync_mutex_unlock(&owner->mutex);
+}
+
+static int turbo_ice_owner_execute_command(
+    turbo_ice_owner_t *owner, turbo_ice_command_t command,
+    const turbo_ice_command_args_t *args) {
+    const int changes_path = command == TURBO_ICE_COMMAND_SET_REMOTE_CREDENTIALS ||
+        command == TURBO_ICE_COMMAND_RESTART ||
+        command == TURBO_ICE_COMMAND_ADD_REMOTE_CANDIDATE ||
+        command == TURBO_ICE_COMMAND_START_CHECKS ||
+        command == TURBO_ICE_COMMAND_SET_ALLOW_LOOPBACK ||
+        command == TURBO_ICE_COMMAND_SET_ROLE ||
+        command == TURBO_ICE_COMMAND_GATHER;
+    if (changes_path) {
+        sync_mutex_lock(&owner->mutex);
+        owner->has_path_rtt = 0;
+        sync_mutex_unlock(&owner->mutex);
+    }
+    const int result = turbo_ice_owner_execute(owner, command, args);
+    if (changes_path) turbo_ice_owner_refresh_path_rtt(owner);
+    return result;
+}
+
 static int turbo_ice_owner_submit(
     turbo_ice_owner_t *owner, turbo_ice_command_t command,
     const turbo_ice_command_args_t *args) {
@@ -213,7 +259,7 @@ static int turbo_ice_owner_submit(
         return ICE_AGENT_ERROR_INVALID_OPTIONS;
     }
     if (turbo_current_ice_owner == owner) {
-        return turbo_ice_owner_execute(owner, command, args);
+        return turbo_ice_owner_execute_command(owner, command, args);
     }
 
     sync_mutex_lock(&owner->mutex);
@@ -309,7 +355,7 @@ static void turbo_ice_owner_main(void *argument) {
         sync_mutex_unlock(&owner->mutex);
 
         if (command != TURBO_ICE_COMMAND_NONE) {
-            int result = turbo_ice_owner_execute(owner, command, &args);
+            int result = turbo_ice_owner_execute_command(owner, command, &args);
             sync_mutex_lock(&owner->mutex);
             if (!async_send) {
                 owner->result = result;
@@ -329,6 +375,7 @@ static void turbo_ice_owner_main(void *argument) {
             if (state == ICE_STATE_CONNECTED || state == ICE_STATE_COMPLETED) {
                 ice_agent_poll_selected_pair(
                     owner->agent, TURBO_ICE_OWNER_POLL_INTERVAL_MS);
+                turbo_ice_owner_refresh_path_rtt(owner);
             }
         }
     }
@@ -411,6 +458,7 @@ void turbo_ice_owner_close(turbo_ice_owner_t *owner) {
     }
     sync_mutex_lock(&owner->mutex);
     owner->close_requested = 1;
+    owner->has_path_rtt = 0;
     agent = owner->agent;
     sync_mutex_unlock(&owner->mutex);
     if (agent) {
@@ -534,6 +582,25 @@ ice_state_t turbo_ice_owner_get_state(turbo_ice_owner_t *owner) {
     state = owner->cached_state;
     sync_mutex_unlock(&owner->mutex);
     return state;
+}
+
+int turbo_ice_owner_get_path_rtt(turbo_ice_owner_t *owner, ice_path_rtt_t *out) {
+    if (!owner || !out) return -1;
+    int rc = -1;
+    sync_mutex_lock(&owner->mutex);
+    const uint64_t now = monotonic_ms();
+    if (owner->has_path_rtt && !owner->close_requested && !owner->stopping &&
+        now >= owner->cached_path_rtt_at_ms) {
+        const uint64_t elapsed = now - owner->cached_path_rtt_at_ms;
+        if (elapsed < TURBO_ICE_PATH_RTT_MAX_AGE_MS &&
+            owner->cached_path_rtt.age_ms < TURBO_ICE_PATH_RTT_MAX_AGE_MS - elapsed) {
+            *out = owner->cached_path_rtt;
+            out->age_ms += (uint32_t)elapsed;
+            rc = 0;
+        }
+    }
+    sync_mutex_unlock(&owner->mutex);
+    return rc;
 }
 
 ice_gathering_state_t turbo_ice_owner_get_gathering_state(
