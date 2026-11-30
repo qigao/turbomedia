@@ -542,8 +542,9 @@ void test_jitter_buffer_bounded_clock_slew(void) {
     check_equal(ts, v.header.timestamp);
   }
 
-  /* A skipped report leaves a two-ms residual. Correct one step only.
-   * The video budget is already exhausted; keep its residual visible. */
+  /* A skipped report leaves a two-ms residual. Correct it over
+   * successive polls without waiting for a second SR. The video budget
+   * is already exhausted; keep its residual visible. */
   const uint64_t report_ntp = ntp + (UINT64_C(40) << 32u);
   check_equal(jitter_buffer_record_sender_report(audio, 1u, report_ntp, a_ts + 4u * 480048u), 0);
   check_equal(jitter_buffer_record_sender_report(video, 2u, report_ntp, v_ts + 4u * 899910u), 0);
@@ -554,21 +555,57 @@ void test_jitter_buffer_bounded_clock_slew(void) {
   check_equal(phase, 1);
   check_equal(jitter_buffer_playout_phase_error_ms(video, &phase), 0);
   check_equal(phase, -2);
-  check_equal(jitter_buffer_synchronize(buffers, 2u, 42030u), 2u);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 41030u), 2u);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 41129u), 2u);
   check_equal(audio->sync_delay_ms, 27u);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 41130u), 2u);
+  check_equal(audio->sync_delay_ms, 26u);
+  check_equal(jitter_buffer_playout_phase_error_ms(audio, &phase), 0);
+  check_equal(phase, 0);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 42030u), 2u);
+  check_equal(audio->sync_delay_ms, 26u);
   check_equal(video->sync_delay_ms, 2u);
 
   check_equal(jitter_buffer_record_sender_report(audio, 1u,
-      report_ntp + (UINT64_C(1) << 32u), a_ts + 4u * 480048u + 48005u), 0);
-  check_equal(jitter_buffer_synchronize(buffers, 2u, 42030u), 2u);
-  check_equal(audio->sync_delay_ms, 26u);
-  /* A new report immediately after a correction cannot bypass cadence. */
+      ntp + (UINT64_C(50) << 32u), a_ts + 5u * 480048u), 0);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 51030u), 2u);
+  check_equal(audio->sync_delay_ms, 25u);
+  /* A newly observed target immediately after a correction cannot
+   * bypass cadence; the next eligible poll uses the latest target. */
   check_equal(jitter_buffer_record_sender_report(audio, 1u,
-      report_ntp + (UINT64_C(2) << 32u), a_ts + 4u * 480048u + 96010u), 0);
-  check_equal(jitter_buffer_synchronize(buffers, 2u, 42031u), 2u);
-  check_equal(audio->sync_delay_ms, 26u);
+      ntp + (UINT64_C(60) << 32u), a_ts + 6u * 480048u), 0);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 51031u), 2u);
+  check_equal(audio->sync_delay_ms, 25u);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 51130u), 2u);
+  check_equal(audio->sync_delay_ms, 24u);
+
+  /* A long idle period cannot bank a burst of correction steps. A
+   * duplicate report must not refresh its target's observation age. */
+  const uint64_t expired_ntp = ntp + (UINT64_C(100) << 32u);
+  const uint32_t expired_ts = a_ts + 10u * 480048u;
+  check_equal(jitter_buffer_record_sender_report(audio, 1u, expired_ntp, expired_ts), 0);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 101030u), 2u);
+  check_equal(audio->sync_delay_ms, 23u);
+  check_equal(jitter_buffer_record_sender_report(audio, 1u, expired_ntp, expired_ts), 0);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 131030u), 2u);
+  check_equal(audio->sync_delay_ms, 23u);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 131130u), 2u);
+  check_equal(audio->sync_delay_ms, 23u);
+
+  /* A newer plausible report resumes correction. A rate outlier
+   * cancels the pending target rather than continuing to chase it. */
+  const uint32_t fresh_ts = a_ts + 11u * 480048u;
+  check_equal(jitter_buffer_record_sender_report(audio, 1u,
+      ntp + (UINT64_C(110) << 32u), fresh_ts), 0);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 131230u), 2u);
+  check_equal(audio->sync_delay_ms, 22u);
+  check_equal(jitter_buffer_record_sender_report(audio, 1u,
+      ntp + (UINT64_C(111) << 32u), fresh_ts + 52800u), 0);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 131330u), 2u);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 131430u), 2u);
+  check_equal(audio->sync_delay_ms, 22u);
   check_equal(jitter_buffer_record_sender_report(video, 2u, 0u, v_ts), 0);
-  check_equal(jitter_buffer_synchronize(buffers, 2u, 42032u), 0u);
+  check_equal(jitter_buffer_synchronize(buffers, 2u, 131431u), 0u);
   check_equal(audio->sync_delay_ms, 0u);
   check_equal(video->sync_delay_ms, 0u);
 done:
