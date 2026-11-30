@@ -621,7 +621,7 @@ suite("turbo_media_server_rtsp_adapter") {
             if (turbo_media_server_protocol_session_open(runtime, &publish, &publisher) != TURBO_MEDIA_OK ||
                 turbo_media_server_runtime_describe_source(runtime, &key, metadata, 1u, &original) != TURBO_MEDIA_OK)
                 goto live_cleanup;
-            server = turbo_media_rtsp_server_adapter_create(runtime, &rtsp, &bridge);
+            server = turbo_media_server_rtsp_adapter_create(runtime, &rtsp, &bridge);
             if (!server || turbo_media_server_rtsp_adapter_start(server) != TURBO_MEDIA_OK)
                 goto live_cleanup;
             if (adapter_stalled_play(&slow, &peer) != 0) goto live_cleanup;
