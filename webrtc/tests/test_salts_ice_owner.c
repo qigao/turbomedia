@@ -14,7 +14,8 @@ suite("SaltsNet ICE owner") {
       ice_path_rtt_t sample = {.rtt_ms = 123u};
 
       check_not_null(owner);
-      check_equal(turbo_ice_owner_get_path_rtt(owner, &sample), -1);
+      check_equal(turbo_ice_owner_get_path_rtt(owner, &sample),
+                  TURBO_ICE_PATH_UNAVAILABLE);
       check_equal(sample.rtt_ms, 123u);
       check_equal(turbo_ice_owner_get_state(owner), ICE_STATE_NEW);
       check_equal(
@@ -26,7 +27,8 @@ suite("SaltsNet ICE owner") {
 
       turbo_ice_owner_close(owner);
       check_equal(turbo_ice_owner_get_state(owner), ICE_STATE_CLOSED);
-      check_equal(turbo_ice_owner_get_path_rtt(owner, &sample), -1);
+      check_equal(turbo_ice_owner_get_path_rtt(owner, &sample),
+                  TURBO_ICE_PATH_UNAVAILABLE);
       check_equal(sample.rtt_ms, 123u);
       check_equal(turbo_ice_owner_end_of_candidates(owner),
                   ICE_AGENT_ERROR_CLOSED);
@@ -55,6 +57,12 @@ suite("SaltsNet ICE owner") {
               first_pwd, sizeof(first_pwd)),
           0);
       check_equal(turbo_ice_owner_restart(owner, &options), 0);
+      ice_path_rtt_t sample = {.path_generation = 9u, .rtt_ms = 123u, .age_ms = 17u};
+      check_equal(turbo_ice_owner_get_path_rtt(owner, &sample),
+                  TURBO_ICE_PATH_UNAVAILABLE);
+      check_equal(sample.path_generation, 9u);
+      check_equal(sample.rtt_ms, 123u);
+      check_equal(sample.age_ms, 17u);
       check_equal(
           turbo_ice_owner_get_local_credentials(
               owner, next_ufrag, sizeof(next_ufrag),

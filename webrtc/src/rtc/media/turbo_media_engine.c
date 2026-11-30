@@ -543,7 +543,8 @@ int turbo_media_get_path_rtt(const turbo_media_context_t *ctx, uint32_t *rtt_ms,
     uint32_t *age_ms, uint64_t *generation) {
   if (!ctx || !rtt_ms || !age_ms || !generation) return -1;
   ice_path_rtt_t sample;
-  if (turbo_ice_owner_get_path_rtt(ctx->ice_owner, &sample) != 0) return -1;
+  if (turbo_ice_owner_get_path_rtt(ctx->ice_owner, &sample) !=
+      TURBO_ICE_PATH_MEASURED) return -1;
   *rtt_ms = sample.rtt_ms;
   *age_ms = sample.age_ms;
   *generation = sample.path_generation;
@@ -800,10 +801,16 @@ static void send_nack_for_track(turbo_media_track_t *track, turbo_media_context_
                                 uint64_t now) {
   uint16_t missing[16];
   ice_path_rtt_t path;
-  /* A quantized zero is a real sample; reserve 5 ms for processing
-   * on top of the path RTT. Unknown path retains deadline-only policy.
-   * Never use sender-side SR/RR or remote clock differences here. */
-  const uint32_t repair_ms = turbo_ice_owner_get_path_rtt(ctx->ice_owner, &path) == 0 ?
+  /* No selected path is different from a connected but unmeasured
+   * path. Do not spend a missing sequence's bounded retry budget
+   * during ICE restart/disconnect. Keep its deadline and prior attempts.
+   * Standalone media uses its external transport's deadline-only policy. */
+  const turbo_ice_path_status_t status = ctx->ice_owner ?
+      turbo_ice_owner_get_path_rtt(ctx->ice_owner, &path) :
+      TURBO_ICE_PATH_UNMEASURED;
+  if (status == TURBO_ICE_PATH_UNAVAILABLE) return;
+  /* A measured zero is real; include the initial processing allowance. */
+  const uint32_t repair_ms = status == TURBO_ICE_PATH_MEASURED ?
       path.rtt_ms + 5u : 0u;
   const int missing_count = jitter_buffer_get_missing(track->jitter, missing, 16, now, repair_ms);
   if (missing_count == 0) return;

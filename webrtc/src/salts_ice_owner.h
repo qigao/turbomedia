@@ -38,9 +38,18 @@ int turbo_ice_owner_send_async(
 int turbo_ice_owner_send_tracked(void *owner, const void *data, size_t len,
                                  void (*done)(void *, int), void *operation);
 ice_state_t turbo_ice_owner_get_state(turbo_ice_owner_t *owner);
-/* Nonblocking cached read; sample age includes time since publication.
- * Caller retains owner lifetime. Output untouched when unavailable. */
-int turbo_ice_owner_get_path_rtt(turbo_ice_owner_t *owner, ice_path_rtt_t *out);
+typedef enum {
+    TURBO_ICE_PATH_MEASURED = 0,
+    TURBO_ICE_PATH_UNMEASURED = -1,
+    TURBO_ICE_PATH_UNAVAILABLE = -2
+} turbo_ice_path_status_t;
+
+/* One mutex-protected snapshot of path availability and RTT freshness.
+ * UNMEASURED means a selected connected path without a fresh sample;
+ * UNAVAILABLE means no usable path (including a path-changing command).
+ * Caller retains owner lifetime. Output is written only when MEASURED. */
+turbo_ice_path_status_t turbo_ice_owner_get_path_rtt(
+    turbo_ice_owner_t *owner, ice_path_rtt_t *out);
 ice_gathering_state_t turbo_ice_owner_get_gathering_state(
     turbo_ice_owner_t *owner);
 int turbo_ice_owner_get_local_candidate_count(turbo_ice_owner_t *owner);
