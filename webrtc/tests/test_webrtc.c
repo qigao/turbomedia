@@ -4,7 +4,10 @@
 #include "turbo_peer_connection.h"
 #include <turbo_rtp_packet.h>
 #include <turbo_rtsp_rtp.h>
+#include <turbo_rtcp_cname.h>
+#include <turbo_sdp.h>
 #include <core/clock.h>
+#include <core/uuid.h>
 #include <tinytest.h>
 #include <threads/threads.h>
 #include <stdatomic.h>
@@ -317,6 +320,10 @@ typedef struct {
     atomic_uint unmapped_reports;
     atomic_uint mapped_reports;
     atomic_uint report_mismatches;
+    atomic_uint cname_reports;
+    atomic_uint cname_mismatches;
+    uint32_t expected_ssrc;
+    char expected_cname[SALTS_UUID_STRING_SIZE];
     uint64_t expected_sender_ntp;
     uint32_t expected_sender_timestamp;
     uint32_t clock_rate;
@@ -340,6 +347,8 @@ static void rtc_native_capture_init(rtc_native_capture_t *capture) {
         atomic_init(&tracks[i]->unmapped_reports, 0u);
         atomic_init(&tracks[i]->mapped_reports, 0u);
         atomic_init(&tracks[i]->report_mismatches, 0u);
+        atomic_init(&tracks[i]->cname_reports, 0u);
+        atomic_init(&tracks[i]->cname_mismatches, 0u);
     }
 }
 
@@ -367,7 +376,8 @@ static void rtc_native_record_rtp(rtc_native_track_capture_t *capture,
         atomic_fetch_add_explicit(&capture->mismatches, 1u, memory_order_relaxed);
     } else {
         const unsigned previous = atomic_load_explicit(&capture->rtp_ssrc, memory_order_relaxed);
-        if (previous && previous != parsed.header.ssrc)
+        if ((previous && previous != parsed.header.ssrc) ||
+            (capture->expected_ssrc && capture->expected_ssrc != parsed.header.ssrc))
             atomic_fetch_add_explicit(&capture->mismatches, 1u, memory_order_relaxed);
         atomic_store_explicit(&capture->rtp_ssrc, parsed.header.ssrc, memory_order_release);
     }
@@ -409,6 +419,64 @@ static void rtc_native_sender_report(turbo_media_track_t *track,
     atomic_fetch_add_explicit(&capture->mapped_reports, 1u, memory_order_release);
 }
 
+/* Capture the signaled UUID before starting the receiver. Distinct
+ * tracks must have distinct SSRCs but share the same context CNAME. */
+static int rtc_native_expect_cname(rtc_native_capture_t *capture, const char *answer) {
+    sdp_session_t *sdp = calloc(1, sizeof(*sdp));
+    if (!sdp) return -1;
+    int rc = -1;
+    unsigned seen = 0;
+    if (sdp_parse(answer, strlen(answer), sdp) < 0) goto done;
+    for (int i = 0; i < sdp->media_count; ++i) {
+        const sdp_media_t *media = &sdp->media[i];
+        rtc_native_track_capture_t *track;
+        unsigned bit;
+        if (media->type == SDP_MEDIA_VIDEO) {
+            track = &capture->video;
+            bit = 1u;
+        } else if (media->type == SDP_MEDIA_AUDIO) {
+            track = &capture->audio;
+            bit = 2u;
+        } else {
+            continue;
+        }
+        if (seen & bit) goto done;
+        for (int j = 0; j < media->ssrc_count; ++j) {
+            const sdp_ssrc_t *entry = &media->ssrcs[j];
+            if (!entry->cname[0]) continue;
+            uuid_t uuid;
+            const size_t len = strlen(entry->cname);
+            if (!entry->ssrc || len != sizeof(track->expected_cname)-1u ||
+                uuid_parse_text(entry->cname, uuid) != 0 ||
+                (seen & bit))
+                goto done;
+            memcpy(track->expected_cname, entry->cname, len+1u);
+            track->expected_ssrc = entry->ssrc;
+            seen |= bit;
+        }
+        if (!(seen & bit)) goto done;
+    }
+    if (seen == 3u && capture->video.expected_ssrc != capture->audio.expected_ssrc &&
+        strcmp(capture->video.expected_cname, capture->audio.expected_cname) == 0)
+        rc = 0;
+done:
+    free(sdp);
+    return rc;
+}
+
+/* Called only by the native authenticated RTCP decoder, not SDP. */
+static void rtc_native_cname(turbo_media_track_t *track, uint32_t ssrc,
+    const char *cname, size_t cname_len, void *context) {
+    rtc_native_track_capture_t *capture = context;
+    (void)track;
+    if (!capture->expected_cname[0]) return;
+    if (ssrc != capture->expected_ssrc ||
+        cname_len != strlen(capture->expected_cname) ||
+        memcmp(cname, capture->expected_cname, cname_len) != 0)
+        atomic_fetch_add_explicit(&capture->cname_mismatches, 1u, memory_order_relaxed);
+    atomic_fetch_add_explicit(&capture->cname_reports, 1u, memory_order_release);
+}
+
 static int rtc_native_wait_sender_reports(turbo_media_webrtc_session_t *session,
     turbo_peer_connection_t *remote, rtc_native_capture_t *capture, int mapped) {
     const uint64_t start = monotonic_ms();
@@ -417,7 +485,9 @@ static int rtc_native_wait_sender_reports(turbo_media_webrtc_session_t *session,
         const int rc = turbo_media_webrtc_session_pump(session);
         if (rc != TURBO_MEDIA_OK) return rc;
         if (atomic_load_explicit(&capture->video.report_mismatches, memory_order_acquire) ||
-            atomic_load_explicit(&capture->audio.report_mismatches, memory_order_acquire))
+            atomic_load_explicit(&capture->audio.report_mismatches, memory_order_acquire) ||
+            atomic_load_explicit(&capture->video.cname_mismatches, memory_order_acquire) ||
+            atomic_load_explicit(&capture->audio.cname_mismatches, memory_order_acquire))
             return TURBO_MEDIA_ERR_STATE;
         if (!mapped &&
             (atomic_load_explicit(&capture->video.mapped_reports, memory_order_acquire) ||
@@ -426,7 +496,13 @@ static int rtc_native_wait_sender_reports(turbo_media_webrtc_session_t *session,
         if (atomic_load_explicit(mapped ? &capture->video.mapped_reports :
                 &capture->video.unmapped_reports, memory_order_acquire) &&
             atomic_load_explicit(mapped ? &capture->audio.mapped_reports :
-                &capture->audio.unmapped_reports, memory_order_acquire))
+                &capture->audio.unmapped_reports, memory_order_acquire) &&
+            atomic_load_explicit(&capture->video.cname_reports, memory_order_acquire) >=
+                atomic_load_explicit(&capture->video.unmapped_reports, memory_order_acquire) +
+                atomic_load_explicit(&capture->video.mapped_reports, memory_order_acquire) &&
+            atomic_load_explicit(&capture->audio.cname_reports, memory_order_acquire) >=
+                atomic_load_explicit(&capture->audio.unmapped_reports, memory_order_acquire) +
+                atomic_load_explicit(&capture->audio.mapped_reports, memory_order_acquire))
             return TURBO_MEDIA_OK;
         sleep_ms(1);
     } while (monotonic_ms() - start < RTC_NATIVE_TIMEOUT_MS);
@@ -453,9 +529,11 @@ static turbo_peer_connection_t *rtc_native_offer_receiver(
     turbo_media_track_set_user_data(audio, &capture->audio);
     turbo_media_track_on_rtp_packet(audio, rtc_native_rtp);
     turbo_media_track_on_sender_report(audio, rtc_native_sender_report);
+    turbo_media_track_on_cname(audio, rtc_native_cname);
     turbo_media_track_set_user_data(video, &capture->video);
     turbo_media_track_on_rtp_packet(video, rtc_native_rtp);
     turbo_media_track_on_sender_report(video, rtc_native_sender_report);
+    turbo_media_track_on_cname(video, rtc_native_cname);
     if (turbo_peer_connection_create_offer(peer, offer, capacity) <= 0) {
         turbo_peer_connection_destroy(peer);
         return NULL;
@@ -548,8 +626,8 @@ static int rtc_native_read_rtsp_report(turbo_rtsp_client_t *player,
         blocks != 0u || sr.ssrc != parsed.header.ssrc ||
         sr.rtp_timestamp != parsed.header.timestamp || sr.ntp_timestamp != expected_ntp ||
         sr.packet_count != packets || sr.octet_count != octets ||
-        turbo_rtsp_rtcp_parse_sdes_cname(data + consumed, size - consumed,
-            &name_ssrc, &name, &name_len) != 0 ||
+        rtcp_sdes_find_cname(data + consumed, size - consumed,
+            NULL, &name_ssrc, &name, &name_len) != 0 ||
         name_ssrc != sr.ssrc || name_len == 0u || name_len >= 256u)
         return -1;
     if (cname[0]) return strlen(cname) == name_len && memcmp(cname, name, name_len) == 0 ? 0 : -1;
@@ -1579,7 +1657,7 @@ suite("turbo_media_webrtc") {
             check_equal(stats.subscriptions_failed, 0u);
         }
 
-        it("preserves upstream sender clocks through native WHEP SSRC remapping and bounded fanout") {
+        it("preserves sender clocks and a unique shared SDP/RTCP CNAME through native WHEP fanout") {
             static const char uri[] = "rtsp://127.0.0.1:20619/live/whep-production";
             static const char sdp[] =
                 "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=rtsp-source\r\nt=0 0\r\n"
@@ -1728,7 +1806,8 @@ suite("turbo_media_webrtc") {
             check_contains(answer, "a=rtpmap:102 H264/90000");
             check_contains(answer, "profile-level-id=42e01f");
             check_contains(answer, "packetization-mode=1");
-            if (turbo_peer_connection_set_remote_description(remote, "answer", answer) != 0)
+            if (rtc_native_expect_cname(&capture, answer) != 0 ||
+                turbo_peer_connection_set_remote_description(remote, "answer", answer) != 0)
                 goto native_whep_cleanup;
             if (rtc_native_wait(session, remote, &capture, 0u) != TURBO_MEDIA_OK)
                 goto native_whep_cleanup;
@@ -1744,6 +1823,8 @@ suite("turbo_media_webrtc") {
             };
             if (turbo_media_webrtc_session_create(&slow_player, answer, sizeof(answer), &answer_length,
                     &slow_session) != TURBO_MEDIA_OK || !slow_session ||
+                rtc_native_expect_cname(&slow_capture, answer) != 0 ||
+                strcmp(capture.video.expected_cname, slow_capture.video.expected_cname) == 0 ||
                 turbo_peer_connection_set_remote_description(slow_remote, "answer", answer) != 0 ||
                 rtc_native_wait(slow_session, slow_remote, &slow_capture, 0u) != TURBO_MEDIA_OK)
                 goto native_whep_cleanup;
@@ -1773,6 +1854,9 @@ suite("turbo_media_webrtc") {
             };
             if (turbo_media_webrtc_session_create(&rejected_player, answer, sizeof(answer), &answer_length,
                     &rejected_session) != TURBO_MEDIA_OK || !rejected_session ||
+                rtc_native_expect_cname(&rejected_capture, answer) != 0 ||
+                strcmp(capture.video.expected_cname, rejected_capture.video.expected_cname) == 0 ||
+                strcmp(slow_capture.video.expected_cname, rejected_capture.video.expected_cname) == 0 ||
                 turbo_peer_connection_set_remote_description(rejected_remote, "answer", answer) != 0 ||
                 rtc_native_wait(rejected_session, rejected_remote, &rejected_capture, 0u) != TURBO_MEDIA_ERR_FULL ||
                 turbo_media_webrtc_session_last_error(rejected_session) != TURBO_MEDIA_ERR_FULL ||
@@ -1870,6 +1954,10 @@ suite("turbo_media_webrtc") {
             check_equal(atomic_load_explicit(&capture.audio.report_mismatches, memory_order_relaxed), 0u);
             check_true(atomic_load_explicit(&capture.video.mapped_reports, memory_order_acquire) > 0u);
             check_true(atomic_load_explicit(&capture.audio.mapped_reports, memory_order_acquire) > 0u);
+            check_equal(atomic_load_explicit(&capture.video.cname_mismatches, memory_order_relaxed), 0u);
+            check_equal(atomic_load_explicit(&capture.audio.cname_mismatches, memory_order_relaxed), 0u);
+            check_greater_equal(atomic_load_explicit(&capture.video.cname_reports, memory_order_acquire), 2u);
+            check_greater_equal(atomic_load_explicit(&capture.audio.cname_reports, memory_order_acquire), 2u);
             check_equal(stats.frames_published, 4u);
             check_equal(stats.source_count, 0u);
             check_equal(stats.sources_removed, 1u);

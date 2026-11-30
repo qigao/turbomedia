@@ -19,7 +19,6 @@ typedef struct turbo_rtsp_rtp_udp_pair_s turbo_rtsp_rtp_udp_pair_t;
 #define TURBO_RTSP_RTCP_HEADER_SIZE 4
 #define TURBO_RTSP_RTCP_SENDER_INFO_SIZE 24
 #define TURBO_RTSP_RTCP_REPORT_BLOCK_SIZE 24
-#define TURBO_RTSP_RTCP_SDES_CNAME 1
 #define TURBO_RTSP_H264_NAL_TYPE_MASK 0x1f
 #define TURBO_RTSP_H264_NAL_NRI_MASK 0x60
 #define TURBO_RTSP_H264_NAL_TYPE_STAP_A 24
@@ -598,20 +597,6 @@ TURBO_MEDIA_C_API int turbo_rtsp_rtcp_write_sender_report(
     const turbo_rtsp_rtcp_sender_info_t *sender_info,
     const turbo_rtsp_rtcp_report_block_t *blocks,
     size_t block_count);
-
-TURBO_MEDIA_C_API int turbo_rtsp_rtcp_parse_sdes_cname(
-    const uint8_t *packet,
-    size_t packet_len,
-    uint32_t *ssrc,
-    const char **cname,
-    size_t *cname_len);
-
-TURBO_MEDIA_C_API int turbo_rtsp_rtcp_write_sdes_cname(
-    uint8_t *packet,
-    size_t packet_size,
-    uint32_t ssrc,
-    const char *cname,
-    size_t cname_len);
 
 TURBO_MEDIA_C_API int turbo_rtsp_rtcp_parse_bye(
     const uint8_t *packet,

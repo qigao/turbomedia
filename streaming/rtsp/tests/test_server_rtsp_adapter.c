@@ -2,6 +2,7 @@
 #include "core/uuid.h"
 #include "turbo_rtsp_parser.h"
 #include "turbo_rtsp_rtp.h"
+#include <turbo_rtcp_cname.h>
 #include <core/clock.h>
 #include <memory/buffer.h>
 #include <stdio.h>
@@ -173,8 +174,8 @@ static int adapter_receive_sender_report(turbo_rtsp_client_t *player,
         actual.ssrc != expected->ssrc || actual.ntp_timestamp != expected->ntp_timestamp ||
         actual.rtp_timestamp != expected->rtp_timestamp || actual.packet_count != expected->packet_count ||
         actual.octet_count != expected->octet_count ||
-        turbo_rtsp_rtcp_parse_sdes_cname(bytes + consumed, length - consumed,
-            &cname_ssrc, &cname, &cname_len) != 0 ||
+        rtcp_sdes_find_cname(bytes + consumed, length - consumed,
+            NULL, &cname_ssrc, &cname, &cname_len) != 0 ||
         cname_ssrc != expected->ssrc || cname_len != strlen(expected_cname) ||
         memcmp(cname, expected_cname, cname_len) != 0)
         return -1;

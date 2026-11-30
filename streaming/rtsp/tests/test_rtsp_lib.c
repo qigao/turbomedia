@@ -1,6 +1,7 @@
 #include <tinytest.h>
 #include "turbo_rtsp_parser.h"
 #include "turbo_rtsp_rtp.h"
+#include <turbo_rtcp_cname.h>
 #include "turbo_rtsp_sdp.h"
 
 #ifdef TURBO_MEDIA_HAS_RTSP
@@ -2712,7 +2713,7 @@ suite("turbo_rtsp_lib") {
       const uint8_t expected[] = {
           0x81, TURBO_RTSP_RTCP_SDES, 0x00, 0x04,
           0x01, 0x02, 0x03, 0x04,
-          TURBO_RTSP_RTCP_SDES_CNAME, 0x08,
+          1u, 0x08,
           'c', 'a', 'm', 'e', 'r', 'a', '-', '1',
           0x00, 0x00
       };
@@ -2722,7 +2723,7 @@ suite("turbo_rtsp_lib") {
       size_t cname_len = 0;
 
       check_equal(
-          turbo_rtsp_rtcp_write_sdes_cname(
+          rtcp_sdes_write_cname(
               packet,
               sizeof(packet),
               0x01020304,
@@ -2732,16 +2733,42 @@ suite("turbo_rtsp_lib") {
       check_equal(packet, expected, sizeof(expected));
 
       check_equal(
-          turbo_rtsp_rtcp_parse_sdes_cname(
+          rtcp_sdes_find_cname(
               packet,
               sizeof(packet),
-              &ssrc,
+              NULL, &ssrc,
               &cname,
               &cname_len),
           0);
       check_equal((int)ssrc, 0x01020304);
       check_equal(cname_len, strlen("camera-1"));
       check_equal(cname, "camera-1", strlen("camera-1"));
+
+      /* A single SDES packet may carry multiple chunks. Select the second
+       * SSRC, and never return a partial CNAME from a malformed packet. */
+      uint8_t second[sizeof(expected)];
+      check_equal(rtcp_sdes_write_cname(second, sizeof(second), 0x05060708u,
+          "camera-2", 8u), (int)sizeof(second));
+      uint8_t both[sizeof(packet) + sizeof(second) - 4u];
+      memcpy(both, packet, sizeof(packet));
+      memcpy(both + sizeof(packet), second + 4u, sizeof(second) - 4u);
+      both[0] = 0x82u;
+      both[3] = (uint8_t)(sizeof(both) / 4u - 1u);
+      const uint32_t match = 0x05060708u;
+      check_equal(rtcp_sdes_find_cname(both, sizeof(both), &match,
+          &ssrc, &cname, &cname_len), 0);
+      check_equal(ssrc, match);
+      check_equal(cname_len, 8u);
+      check_equal(cname, "camera-2", 8u);
+      both[sizeof(both)-1u] = 1u; /* nonzero chunk alignment */
+      ssrc = 0u;
+      cname = NULL;
+      cname_len = 0u;
+      check_equal(rtcp_sdes_find_cname(both, sizeof(both), NULL,
+          &ssrc, &cname, &cname_len), -1);
+      check_equal(ssrc, 0u);
+      check_true(cname == NULL);
+      check_equal(cname_len, 0u);
     }
 
     it("formats and parses RTCP BYE packets") {
@@ -3094,7 +3121,7 @@ suite("turbo_rtsp_lib") {
       remaining -= (size_t)written;
       total_len += (size_t)written;
 
-      written = turbo_rtsp_rtcp_write_sdes_cname(
+      written = rtcp_sdes_write_cname(
           cursor,
           remaining,
           0x01020304,
@@ -3197,7 +3224,7 @@ suite("turbo_rtsp_lib") {
       remaining -= (size_t)written;
       total_len += (size_t)written;
 
-      written = turbo_rtsp_rtcp_write_sdes_cname(
+      written = rtcp_sdes_write_cname(
           cursor,
           remaining,
           0x01020304,
@@ -3588,10 +3615,10 @@ suite("turbo_rtsp_lib") {
       check_equal(block.cumulative_lost, 1);
 
       check_equal(
-          turbo_rtsp_rtcp_parse_sdes_cname(
+          rtcp_sdes_find_cname(
               packet + consumed,
               (size_t)written - consumed,
-              &sdes_ssrc,
+              NULL, &sdes_ssrc,
               &cname,
               &cname_len),
           0);
@@ -3714,10 +3741,10 @@ suite("turbo_rtsp_lib") {
       check_equal((int)parsed.octet_count, 1360);
 
       check_equal(
-          turbo_rtsp_rtcp_parse_sdes_cname(
+          rtcp_sdes_find_cname(
               packet + consumed,
               (size_t)written - consumed,
-              &sdes_ssrc,
+              NULL, &sdes_ssrc,
               &cname,
               &cname_len),
           0);

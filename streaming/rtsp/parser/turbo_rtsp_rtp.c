@@ -1,4 +1,5 @@
 #include "turbo_rtsp_rtp.h"
+#include <turbo_rtcp_cname.h>
 #include "turbo_network_port_internal.h"
 
 #ifdef TURBO_MEDIA_HAS_RTSP
@@ -47,21 +48,6 @@ static void turbo_rtsp_write_u32be(uint8_t *p, uint32_t value) {
 
 static size_t turbo_rtsp_align4(size_t value) {
     return (value + 3u) & ~(size_t)3u;
-}
-
-static int turbo_rtsp_rtcp_sdes_cname_packet_len(
-    const char *cname,
-    size_t cname_len,
-    size_t *packet_len) {
-    size_t raw_len = 0;
-
-    if (!cname || cname_len == 0 || cname_len > 255 || !packet_len) {
-        return -1;
-    }
-
-    raw_len = TURBO_RTSP_RTCP_HEADER_SIZE + 4u + 2u + cname_len + 1u;
-    *packet_len = turbo_rtsp_align4(raw_len);
-    return 0;
 }
 
 int turbo_rtsp_rtp_parse_header(
@@ -1367,6 +1353,7 @@ int turbo_rtsp_rtcp_validate_compound(
             return -1;
         }
         if (count == 0) {
+            if (header.payload_len < 4u) return -1;
             first_report_ssrc = turbo_rtsp_read_u32be(
                 buffer + offset + TURBO_RTSP_RTCP_HEADER_SIZE);
         }
@@ -1377,9 +1364,10 @@ int turbo_rtsp_rtcp_validate_compound(
             uint32_t ssrc = 0;
             const char *cname = NULL;
             size_t cname_len = 0;
-            if (turbo_rtsp_rtcp_parse_sdes_cname(
+            if (rtcp_sdes_find_cname(
                     buffer + offset,
                     consumed,
+                    &first_report_ssrc,
                     &ssrc,
                     &cname,
                     &cname_len) == 0 &&
@@ -1690,106 +1678,6 @@ int turbo_rtsp_rtcp_write_sender_report(
         }
     }
 
-    return (int)packet_len;
-}
-
-int turbo_rtsp_rtcp_parse_sdes_cname(
-    const uint8_t *packet,
-    size_t packet_len,
-    uint32_t *ssrc,
-    const char **cname,
-    size_t *cname_len) {
-    turbo_rtsp_rtcp_header_t header;
-    size_t offset = TURBO_RTSP_RTCP_HEADER_SIZE;
-    size_t chunk = 0;
-
-    if (!packet || !ssrc || !cname || !cname_len) {
-        return -1;
-    }
-    if (turbo_rtsp_rtcp_parse_header(packet, packet_len, &header) != 0 ||
-        header.packet_type != TURBO_RTSP_RTCP_SDES ||
-        header.count == 0) {
-        return -1;
-    }
-
-    *cname = NULL;
-    *cname_len = 0;
-    for (chunk = 0; chunk < (size_t)header.count; ++chunk) {
-        uint32_t chunk_ssrc = 0;
-        int ended = 0;
-
-        if (offset + 4u > header.packet_len) {
-            return -1;
-        }
-        chunk_ssrc = turbo_rtsp_read_u32be(packet + offset);
-        offset += 4u;
-
-        while (offset < header.packet_len) {
-            uint8_t item_type = packet[offset++];
-            uint8_t item_len = 0;
-
-            if (item_type == 0) {
-                offset = turbo_rtsp_align4(offset);
-                ended = 1;
-                break;
-            }
-            if (offset >= header.packet_len) {
-                return -1;
-            }
-            item_len = packet[offset++];
-            if (offset + (size_t)item_len > header.packet_len) {
-                return -1;
-            }
-            if (item_type == TURBO_RTSP_RTCP_SDES_CNAME) {
-                *ssrc = chunk_ssrc;
-                *cname = (const char *)(packet + offset);
-                *cname_len = item_len;
-                return 0;
-            }
-            offset += (size_t)item_len;
-        }
-
-        if (!ended) {
-            return -1;
-        }
-    }
-
-    return -1;
-}
-
-int turbo_rtsp_rtcp_write_sdes_cname(
-    uint8_t *packet,
-    size_t packet_size,
-    uint32_t ssrc,
-    const char *cname,
-    size_t cname_len) {
-    turbo_rtsp_rtcp_header_t header;
-    size_t packet_len = 0;
-
-    if (!packet ||
-        turbo_rtsp_rtcp_sdes_cname_packet_len(cname, cname_len, &packet_len) != 0) {
-        return -1;
-    }
-
-    if (packet_size < packet_len) {
-        return -1;
-    }
-
-    memset(packet, 0, packet_len);
-    memset(&header, 0, sizeof(header));
-    header.version = 2;
-    header.count = 1;
-    header.packet_type = TURBO_RTSP_RTCP_SDES;
-    header.length = (uint16_t)((packet_len / 4u) - 1u);
-    if (turbo_rtsp_rtcp_write_header(packet, packet_size, &header) !=
-        TURBO_RTSP_RTCP_HEADER_SIZE) {
-        return -1;
-    }
-
-    turbo_rtsp_write_u32be(packet + TURBO_RTSP_RTCP_HEADER_SIZE, ssrc);
-    packet[TURBO_RTSP_RTCP_HEADER_SIZE + 4u] = TURBO_RTSP_RTCP_SDES_CNAME;
-    packet[TURBO_RTSP_RTCP_HEADER_SIZE + 5u] = (uint8_t)cname_len;
-    memcpy(packet + TURBO_RTSP_RTCP_HEADER_SIZE + 6u, cname, cname_len);
     return (int)packet_len;
 }
 
@@ -2351,7 +2239,7 @@ int turbo_rtsp_rtp_source_write_rtcp_compound(
     int written = 0;
 
     if (!source || !packet ||
-        turbo_rtsp_rtcp_sdes_cname_packet_len(cname, cname_len, &sdes_len) != 0 ||
+        rtcp_sdes_cname_size(cname, cname_len, &sdes_len) != 0 ||
         sdes_len > SIZE_MAX - rr_len ||
         packet_size < rr_len + sdes_len) {
         return -1;
@@ -2368,7 +2256,7 @@ int turbo_rtsp_rtp_source_write_rtcp_compound(
         return -1;
     }
 
-    if (turbo_rtsp_rtcp_write_sdes_cname(
+    if (rtcp_sdes_write_cname(
             packet + rr_len,
             packet_size - rr_len,
             reporter_ssrc,
@@ -2454,7 +2342,7 @@ int turbo_rtsp_rtp_sender_write_rtcp_compound(
 
     if (!sender || !sender->has_ssrc || !packet || block_count > 31 ||
         (block_count > 0 && !blocks) ||
-        turbo_rtsp_rtcp_sdes_cname_packet_len(cname, cname_len, &sdes_len) != 0) {
+        rtcp_sdes_cname_size(cname, cname_len, &sdes_len) != 0) {
         return -1;
     }
 
@@ -2476,7 +2364,7 @@ int turbo_rtsp_rtp_sender_write_rtcp_compound(
         return -1;
     }
 
-    if (turbo_rtsp_rtcp_write_sdes_cname(
+    if (rtcp_sdes_write_cname(
             packet + sr_len,
             packet_size - sr_len,
             sender->ssrc,
