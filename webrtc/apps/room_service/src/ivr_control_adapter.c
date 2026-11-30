@@ -88,6 +88,7 @@ typedef struct {
     char worker_instance_id[128];
     uint64_t worker_connection_generation;
     char transition_command_id[128];
+    uint64_t transition_operation_generation;
     ivr_media_command_kind_t pending_operation_kind;
     char pending_input_id[IVR_MEDIA_ID_CAPACITY];
     uint64_t pending_input_generation;
@@ -1376,6 +1377,37 @@ static int ivr_control_dialog_identity_matches(
            strcmp(route->call_id, command->call_id) == 0;
 }
 
+/* The route owns exactly one outstanding command identity until its result
+   settles. A message ID alone is not an operation fence. */
+static void ivr_control_dialog_reserve_operation(
+    ivr_control_dialog_route_t *route, const ivr_media_command_t *command) {
+    route->pending_operation_kind = command->kind;
+    snprintf(route->transition_command_id,
+             sizeof(route->transition_command_id), "%s", command->message_id);
+    route->transition_operation_generation = command->operation_generation;
+    if (command->kind == IVR_MEDIA_COMMAND_INPUT_START) {
+        snprintf(route->pending_input_id, sizeof(route->pending_input_id),
+                 "%s", command->input_id);
+        route->pending_input_generation = command->input_generation;
+    }
+}
+
+static void ivr_control_dialog_clear_operation(ivr_control_dialog_route_t *route) {
+    route->pending_operation_kind = 0;
+    route->transition_command_id[0] = '\0';
+    route->transition_operation_generation = 0u;
+    route->pending_input_id[0] = '\0';
+    route->pending_input_generation = 0u;
+}
+
+static int ivr_control_dialog_matches_operation(
+    const ivr_control_dialog_route_t *route, const char *message_id,
+    uint64_t operation_generation) {
+    return route->pending_operation_kind != 0 &&
+           route->transition_operation_generation == operation_generation &&
+           strcmp(route->transition_command_id, message_id) == 0;
+}
+
 static ivr_status_t ivr_control_dialog_reserve_open_locked(
     ivr_control_adapter_t *adapter, const ivr_media_command_t *command,
     ivr_control_worker_snapshot_t *out_worker) {
@@ -1437,9 +1469,7 @@ static ivr_status_t ivr_control_dialog_reserve_open_locked(
                  worker->value.instance_id);
         route->worker_connection_generation =
             worker->value.connection_generation;
-        snprintf(route->transition_command_id,
-                 sizeof(route->transition_command_id), "%s",
-                 command->message_id);
+        ivr_control_dialog_reserve_operation(route, command);
         route->state = IVR_CONTROL_DIALOG_OPENING;
         route->valid = 1;
         worker->value.reserved_sessions++;
@@ -1484,7 +1514,10 @@ static ivr_status_t ivr_control_dialog_prepare_command(
                 (worker_state != IVR_CONTROL_WORKER_READY &&
                  worker_state != IVR_CONTROL_WORKER_DRAINING)) {
                 status = IVR_EVERSION;
+            } else if (route->pending_operation_kind != 0) {
+                status = IVR_EBUSY;
             } else {
+                ivr_control_dialog_reserve_operation(route, command);
                 *out_worker = worker->value;
             }
         }
@@ -1502,6 +1535,8 @@ static ivr_status_t ivr_control_dialog_prepare_command(
                          : IVR_ESTATE;
         } else if (!ivr_control_dialog_identity_matches(route, command)) {
             status = IVR_ESTALE;
+        } else if (route->pending_operation_kind != 0) {
+            status = IVR_EBUSY;
         } else if (route->state != IVR_CONTROL_DIALOG_ACTIVE) {
             status = IVR_ESTATE;
         } else if (command->kind == IVR_MEDIA_COMMAND_CANCEL &&
@@ -1527,28 +1562,11 @@ static ivr_status_t ivr_control_dialog_prepare_command(
                            IVR_CONTROL_WORKER_RECONCILING))) {
             status = IVR_EVERSION;
         } else {
+            ivr_control_dialog_reserve_operation(route, command);
             if (command->kind == IVR_MEDIA_COMMAND_SESSION_CLOSE) {
                 route->state = IVR_CONTROL_DIALOG_CLOSING;
-                snprintf(route->transition_command_id,
-                         sizeof(route->transition_command_id), "%s",
-                         command->message_id);
-            } else if (command->kind == IVR_MEDIA_COMMAND_INPUT_START ||
-                       command->kind == IVR_MEDIA_COMMAND_CANCEL) {
-                if (route->pending_operation_kind != 0) {
-                    status = IVR_EBUSY;
-                } else {
-                    route->pending_operation_kind = command->kind;
-                    snprintf(route->transition_command_id,
-                             sizeof(route->transition_command_id), "%s",
-                             command->message_id);
-                    snprintf(route->pending_input_id,
-                             sizeof(route->pending_input_id), "%s",
-                             command->input_id);
-                    route->pending_input_generation =
-                        command->input_generation;
-                }
             }
-            if (status == IVR_OK) *out_worker = worker->value;
+            *out_worker = worker->value;
         }
     }
     ivr_mutex_unlock(&adapter->seq_lock);
@@ -1561,7 +1579,8 @@ static void ivr_control_dialog_rollback_send(
     ivr_control_dialog_route_t *route = ivr_control_dialog_find_locked(
         adapter, command->tenant_id, command->provider_session_id,
         command->dialog_id);
-    if (route && strcmp(route->transition_command_id, command->message_id) == 0) {
+    if (route && ivr_control_dialog_matches_operation(
+                     route, command->message_id, command->operation_generation)) {
         if (route->state == IVR_CONTROL_DIALOG_OPENING) {
             ivr_control_worker_entry_t *worker =
                 ivr_control_worker_find_locked(adapter, route->worker_id);
@@ -1575,14 +1594,10 @@ static void ivr_control_dialog_rollback_send(
             }
             memset(route, 0, sizeof(*route));
             if (adapter->dialog_count > 0) adapter->dialog_count--;
-        } else if (route->state == IVR_CONTROL_DIALOG_CLOSING) {
-            route->state = IVR_CONTROL_DIALOG_ACTIVE;
-            route->transition_command_id[0] = '\0';
-        } else if (route->pending_operation_kind != 0) {
-            route->pending_operation_kind = 0;
-            route->transition_command_id[0] = '\0';
-            route->pending_input_id[0] = '\0';
-            route->pending_input_generation = 0;
+        } else {
+            if (route->state == IVR_CONTROL_DIALOG_CLOSING)
+                route->state = IVR_CONTROL_DIALOG_ACTIVE;
+            ivr_control_dialog_clear_operation(route);
         }
     }
     ivr_mutex_unlock(&adapter->seq_lock);
@@ -1906,14 +1921,20 @@ static ivr_status_t ivr_control_adapter_on_media_result(
         strcmp(route->worker_id, result->worker_id) != 0 ||
         strcmp(worker->value.instance_id, route->worker_instance_id) != 0 ||
         worker->value.connection_generation !=
-            route->worker_connection_generation) {
+            route->worker_connection_generation ||
+        (route->state != IVR_CONTROL_DIALOG_OPENING &&
+         route->state != IVR_CONTROL_DIALOG_ACTIVE &&
+         route->state != IVR_CONTROL_DIALOG_CLOSING) ||
+        !ivr_control_dialog_matches_operation(
+            route, result->message_id, result->operation_generation) ||
+        (result->status_code == IVR_EDETACH_UNCONFIRMED &&
+         route->pending_operation_kind != IVR_MEDIA_COMMAND_SESSION_CLOSE)) {
         ivr_mutex_unlock(&adapter->seq_lock);
         return IVR_EVERSION;
     }
     reconciliation_only = route->reconciliation_only;
     if (route->state == IVR_CONTROL_DIALOG_OPENING) {
-        if (strcmp(route->transition_command_id, result->message_id) != 0 ||
-            worker->value.reserved_sessions == 0 ||
+        if (worker->value.reserved_sessions == 0 ||
             (result->status_code == IVR_OK &&
              worker->value.active_sessions >= worker->value.max_sessions)) {
             ivr_mutex_unlock(&adapter->seq_lock);
@@ -1923,16 +1944,11 @@ static ivr_status_t ivr_control_adapter_on_media_result(
         if (result->status_code == IVR_OK) {
             worker->value.active_sessions++;
             route->state = IVR_CONTROL_DIALOG_ACTIVE;
-            route->transition_command_id[0] = '\0';
         } else {
             memset(route, 0, sizeof(*route));
             if (adapter->dialog_count > 0) adapter->dialog_count--;
         }
     } else if (route->state == IVR_CONTROL_DIALOG_CLOSING) {
-        if (strcmp(route->transition_command_id, result->message_id) != 0) {
-            ivr_mutex_unlock(&adapter->seq_lock);
-            return IVR_EVERSION;
-        }
         if (result->status_code == IVR_OK ||
             result->status_code == IVR_EDETACH_UNCONFIRMED) {
             /* In both cases the exact worker slot is retired. A failed
@@ -1944,13 +1960,8 @@ static ivr_status_t ivr_control_adapter_on_media_result(
             if (adapter->dialog_count > 0) adapter->dialog_count--;
         } else {
             route->state = IVR_CONTROL_DIALOG_ACTIVE;
-            route->transition_command_id[0] = '\0';
         }
-    } else if (route->pending_operation_kind != 0) {
-        if (strcmp(route->transition_command_id, result->message_id) != 0) {
-            ivr_mutex_unlock(&adapter->seq_lock);
-            return IVR_EVERSION;
-        }
+    } else {
         if (result->status_code == IVR_OK &&
             route->pending_operation_kind ==
                 IVR_MEDIA_COMMAND_INPUT_START) {
@@ -1960,16 +1971,13 @@ static ivr_status_t ivr_control_adapter_on_media_result(
             route->active_input_generation =
                 route->pending_input_generation;
         } else if (result->status_code == IVR_OK &&
-                   route->pending_operation_kind ==
-                       IVR_MEDIA_COMMAND_CANCEL) {
+                   (route->pending_operation_kind == IVR_MEDIA_COMMAND_CANCEL ||
+                    route->pending_operation_kind == IVR_MEDIA_COMMAND_INPUT_STOP)) {
             route->active_input_id[0] = '\0';
             route->active_input_generation = 0;
         }
-        route->pending_operation_kind = 0;
-        route->transition_command_id[0] = '\0';
-        route->pending_input_id[0] = '\0';
-        route->pending_input_generation = 0;
     }
+    if (route->valid) ivr_control_dialog_clear_operation(route);
     ivr_mutex_unlock(&adapter->seq_lock);
     if (reconciliation_only) return IVR_OK;
     return adapter->media_observer.on_media_result(

@@ -175,8 +175,8 @@ typedef struct {
 
 typedef struct {
     ivr_call_ref_t call;
-    /* Monotonic per call. Equal generation is an idempotent replay and returns
-       the cached status without repeating the media side effect. */
+    /* Monotonic per call. Non-closing operations may return their cached
+       status for equal generation; close requires a new generation. */
     uint64_t operation_generation;
     /* Absolute value in the configured monotonic clock domain. */
     uint64_t deadline_ms;
@@ -213,11 +213,14 @@ ivr_status_t ivr_worker_cancel_input(ivr_worker_t *worker,
                                      const ivr_media_operation_t *operation,
                                      const ivr_bytes_view_t *input_id,
                                      uint64_t input_generation);
-/* A successful close settles the exact live media slot. Missing identity is
-   ENOTFOUND and another open/close transition is EBUSY; neither proves detach.
-   A failed stop after local destruction returns EDETACH_UNCONFIRMED. */
-ivr_status_t ivr_worker_close_media_call(ivr_worker_t *worker,
-                                         const ivr_call_ref_t *call);
+/* A close is an explicit new operation on the exact live media slot.
+   Its nonzero generation must be newer than the last operation, and its
+   deadline is checked before reservation. Equal generation is not a replay
+   of a different operation's result. ENOTFOUND/EBUSY/ESTALE do not prove
+   detach. A failed stop after local retirement is EDETACH_UNCONFIRMED.
+   Owner shutdown uses begin_drain rather than a fabricated wire operation. */
+ivr_status_t ivr_worker_close_media_operation(
+    ivr_worker_t *worker, const ivr_media_operation_t *operation);
 
 /* This forwards a media fact/data item to the injected sink. It never feeds
    a local state machine or advances business state. */
