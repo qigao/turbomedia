@@ -232,14 +232,21 @@ TURBO_MEDIA_API int jitter_buffer_get_count(const jitter_buffer_t *jb);
 TURBO_MEDIA_API int jitter_buffer_is_empty(const jitter_buffer_t *jb);
 
 /**
- * Get missing sequence numbers for NACK
+ * Get missing sequence numbers still eligible for repair. A gap is
+ * bounded by the next queued packet's actual playout deadline,
+ * including sync and adaptive delay. Missing timestamps are unknown.
+ * A repair must be expected strictly before that deadline.
  *
  * @param jb        Jitter buffer
  * @param missing   Output array of missing sequence numbers
  * @param max_count Maximum sequences to return
- * @return          Number of missing sequences
+ * @param now_ms    Receive owner's monotonic clock
+ * @param repair_ms Estimated full repair duration; zero if unavailable
+ *                  (only already-due gaps are excluded)
+ * @return          Number of eligible missing sequences
  */
-TURBO_MEDIA_API int jitter_buffer_get_missing(jitter_buffer_t *jb, uint16_t *missing, int max_count);
+TURBO_MEDIA_API int jitter_buffer_get_missing(jitter_buffer_t *jb, uint16_t *missing, int max_count,
+    uint64_t now_ms, uint32_t repair_ms);
 
 /**
  * Clamp configured playout delay to the given bounds
