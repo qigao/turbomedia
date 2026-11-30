@@ -444,7 +444,7 @@ static int rtc_native_expect_cname(rtc_native_capture_t *capture, const char *an
         for (int j = 0; j < media->ssrc_count; ++j) {
             const sdp_ssrc_t *entry = &media->ssrcs[j];
             if (!entry->cname[0]) continue;
-            uuid_t uuid;
+            unsigned char uuid[SALTS_UUID_SIZE];
             const size_t len = strlen(entry->cname);
             if (!entry->ssrc || len != sizeof(track->expected_cname)-1u ||
                 uuid_parse_text(entry->cname, uuid) != 0 ||

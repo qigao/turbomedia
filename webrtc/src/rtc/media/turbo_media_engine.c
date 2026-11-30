@@ -418,7 +418,7 @@ turbo_media_context_t *turbo_media_create(turbo_dc_peer_t *peer, void *user_data
   turbo_media_context_t *ctx = (turbo_media_context_t *)calloc(1, sizeof(turbo_media_context_t));
   if (!ctx) return NULL;
 
-  uuid_t uuid;
+  unsigned char uuid[SALTS_UUID_SIZE];
   if (uuid_v4_generate(uuid) != SALTS_OK ||
       uuid_format(uuid, ctx->cname, sizeof(ctx->cname)) != SALTS_OK) {
     free(ctx);
