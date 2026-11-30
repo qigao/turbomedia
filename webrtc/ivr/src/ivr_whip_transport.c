@@ -701,7 +701,9 @@ int ivr_whip_transport_send_rtp_packet(ivr_whip_transport_t *t,
     track = t->audio_track;
     ready = t->active && t->connected && track != NULL;
     ivr_mutex_unlock(&t->lock);
-    result = ready ? turbo_media_track_send_rtp_packet(track, packet, length)
+    /* IVR publishes on its locally originated WHIP audio track, including
+     * explicit RTP telephone events; it has no upstream sender-clock anchor. */
+    result = ready ? turbo_media_track_send_rtp_packet(track, packet, length, NULL)
                    : -1;
     ivr_mutex_unlock(&t->lifecycle_lock);
     return result;
