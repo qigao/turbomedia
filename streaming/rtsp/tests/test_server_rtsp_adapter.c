@@ -1,5 +1,9 @@
 #include "turbo_media_server.h"
 #include "core/uuid.h"
+#include "turbo_rtsp_parser.h"
+#include <core/clock.h>
+#include <memory/buffer.h>
+#include <stdio.h>
 #include <threads/threads.h>
 #include <tinytest.h>
 
@@ -11,6 +15,7 @@ enum {
     RTSP_ADAPTER_E2E_PORT = 20611,
     RTSP_ADAPTER_OWNER_A_PORT = 20613,
     RTSP_ADAPTER_OWNER_B_PORT = 20614,
+    RTSP_ADAPTER_LIVE_PRESSURE_PORT = 20622,
     RTSP_ADAPTER_TIMEOUT_MS = 3000,
     RTSP_ADAPTER_WAIT_ATTEMPTS = 1000
 };
@@ -165,6 +170,140 @@ static int adapter_capture_delivery(const turbo_media_frame_t *frame, void *cont
 static void adapter_capture_terminal(int error, void *context) {
     adapter_delivery_capture_t *capture = context;
     capture->error = error;
+}
+
+/* This peer performs real RTSP control exchanges through CNet, then
+ * issues no receive demand at all while the media source publishes. */
+typedef struct {
+    cnet_connection handle;
+    unsigned connected, terminal, received, invalid;
+    size_t used;
+    char reply[4096];
+} adapter_stalled_peer_t;
+
+static void adapter_stalled_state(void *user, cnet_connection handle,
+                                  cnet_connection_state state, const cnet_error *error) {
+    adapter_stalled_peer_t *peer = user;
+    (void)error;
+    if (handle.slot != peer->handle.slot || handle.generation != peer->handle.generation) {
+        ++peer->invalid;
+        return;
+    }
+    if (state == CNET_CONNECTION_CONNECTED) ++peer->connected;
+    else if (state == CNET_CONNECTION_CLOSED || state == CNET_CONNECTION_FAILED) ++peer->terminal;
+}
+
+static void adapter_stalled_receive(void *user, cnet_connection handle,
+                                    const cnet_receive_view *view) {
+    adapter_stalled_peer_t *peer = user;
+    if (handle.slot != peer->handle.slot || handle.generation != peer->handle.generation ||
+        !view || !view->data || view->size > sizeof(peer->reply) - peer->used) {
+        ++peer->invalid;
+        return;
+    }
+    memcpy(peer->reply + peer->used, view->data, view->size);
+    peer->used += view->size;
+    ++peer->received;
+}
+
+static int adapter_stalled_connect(cnet_client *client, adapter_stalled_peer_t *peer) {
+    cnet_client_config config = {0};
+#if defined(_WIN32)
+    config.backend = NATIVE_IO_BACKEND_IOCP;
+#elif defined(__linux__)
+    config.backend = NATIVE_IO_BACKEND_EPOLL;
+#else
+    config.backend = NATIVE_IO_BACKEND_KQUEUE;
+#endif
+    config.connection_capacity = 1u;
+    config.command_capacity = 16u;
+    config.request_capacity = 8u;
+    config.completion_batch_capacity = 8u;
+    config.event_capacity = 16u;
+    config.max_send_bytes = 4096u;
+    config.receive_buffer_bytes = 4096u;
+    config.connect_timeout_ms = RTSP_ADAPTER_TIMEOUT_MS;
+    config.read_timeout_ms = RTSP_ADAPTER_TIMEOUT_MS;
+    config.write_timeout_ms = RTSP_ADAPTER_TIMEOUT_MS;
+    cnet_stream_socket_options socket_options = CNET_STREAM_SOCKET_OPTIONS_INIT;
+    socket_options.receive_buffer_bytes = 4096u;
+    const cnet_connect_options options = {
+        .uri = "tcp://127.0.0.1:20622",
+        .observer = {.on_state = adapter_stalled_state, .on_receive = adapter_stalled_receive,
+                     .user = peer}
+    };
+    if (cnet_client_init(client, &config) != SALTS_OK ||
+        cnet_client_set_stream_socket_options(client, &socket_options) != SALTS_OK ||
+        cnet_connect(client, &options, &peer->handle) != SALTS_OK) return -1;
+    const uint64_t start = monotonic_ms();
+    while (!peer->connected && !peer->terminal && !peer->invalid &&
+           monotonic_ms() - start < RTSP_ADAPTER_TIMEOUT_MS) {
+        size_t events = 0;
+        if (cnet_client_poll(client, 10u, &events) != SALTS_OK) return -1;
+    }
+    return peer->connected == 1u && !peer->terminal && !peer->invalid ? 0 : -1;
+}
+
+/* One complete RTSP response per control transaction. Receive demand is
+ * explicitly replenished only for a partial response, never after PLAY. */
+static int adapter_stalled_request(cnet_client *client, adapter_stalled_peer_t *peer,
+                                   const char *request, char *session_id) {
+    peer->used = 0u;
+    const size_t length = strlen(request);
+    mem_buffer_t *buffer = mem_get_buffer(mem_global(), length);
+    if (!buffer) return -1;
+    memcpy(mem_buffer_data(buffer), request, length);
+    mem_set_used(buffer, length);
+    const int send_status = cnet_send_buffer(client, peer->handle, buffer);
+    mem_buffer_release(buffer);
+    if (send_status != SALTS_OK) return -1;
+    const uint64_t start = monotonic_ms();
+    while (!peer->terminal && !peer->invalid &&
+           monotonic_ms() - start < RTSP_ADAPTER_TIMEOUT_MS) {
+        const unsigned previous = peer->received;
+        if (cnet_receive(client, peer->handle, 1u) != SALTS_OK) return -1;
+        while (peer->received == previous && !peer->terminal && !peer->invalid &&
+               monotonic_ms() - start < RTSP_ADAPTER_TIMEOUT_MS) {
+            size_t events = 0;
+            if (cnet_client_poll(client, 10u, &events) != SALTS_OK) return -1;
+        }
+        if (peer->received == previous || peer->invalid || peer->terminal) return -1;
+        turbo_rtsp_response_view_t response;
+        size_t consumed = 0u;
+        const int parsed = turbo_rtsp_parse_response(peer->reply, peer->used, &consumed, &response);
+        if (parsed == TURBO_RTSP_PARSE_PARTIAL) continue;
+        if (parsed != TURBO_RTSP_PARSE_OK || consumed != peer->used || response.status_code != 200)
+            return -1;
+        if (session_id) {
+            const turbo_rtsp_header_view_t *header = turbo_rtsp_response_find_header(&response, "Session");
+            if (!header) return -1;
+            const char *end = memchr(header->value, ';', header->value_len);
+            const size_t size = end ? (size_t)(end - header->value) : header->value_len;
+            if (!size || size >= TURBO_RTSP_MAX_HEADER_VALUE_LEN) return -1;
+            memcpy(session_id, header->value, size);
+            session_id[size] = '\0';
+        }
+        return 0;
+    }
+    return -1;
+}
+
+static int adapter_stalled_play(cnet_client *client, adapter_stalled_peer_t *peer) {
+    static const char describe[] =
+        "DESCRIBE rtsp://127.0.0.1:20622/live/pressure RTSP/1.0\r\n"
+        "CSeq: 1\r\nAccept: application/sdp\r\n\r\n";
+    static const char setup[] =
+        "SETUP rtsp://127.0.0.1:20622/live/pressure/trackID=0 RTSP/1.0\r\n"
+        "CSeq: 2\r\nTransport: RTP/AVP/TCP;unicast;interleaved=6-7\r\n\r\n";
+    char session_id[TURBO_RTSP_MAX_HEADER_VALUE_LEN], play[1024];
+    if (adapter_stalled_connect(client, peer) != 0 ||
+        adapter_stalled_request(client, peer, describe, NULL) != 0 ||
+        adapter_stalled_request(client, peer, setup, session_id) != 0) return -1;
+    const int n = snprintf(play, sizeof(play),
+        "PLAY rtsp://127.0.0.1:20622/live/pressure RTSP/1.0\r\n"
+        "CSeq: 3\r\nSession: %s\r\nRange: npt=0-\r\n\r\n", session_id);
+    return n > 0 && (size_t)n < sizeof(play) ?
+        adapter_stalled_request(client, peer, play, NULL) : -1;
 }
 
 suite("turbo_media_server_rtsp_adapter") {
@@ -441,6 +580,126 @@ suite("turbo_media_server_rtsp_adapter") {
             if (observer) turbo_media_server_protocol_session_close(observer);
             if (publisher) turbo_media_server_protocol_session_close(publisher);
             turbo_media_server_runtime_destroy(runtime);
+        }
+
+        it("isolates live RTSP TCP pressure from a healthy subscriber and publisher") {
+            static const char uri[] = "rtsp://127.0.0.1:20622/live/pressure";
+            turbo_media_server_config_t config = adapter_server_config();
+            turbo_media_server_runtime_t *runtime = turbo_media_server_runtime_create(&config);
+            turbo_rtsp_server_config_t rtsp = adapter_rtsp_config(RTSP_ADAPTER_LIVE_PRESSURE_PORT);
+            rtsp.connection_capacity = 2u;
+            rtsp.send_queue_capacity = 8u;
+            rtsp.peer_send_queue_capacity = 3u;
+            rtsp.peer_send_queue_bytes = 256u * 1024u;
+            rtsp.client_timeout_ms = 60000u;
+            const turbo_media_rtsp_server_adapter_config_t bridge = adapter_config("live-pressure");
+            turbo_media_rtsp_server_adapter_t *server = NULL;
+            turbo_media_protocol_session_t *publisher = NULL, *observer = NULL;
+            turbo_rtsp_client_t *healthy = NULL;
+            cnet_client slow = {0};
+            adapter_stalled_peer_t peer = {0};
+            adapter_delivery_capture_t capture = {0};
+            turbo_media_source_key_t key;
+            turbo_media_track_metadata_t metadata[1];
+            turbo_media_source_description_t original = {0}, after = {0};
+            turbo_media_server_stats_t stats = {0};
+            const turbo_media_track_info_t track = {
+                .track_id = 0, .type = TURBO_MEDIA_TRACK_VIDEO, .codec_name = "H264",
+                .payload_type = 96, .clock_rate = 90000
+            };
+            uint8_t payload[60000] = {0x80, 0xe0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0x65};
+            uint8_t received[sizeof(payload)];
+            uint64_t published = 0;
+            int result = -1;
+            if (!runtime ||
+                turbo_media_source_key_init(&key, "default", "live", "pressure") != TURBO_MEDIA_OK)
+                goto live_cleanup;
+            const turbo_media_protocol_session_config_t publish = {
+                .protocol = TURBO_MEDIA_PROTOCOL_PIPELINE, .role = TURBO_MEDIA_PROTOCOL_ROLE_PUBLISHER,
+                .key = key, .tracks = &track, .track_count = 1u
+            };
+            if (turbo_media_server_protocol_session_open(runtime, &publish, &publisher) != TURBO_MEDIA_OK ||
+                turbo_media_server_runtime_describe_source(runtime, &key, metadata, 1u, &original) != TURBO_MEDIA_OK)
+                goto live_cleanup;
+            server = turbo_media_rtsp_server_adapter_create(runtime, &rtsp, &bridge);
+            if (!server || turbo_media_server_rtsp_adapter_start(server) != TURBO_MEDIA_OK)
+                goto live_cleanup;
+            if (adapter_stalled_play(&slow, &peer) != 0) goto live_cleanup;
+            healthy = adapter_prepare_player(RTSP_ADAPTER_LIVE_PRESSURE_PORT, uri);
+            if (!healthy || turbo_rtsp_client_play(healthy, "npt=0-") != 0) goto live_cleanup;
+            const turbo_media_protocol_session_config_t observe = {
+                .protocol = TURBO_MEDIA_PROTOCOL_PIPELINE, .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER,
+                .key = key, .source_generation = original.generation,
+                .delivery = {adapter_capture_delivery, adapter_capture_terminal, &capture}
+            };
+            if (turbo_media_server_protocol_session_open(runtime, &observe, &observer) != TURBO_MEDIA_OK ||
+                turbo_media_server_runtime_get_stats(runtime, &stats) != TURBO_MEDIA_OK ||
+                stats.subscriptions_created != 3u || stats.subscriptions_removed != 0u)
+                goto live_cleanup;
+
+            /* Real live media, not cached PLAY or oversized wire records.
+             * Each round receives the complete healthy wire packet before
+             * publishing again; only the stalled TCP peer stops consuming. */
+            turbo_media_frame_t frame = {.track_id = 0, .data = payload, .size = sizeof(payload)};
+            const uint64_t start = monotonic_ms();
+            while (published < 512u && monotonic_ms() - start < 15000u) {
+                payload[2] = (uint8_t)(published >> 8u);
+                payload[3] = (uint8_t)published;
+                payload[sizeof(payload)-1u] = (uint8_t)published;
+                uint8_t channel = 0;
+                size_t size = 0;
+                if (turbo_media_server_protocol_session_publish(publisher, &frame) != TURBO_MEDIA_OK ||
+                    turbo_rtsp_client_recv_interleaved_frame(healthy, &channel, received,
+                        sizeof(received), &size) != 0 || channel != 6u ||
+                    size != sizeof(payload) || memcmp(received, payload, size) != 0)
+                    goto live_cleanup;
+                ++published;
+                if (turbo_media_server_runtime_get_stats(runtime, &stats) != TURBO_MEDIA_OK)
+                    goto live_cleanup;
+                if (stats.subscriptions_failed != 0u) break;
+            }
+            /* The failure must be recorded while the slow client is still
+             * alive, with no client close and no explicit server abort. */
+            if (stats.subscriptions_failed != 1u || stats.subscriptions_removed != 1u ||
+                stats.subscriptions_ended != 0u || stats.source_count != 1u ||
+                stats.frames_published != published || capture.count != published ||
+                capture.error != TURBO_MEDIA_OK || peer.terminal != 0u || peer.invalid != 0u)
+                goto live_cleanup;
+            static const uint8_t fresh[] = {
+                0x80, 0xe0, 0, 7, 0, 0, 0, 7, 0, 0, 0, 1, 0x65, 0xa7
+            };
+            frame.data = fresh;
+            frame.size = sizeof(fresh);
+            if (turbo_media_server_protocol_session_publish(publisher, &frame) != TURBO_MEDIA_OK ||
+                adapter_receive_packet(healthy, fresh, sizeof(fresh)) != 0 ||
+                turbo_media_server_runtime_describe_source(runtime, &key, metadata, 1u, &after) != TURBO_MEDIA_OK ||
+                after.generation != original.generation || capture.count != published + 1u ||
+                capture.last != 0xa7u || capture.error != TURBO_MEDIA_OK)
+                goto live_cleanup;
+            ++published;
+            if (turbo_rtsp_client_teardown(healthy) != 0) goto live_cleanup;
+            turbo_media_server_protocol_session_close(observer);
+            observer = NULL;
+            turbo_media_server_protocol_session_close(publisher);
+            publisher = NULL;
+            if (turbo_media_server_runtime_get_stats(runtime, &stats) != TURBO_MEDIA_OK ||
+                stats.source_count != 0u || stats.sources_removed != 1u ||
+                stats.frames_published != published || stats.subscriptions_created != 3u ||
+                stats.subscriptions_removed != 3u || stats.subscriptions_failed != 1u ||
+                stats.subscriptions_ended != 0u)
+                goto live_cleanup;
+            result = 0;
+        live_cleanup:
+            turbo_rtsp_client_destroy(healthy);
+            if (slow.impl) {
+                check_equal(cnet_client_stop(&slow, RTSP_ADAPTER_TIMEOUT_MS), SALTS_OK);
+                check_equal(cnet_client_destroy(&slow), SALTS_OK);
+            }
+            turbo_media_server_rtsp_adapter_destroy(server);
+            if (observer) turbo_media_server_protocol_session_close(observer);
+            if (publisher) turbo_media_server_protocol_session_close(publisher);
+            turbo_media_server_runtime_destroy(runtime);
+            check_equal(result, 0);
         }
 
         it("ends an old RTSP player across independent owners and rejects stale PLAY") {
