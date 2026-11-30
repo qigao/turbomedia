@@ -327,6 +327,11 @@ typedef struct {
     uint64_t expected_sender_ntp;
     uint32_t expected_sender_timestamp;
     uint32_t clock_rate;
+    /* The final WHEP repair episode's decoded output is observed on
+     * the controller's media poll, independently of arrival callbacks. */
+    uint32_t repair_first_ts;
+    unsigned repair_frames;
+    int repair_decode_error;
 } rtc_native_track_capture_t;
 
 typedef struct {
@@ -532,6 +537,177 @@ static int rtc_native_wait_sender_reports(turbo_media_webrtc_session_t *session,
         sleep_ms(1);
     } while (monotonic_ms() - start < RTC_NATIVE_TIMEOUT_MS);
     return TURBO_MEDIA_ERR_STATE;
+}
+
+/* Capture only transport-delivered encrypted media in the final
+ * WHEP episode. The existing DC owner is the single producer and the
+ * test controller is the sole media feed/timer owner. No production
+ * transport hook or impairment mode is needed. */
+enum { RTC_WHEP_WIRE_CAPACITY = 32, RTC_WHEP_DATAGRAM_CAPACITY = 2048 };
+typedef struct {
+    size_t len;
+    uint8_t bytes[RTC_WHEP_DATAGRAM_CAPACITY];
+} rtc_whep_datagram_t;
+typedef struct {
+    atomic_uint published;
+    atomic_int overflow;
+    rtc_whep_datagram_t packets[RTC_WHEP_WIRE_CAPACITY];
+} rtc_whep_wire_t;
+
+static void rtc_whep_capture_wire(void *user_data, const uint8_t *data, size_t len) {
+    rtc_whep_wire_t *wire = user_data;
+    const unsigned index = atomic_load_explicit(&wire->published, memory_order_relaxed);
+    if (index >= RTC_WHEP_WIRE_CAPACITY || len > RTC_WHEP_DATAGRAM_CAPACITY) {
+        atomic_store_explicit(&wire->overflow, 1, memory_order_release);
+        return;
+    }
+    wire->packets[index].len = len;
+    memcpy(wire->packets[index].bytes, data, len);
+    atomic_store_explicit(&wire->published, index + 1u, memory_order_release);
+}
+
+static void rtc_whep_repair_pcm(turbo_media_track_t *track, const uint8_t *data,
+    size_t len, uint64_t timestamp, void *context) {
+    rtc_native_track_capture_t *capture = context;
+    (void)track;
+    (void)data;
+    if (timestamp < capture->repair_first_ts) return;
+    if (capture->repair_frames >= 3u ||
+        timestamp != (uint64_t)capture->repair_first_ts + capture->repair_frames * 960u ||
+        len != 3840u) {
+        capture->repair_decode_error = 1;
+        return;
+    }
+    ++capture->repair_frames;
+}
+
+static int rtc_whep_qualify_repair(turbo_media_webrtc_session_t *session,
+    turbo_peer_connection_t *remote, turbo_rtsp_client_t *publisher,
+    rtc_native_track_capture_t *capture, uint64_t initial_send_ms) {
+    turbo_media_context_t *ctx = turbo_peer_connection_get_media_context(remote);
+    turbo_dc_peer_t *dc = turbo_peer_connection_get_dc_peer(remote);
+    turbo_media_track_t *audio = turbo_media_get_track(ctx, 0);
+    uint32_t rtt, age;
+    uint64_t generation;
+    if (!audio || turbo_media_track_get_type(audio) != TURBO_RTC_MEDIA_TRACK_AUDIO ||
+        turbo_media_get_path_rtt(ctx, &rtt, &age, &generation) != 0 ||
+        !generation || age >= 30000u || rtt >= 250u) {
+        fprintf(stderr, "WHEP repair: no qualifying audio/path RTT\n");
+        return TURBO_MEDIA_ERR_STATE;
+    }
+
+    rtc_whep_wire_t wire;
+    atomic_init(&wire.published, 0u);
+    atomic_init(&wire.overflow, 0);
+    unsigned consumed = 0;
+    const rtc_whep_datagram_t *original = NULL;
+    uint16_t first_seq = 0, lost_seq = 0, third_seq = 0;
+    unsigned delivered = 0;
+    int repaired = 0;
+    int result = TURBO_MEDIA_ERR_STATE;
+    const char *stage = "publish burst";
+
+    /* Quiesce the previous raw observer before the final episode. The
+     * original two-packet SR/CNAME assertions remain unchanged. */
+    turbo_dc_peer_set_transport_data_handler(dc, NULL, NULL);
+    turbo_media_track_on_rtp_packet(audio, NULL);
+    turbo_dc_peer_set_transport_data_handler(dc, rtc_whep_capture_wire, &wire);
+    /* Publish a short burst ahead of its RTP playout time. Derive the
+     * RTP epoch from the first published audio packet, with explicit
+     * 400 ms headroom to tolerate native CI scheduling variation. */
+    capture->repair_first_ts = 48000u +
+        (uint32_t)((monotonic_ms() - initial_send_ms + 400u) * 48u);
+    turbo_media_track_on_frame(audio, rtc_whep_repair_pcm);
+
+    for (unsigned i = 0; i < 3u; ++i) {
+        const uint32_t ts = capture->repair_first_ts + i * 960u;
+        uint8_t packet[] = {0x80u, 0xe1u, 0u, (uint8_t)(4u + i),
+            (uint8_t)(ts >> 24u), (uint8_t)(ts >> 16u), (uint8_t)(ts >> 8u), (uint8_t)ts,
+            5u, 6u, 7u, 8u, 0xf8u, 0xffu, 0xfeu};
+        if (turbo_rtsp_client_send_interleaved_frame(publisher, 2u, packet,
+                sizeof(packet)) != 0) goto done;
+    }
+
+    const uint64_t deadline = monotonic_ms() + 3000u;
+    do {
+        stage = "pump sender";
+        if (turbo_media_webrtc_session_pump(session) != TURBO_MEDIA_OK ||
+            atomic_load_explicit(&wire.overflow, memory_order_acquire))
+            goto done;
+        stage = "receive encrypted wire";
+        while (consumed < atomic_load_explicit(&wire.published, memory_order_acquire)) {
+            const rtc_whep_datagram_t *pkt = &wire.packets[consumed++];
+            if (pkt->len < 4u) goto done;
+            if (pkt->bytes[1] < 192u || pkt->bytes[1] > 223u) {
+                if (pkt->len < 12u || (pkt->bytes[1] & 0x7fu) != 111u)
+                    goto done;
+                const uint32_t ts = ((uint32_t)pkt->bytes[4] << 24u) |
+                    ((uint32_t)pkt->bytes[5] << 16u) |
+                    ((uint32_t)pkt->bytes[6] << 8u) | pkt->bytes[7];
+                const uint32_t ssrc = ((uint32_t)pkt->bytes[8] << 24u) |
+                    ((uint32_t)pkt->bytes[9] << 16u) |
+                    ((uint32_t)pkt->bytes[10] << 8u) | pkt->bytes[11];
+                const uint16_t seq = (uint16_t)(((uint16_t)pkt->bytes[2] << 8u) |
+                                               pkt->bytes[3]);
+                if (ssrc != capture->expected_ssrc) goto done;
+                if (ts == capture->repair_first_ts) {
+                    if (delivered & 1u) goto done;
+                    first_seq = seq;
+                    delivered |= 1u;
+                } else if (ts == capture->repair_first_ts + 960u) {
+                    if (!original) {
+                        original = pkt;
+                        lost_seq = seq;
+                        continue; /* Lose original before SRTP authentication. */
+                    }
+                    /* Source published exactly once. The replacement must
+                     * be the sender's original protected history datagram. */
+                    if (pkt->len != original->len ||
+                        memcmp(pkt->bytes, original->bytes, pkt->len) != 0)
+                        goto done;
+                    if (repaired) continue; /* Already observed the repair. */
+                    if ((delivered & 5u) != 5u) goto done;
+                    repaired = 1;
+                    delivered |= 2u;
+                } else if (ts == capture->repair_first_ts + 1920u) {
+                    if (delivered & 4u) goto done;
+                    third_seq = seq;
+                    delivered |= 4u;
+                } else goto done;
+            }
+            if (turbo_media_feed_data(ctx, pkt->bytes, pkt->len) != 0) {
+                stage = "authenticate/admit media";
+                goto done;
+            }
+        }
+        stage = "fresh path RTT";
+        uint64_t current_generation;
+        if (turbo_media_get_path_rtt(ctx, &rtt, &age, &current_generation) != 0 ||
+            generation != current_generation || age >= 30000u || rtt >= 250u)
+            goto done;
+        stage = "playout";
+        turbo_peer_connection_poll(remote);
+        if (capture->repair_decode_error) goto done;
+        if (repaired && delivered == 7u && capture->repair_frames == 3u &&
+            lost_seq == (uint16_t)(first_seq + 1u) &&
+            third_seq == (uint16_t)(lost_seq + 1u)) {
+            result = TURBO_MEDIA_OK;
+            break;
+        }
+        sleep_ms(1);
+    } while (monotonic_ms() < deadline);
+done:
+    /* The remaining WHEP fixture only tears down its source/session.
+     * Drain the callback before releasing its stack-backed capture. */
+    turbo_dc_peer_set_transport_data_handler(dc, NULL, NULL);
+    turbo_media_track_on_frame(audio, NULL);
+    if (result != TURBO_MEDIA_OK)
+        fprintf(stderr, "WHEP repair failed: %s, wire=%u consumed=%u delivered=%u "
+            "original=%d repaired=%d decoded=%u decode_error=%d RTT=%u age=%u\n",
+            stage, atomic_load_explicit(&wire.published, memory_order_acquire),
+            consumed, delivered, original != NULL, repaired, capture->repair_frames,
+            capture->repair_decode_error, rtt, age);
+    return result;
 }
 
 /* Offer audio before video, opposite to the RTSP source order. */
@@ -1891,6 +2067,7 @@ suite("turbo_media_webrtc") {
                 stats.subscriptions_removed != 0u || stats.subscriptions_failed != 0u ||
                 stats.subscriptions_ended != 0u)
                 goto native_whep_cleanup;
+            const uint64_t initial_send_ms = monotonic_ms();
             if (turbo_rtsp_client_send_interleaved_frame(publisher, 0u, video_rtp, sizeof(video_rtp)) != 0 ||
                 turbo_rtsp_client_send_interleaved_frame(publisher, 2u, audio_rtp, sizeof(audio_rtp)) != 0 ||
                 rtc_native_wait(session, remote, &capture, 1u) != TURBO_MEDIA_OK ||
@@ -1946,6 +2123,9 @@ suite("turbo_media_webrtc") {
                 turbo_rtsp_client_teardown(replacement_rtsp) != 0 ||
                 rtc_native_wait_sender_reports(session, remote, &capture, 1) != TURBO_MEDIA_OK)
                 goto native_whep_cleanup;
+            if (rtc_whep_qualify_repair(session, remote, publisher, &capture.audio,
+                    initial_send_ms) != TURBO_MEDIA_OK)
+                goto native_whep_cleanup;
             if (turbo_rtsp_client_teardown(publisher) != 0)
                 goto native_whep_cleanup;
             if (turbo_media_webrtc_session_pump(session) != TURBO_MEDIA_ERR_SOURCE_ENDED ||
@@ -1983,7 +2163,9 @@ suite("turbo_media_webrtc") {
             check_equal(atomic_load_explicit(&capture.audio.cname_mismatches, memory_order_relaxed), 0u);
             check_greater_equal(atomic_load_explicit(&capture.video.cname_reports, memory_order_acquire), 2u);
             check_greater_equal(atomic_load_explicit(&capture.audio.cname_reports, memory_order_acquire), 2u);
-            check_equal(stats.frames_published, 4u);
+            check_equal(capture.audio.repair_frames, 3u);
+            check_equal(capture.audio.repair_decode_error, 0);
+            check_equal(stats.frames_published, 7u);
             check_equal(stats.source_count, 0u);
             check_equal(stats.sources_removed, 1u);
             check_equal(atomic_load_explicit(&slow_capture.video.packets, memory_order_acquire), 0u);
