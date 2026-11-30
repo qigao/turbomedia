@@ -538,22 +538,11 @@ ivr_status_t ivr_worker_close_media_call(ivr_worker_t *worker,
     slot = find_slot(worker, call);
     if (!slot) {
         ivr_mutex_unlock(&worker->lock);
-        return IVR_OK;
+        return IVR_ENOTFOUND;
     }
-    while (slot->state == IVR_MEDIA_SLOT_OPENING) {
-        ivr_cond_wait(&worker->state_changed, &worker->lock);
-        slot = find_slot(worker, call);
-        if (!slot) {
-            ivr_mutex_unlock(&worker->lock);
-            return IVR_OK;
-        }
-    }
-    if (slot->state == IVR_MEDIA_SLOT_CLOSING) {
-        while ((slot = find_slot(worker, call)) != NULL) {
-            ivr_cond_wait(&worker->state_changed, &worker->lock);
-        }
+    if (slot->state != IVR_MEDIA_SLOT_ACTIVE) {
         ivr_mutex_unlock(&worker->lock);
-        return IVR_OK;
+        return IVR_EBUSY;
     }
     /* Closing also reserves CLOSING and FREE revisions before calling the
        media port outside the lock. */
@@ -579,7 +568,7 @@ ivr_status_t ivr_worker_close_media_call(ivr_worker_t *worker,
     memset(slot, 0, sizeof(*slot));
     ivr_cond_broadcast(&worker->state_changed);
     ivr_mutex_unlock(&worker->lock);
-    return stop_status;
+    return stop_status == IVR_OK ? IVR_OK : IVR_EDETACH_UNCONFIRMED;
 }
 
 ivr_status_t ivr_worker_publish_event_copy(ivr_worker_t *worker,

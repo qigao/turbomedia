@@ -167,6 +167,7 @@ typedef struct {
     int play_audio_count;
     size_t play_audio_bytes;
     int stop_count;
+    int stop_result;
 } loopback_t;
 
 static int loopback_play_audio(void *ctx, const ivr_call_ref_t *call,
@@ -185,7 +186,7 @@ static int loopback_stop(void *ctx, const ivr_call_ref_t *call) {
     loopback_t *loop = (loopback_t *)ctx;
     (void)call;
     loop->stop_count++;
-    return 0;
+    return loop->stop_result;
 }
 
 typedef struct {
@@ -385,6 +386,20 @@ void test_cancel_quiesces_and_stop_tears_down(void) {
     check_equal(g_ops.start_bot(g_ops.context, &g_call), IVR_OK);
 }
 
+void test_stop_propagates_remote_detach_failure(void) {
+    check_equal(g_ops.start_bot(g_ops.context, &g_call), IVR_OK);
+    g_loop.stop_result = -1;
+    check_equal(g_ops.stop_bot(g_ops.context, &g_call),
+        IVR_EDETACH_UNCONFIRMED);
+    check_equal(g_loop.stop_count, 1);
+    check_equal(g_tts.destroy_count, 1);
+    check_equal(g_asr.destroy_count, 1);
+    static const ivr_bytes_view_t text = {"hi", 2};
+    check_equal(g_ops.play_pcm(g_ops.context, &g_call, &text), IVR_ESTATE);
+    check_equal(g_ops.stop_bot(g_ops.context, &g_call), IVR_ESTATE);
+    check_equal(g_loop.stop_count, 1);
+}
+
 void test_second_active_call_rejected(void) {
     check_equal(g_ops.start_bot(g_ops.context, &g_call), IVR_OK);
     static const ivr_call_ref_t other = {
@@ -486,6 +501,7 @@ spec("test_ivr_media_bot") {
   it("test_tts_failure_produces_provider_error") { test_tts_failure_produces_provider_error(); };
   it("test_audio_for_wrong_call_dropped") { test_audio_for_wrong_call_dropped(); };
   it("test_cancel_quiesces_and_stop_tears_down") { test_cancel_quiesces_and_stop_tears_down(); };
+  it("test_stop_propagates_remote_detach_failure") { test_stop_propagates_remote_detach_failure(); };
   it("test_second_active_call_rejected") { test_second_active_call_rejected(); };
   it("test_missing_tts_fails_fast") { test_missing_tts_fails_fast(); };
   it("test_concurrent_feed_and_stop") { test_concurrent_feed_and_stop(); };

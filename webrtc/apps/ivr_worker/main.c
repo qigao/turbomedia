@@ -1473,6 +1473,10 @@ static const char *media_error_code(ivr_status_t status) {
         return "media.scope";
     case IVR_EBUSY:
         return "media.busy";
+    case IVR_ENOTFOUND:
+        return "media.not_found";
+    case IVR_EDETACH_UNCONFIRMED:
+        return "media.detach_unconfirmed";
     default:
         return "media.rejected";
     }
@@ -1663,7 +1667,10 @@ static void handle_reply(const uint8_t *frame, size_t len) {
             ivr_status_t rc = execute_media_command(&command, received_at_ms);
             const char *error_code = rc == IVR_OK ? "" : media_error_code(rc);
             const char *error_message =
-                rc == IVR_OK ? "" : "media command rejected";
+                rc == IVR_OK ? "" :
+                rc == IVR_EDETACH_UNCONFIRMED
+                    ? "local media retired; remote detach unconfirmed"
+                    : "media command rejected";
             if (command.kind == IVR_MEDIA_COMMAND_SESSION_OPEN ||
                 command.kind == IVR_MEDIA_COMMAND_SESSION_CLOSE) {
                 ivr_worker_health_snapshot_t health;

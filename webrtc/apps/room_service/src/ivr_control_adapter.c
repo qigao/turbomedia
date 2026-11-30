@@ -1933,7 +1933,10 @@ static ivr_status_t ivr_control_adapter_on_media_result(
             ivr_mutex_unlock(&adapter->seq_lock);
             return IVR_EVERSION;
         }
-        if (result->status_code == IVR_OK) {
+        if (result->status_code == IVR_OK ||
+            result->status_code == IVR_EDETACH_UNCONFIRMED) {
+            /* In both cases the exact worker slot is retired. A failed
+               remote detach is still forwarded as failure, never ACTIVE. */
             if (worker->value.active_sessions > 0) {
                 worker->value.active_sessions--;
             }

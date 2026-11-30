@@ -47,6 +47,15 @@ rejects them and requires the typed media protocol.
 `ivr_worker_t` owns a bounded array of media-call slots. Its explicit operations are
 open, play, begin/end/cancel input and close. The worker owns no business state.
 
+A typed session-close result reports success only for an exact live slot whose
+transport stop succeeded. A missing slot is `IVR_ENOTFOUND`; an in-progress
+transition is `IVR_EBUSY`. If local media is destroyed but transport shutdown
+fails, `IVR_EDETACH_UNCONFIRMED` is returned and forwarded unchanged by the
+RoomService observer. The retired local route is removed, never restored to
+ACTIVE. This is not proof of remote bridge deletion; the application must not
+publish a successful CCXML unjoin or resume a dialog based on that failure.
+Remote cleanup reconciliation and close-operation fencing are tracked in #307.
+
 Media callbacks copy events into a bounded MPSC-to-single-consumer queue. The application
 owner loop serializes those events to CHTTP H1 WebSocket. Queue full returns `IVR_ENOSPC`; shutdown
 stops producers, drains owned entries, closes all media calls, then destroys transports.

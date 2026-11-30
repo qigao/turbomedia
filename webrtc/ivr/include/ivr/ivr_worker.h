@@ -39,7 +39,9 @@ typedef enum {
     IVR_EVERSION = -6,
     IVR_ESTALE = -7,
     IVR_EBUSY = -8,
-    IVR_ENOTFOUND = -9
+    IVR_ENOTFOUND = -9,
+    /* The local media slot is retired, but remote detach was not confirmed. */
+    IVR_EDETACH_UNCONFIRMED = -10
 } ivr_status_t;
 
 typedef struct {
@@ -211,6 +213,9 @@ ivr_status_t ivr_worker_cancel_input(ivr_worker_t *worker,
                                      const ivr_media_operation_t *operation,
                                      const ivr_bytes_view_t *input_id,
                                      uint64_t input_generation);
+/* A successful close settles the exact live media slot. Missing identity is
+   ENOTFOUND and another open/close transition is EBUSY; neither proves detach.
+   A failed stop after local destruction returns EDETACH_UNCONFIRMED. */
 ivr_status_t ivr_worker_close_media_call(ivr_worker_t *worker,
                                          const ivr_call_ref_t *call);
 

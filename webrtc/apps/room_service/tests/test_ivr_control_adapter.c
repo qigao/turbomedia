@@ -578,6 +578,7 @@ static ivr_status_t g_prepare_result = IVR_OK;
 static int g_prepare_calls = 0;
 static int g_release_calls = 0;
 static atomic_int g_media_result_calls;
+static atomic_int g_last_media_result_status;
 static atomic_int g_media_event_calls;
 static atomic_int g_media_event_result;
 static atomic_int g_inventory_page_calls;
@@ -594,7 +595,7 @@ static uint64_t live_now_ms(void *context) {
 static ivr_status_t test_observe_media_result(
     void *context, const ivr_media_command_result_t *result) {
     (void)context;
-    (void)result;
+    atomic_store(&g_last_media_result_status, result->status_code);
     atomic_fetch_add(&g_media_result_calls, 1);
     return IVR_OK;
 }
@@ -740,6 +741,7 @@ void setUp(void) {
     g_prepare_calls = 0;
     g_release_calls = 0;
     atomic_store(&g_media_result_calls, 0);
+    atomic_store(&g_last_media_result_status, IVR_OK);
     atomic_store(&g_media_event_calls, 0);
     atomic_store(&g_media_event_result, IVR_OK);
     atomic_store(&g_inventory_page_calls, 0);
@@ -850,7 +852,7 @@ void test_live_join_reply_idempotent_stale(void) {
     check_equal((uint64_t)((uint64_t)summary.version), (uint64_t)(2u));
 }
 
-void test_dialog_start_creates_media_route_for_following_commands(void) {
+static void test_dialog_media_route_close(ivr_status_t close_result) {
     ivr_media_command_t command;
     ivr_media_command_t received;
     ivr_control_worker_snapshot_t worker;
@@ -943,12 +945,15 @@ void test_dialog_start_creates_media_route_for_following_commands(void) {
                                   g_codec, g_command, g_command_len, &received), IVR_OK);
     check_equal((int)(received.kind), (int)(IVR_MEDIA_COMMAND_SESSION_CLOSE));
     check_equal(ivr_control_gateway_send_media_result(
-                                  g_gateway, &received, IVR_OK, "", ""), IVR_OK);
+                                  g_gateway, &received, close_result,
+                                  close_result == IVR_OK ? "" : "media.detach_unconfirmed",
+                                  close_result == IVR_OK ? "" : "remote detach unconfirmed"), IVR_OK);
     for (int i = 0;
          i < 200 && atomic_load(&g_media_result_calls) < 2; ++i) {
         ivr_thread_sleep_ms(20);
     }
     check_equal((int)(atomic_load(&g_media_result_calls)), (int)(2));
+    check_equal(atomic_load(&g_last_media_result_status), (int)close_result);
     check_equal(ivr_control_adapter_get_worker(
                                   g_adapter, "ivr-worker-test", &worker), IVR_OK);
     check_equal((uint32_t)(worker.active_sessions), (uint32_t)(0u));
@@ -956,6 +961,19 @@ void test_dialog_start_creates_media_route_for_following_commands(void) {
     ivr_control_adapter_get_stats(g_adapter, &stats);
     check_equal((uint32_t)(stats.dialogs), (uint32_t)(0u));
     check_equal((uint32_t)(stats.dialog_high_water), (uint32_t)(1u));
+    snprintf(command.message_id, sizeof(command.message_id), "iris-close-repeat");
+    command.operation_generation++;
+    check_equal(ivr_control_adapter_send_media_command(
+                                  g_adapter, &command, worker_id,
+                                  sizeof(worker_id)), IVR_ENOTFOUND);
+}
+
+void test_dialog_start_creates_media_route_for_following_commands(void) {
+    test_dialog_media_route_close(IVR_OK);
+}
+
+void test_dialog_close_failure_is_forwarded_without_reactivating_route(void) {
+    test_dialog_media_route_close(IVR_EDETACH_UNCONFIRMED);
 }
 
 void test_media_cancel_tracks_the_exact_active_input(void) {
@@ -1609,6 +1627,7 @@ spec("test_ivr_control_adapter") {
   it("test_live_join_is_independent_from_ivr_worker_availability") { test_live_join_is_independent_from_ivr_worker_availability(); };
   it("test_live_join_reply_idempotent_stale") { test_live_join_reply_idempotent_stale(); };
   it("test_dialog_start_creates_media_route_for_following_commands") { test_dialog_start_creates_media_route_for_following_commands(); };
+  it("test_dialog_close_failure_is_forwarded_without_reactivating_route") { test_dialog_close_failure_is_forwarded_without_reactivating_route(); };
   it("test_media_cancel_tracks_the_exact_active_input") { test_media_cancel_tracks_the_exact_active_input(); };
   it("test_worker_inventory_page_is_epoch_fenced_by_adapter") { test_worker_inventory_page_is_epoch_fenced_by_adapter(); };
   it("test_worker_loss_persists_fact_before_releasing_dialog_route") { test_worker_loss_persists_fact_before_releasing_dialog_route(); };

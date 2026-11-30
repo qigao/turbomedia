@@ -551,9 +551,8 @@ static ivr_status_t bot_stop_bot(void *ctx, const ivr_call_ref_t *call) {
         (void)turbo_tts_cancel(tts);
         turbo_tts_destroy(tts);
     }
-    if (b->transport.stop) {
-        (void)b->transport.stop(b->transport.context, &active_call);
-    }
+    const int transport_status = b->transport.stop
+        ? b->transport.stop(b->transport.context, &active_call) : 0;
     ivr_mutex_lock(&b->lock);
     b->stopping = 0;
     b->input_active = 0;
@@ -568,7 +567,7 @@ static ivr_status_t bot_stop_bot(void *ctx, const ivr_call_ref_t *call) {
     ivr_str_free(&b->call_id);
     b->call_generation = 0;
     ivr_mutex_unlock(&b->lock);
-    return IVR_OK;
+    return transport_status == 0 ? IVR_OK : IVR_EDETACH_UNCONFIRMED;
 }
 
 /* ------------------------------------------------------------------ */
