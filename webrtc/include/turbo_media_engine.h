@@ -495,9 +495,9 @@ TURBO_MEDIA_API turbo_media_state_t turbo_media_track_get_state(turbo_media_trac
  * presentation guarantee. */
 TURBO_MEDIA_API int turbo_media_track_playout_synchronized(const turbo_media_track_t *track);
 
-/* Owner-side observation of the current held packet playout schedule
- * against the latest authenticated SR mapping, in milliseconds
- * (positive = late).
+/* Owner-side observation of the clock-aligned packet playout schedule
+ * excluding the shared adaptive network margin, against the latest
+ * authenticated SR mapping in milliseconds (positive = late).
  * Returns 0 with a measurement or -1 when unavailable; output untouched
  * on failure. This is not a clock-rate estimate or hardware A/V offset. */
 TURBO_MEDIA_API int turbo_media_track_playout_phase_error_ms(
