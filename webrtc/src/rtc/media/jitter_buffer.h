@@ -126,6 +126,14 @@ TURBO_MEDIA_API int jitter_buffer_record_cname(jitter_buffer_t *jb,
 TURBO_MEDIA_API size_t jitter_buffer_synchronize(jitter_buffer_t *const *buffers,
     size_t count);
 
+/* Observe the latest SR's nominal packet deadline minus the fixed common
+ * deadline, at the current RTP reference, rounded to milliseconds.
+ * Positive means the local schedule is late; negative means early.
+ * Returns 0 with a measurement, -1 when no usable group mapping exists.
+ * No deadline is changed. On failure the output is untouched. */
+TURBO_MEDIA_API int jitter_buffer_playout_phase_error_ms(const jitter_buffer_t *jb,
+    int64_t *error_ms);
+
 /**
  * Insert packet into jitter buffer
  *

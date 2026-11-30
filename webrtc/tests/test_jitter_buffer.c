@@ -333,6 +333,14 @@ void test_jitter_buffer_shared_sender_clock(void) {
   check_equal(audio->sync_ntp, video->sync_ntp);
   check_equal(audio->sync_local_ms, 1080);
   check_equal(video->sync_local_ms, 1080);
+  int64_t phase = 123;
+  check_equal(jitter_buffer_playout_phase_error_ms(audio, &phase), 0);
+  check_equal(phase, 0);
+  check_equal(jitter_buffer_playout_phase_error_ms(video, &phase), 0);
+  check_equal(phase, 0);
+  phase = 123;
+  check_equal(jitter_buffer_playout_phase_error_ms(other, &phase), -1);
+  check_equal(phase, 123);
 
   /* A stable group is not retimed by periodic SR or a stale report. */
   check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc,
@@ -341,6 +349,22 @@ void test_jitter_buffer_shared_sender_clock(void) {
   check_equal(audio->sr_ntp, ntp + (UINT64_C(1) << 32u));
   check_equal(jitter_buffer_synchronize(buffers, 3u), 2u);
   check_equal(audio->sync_delay_ms, 30u);
+  check_equal(jitter_buffer_playout_phase_error_ms(audio, &phase), 0);
+  check_equal(phase, 0);
+  /* Opposite accumulated SR phase offsets: the audio RTP clock has
+   * advanced 10 ms too far and the video clock 10 ms too little.
+   * Keep the original packet deadlines while observing both signs. */
+  check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc,
+      ntp + (UINT64_C(2) << 32u), a_ts + 96480u), 0);
+  check_equal(jitter_buffer_record_sender_report(video, video_ssrc,
+      ntp + (UINT64_C(2) << 32u), 90000u + 179100u), 0);
+  check_equal(jitter_buffer_synchronize(buffers, 3u), 2u);
+  check_equal(jitter_buffer_playout_phase_error_ms(audio, &phase), 0);
+  check_equal(phase, 10);
+  check_equal(jitter_buffer_playout_phase_error_ms(video, &phase), 0);
+  check_equal(phase, -10);
+  check_equal(audio->sync_delay_ms, 30u);
+  check_equal(video->sync_delay_ms, 0u);
   uint8_t out[16];
   size_t len;
   uint32_t ts;
@@ -358,12 +382,23 @@ void test_jitter_buffer_shared_sender_clock(void) {
   check_equal(ts, a_ts + 960u);
   check_equal(jitter_buffer_get(video, out, sizeof(out), &len, &ts, 1100u), 1);
   check_equal(ts, 91800u);
+  check_equal(jitter_buffer_playout_phase_error_ms(audio, &phase), 0);
+  check_equal(phase, 10);
+  check_equal(jitter_buffer_playout_phase_error_ms(video, &phase), 0);
+  check_equal(phase, -10);
 
   /* No clock and changed identity dissolve the old group. */
   check_equal(jitter_buffer_record_sender_report(video, video_ssrc, 0u, 91800u), 0);
   check_equal(jitter_buffer_synchronize(buffers, 3u), 0u);
   check_equal(audio->sync_delay_ms, 0u);
+  phase = 123;
+  check_equal(jitter_buffer_playout_phase_error_ms(audio, &phase), -1);
+  check_equal(phase, 123);
+  check_equal(jitter_buffer_playout_phase_error_ms(video, &phase), -1);
+  check_equal(phase, 123);
   check_equal(jitter_buffer_record_sender_report(video, video_ssrc, ntp, 90000u), 0);
+  check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc,
+      ntp + (UINT64_C(3) << 32u), a_ts + 144000u), 0);
   check_equal(jitter_buffer_synchronize(buffers, 3u), 2u);
   check_equal(jitter_buffer_record_cname(video, video_ssrc, "different", 9u), 0);
   check_equal(video->has_sr, 0);
