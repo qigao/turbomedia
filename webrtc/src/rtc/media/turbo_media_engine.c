@@ -2184,6 +2184,14 @@ int turbo_media_track_playout_phase_error_ms(const turbo_media_track_t *track,
   return jitter_buffer_playout_phase_error_ms(track->jitter, error_ms);
 }
 
+int turbo_media_track_sender_rate_error_ppm(const turbo_media_track_t *track,
+    double *ppm) {
+  if (!track || !track->jitter ||
+      atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE ||
+      !(track->direction & TURBO_MEDIA_DIRECTION_RECVONLY)) return -1;
+  return jitter_buffer_sender_rate_error_ppm(track->jitter, ppm);
+}
+
 void turbo_media_track_set_transport_cc_ext_id(turbo_media_track_t *track, int ext_id) {
   if (!track) {
     return;

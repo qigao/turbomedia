@@ -333,6 +333,10 @@ void test_jitter_buffer_shared_sender_clock(void) {
   check_equal(audio->sync_ntp, video->sync_ntp);
   check_equal(audio->sync_local_ms, 1080);
   check_equal(video->sync_local_ms, 1080);
+  double ppm = 123.0;
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), -1);
+  check_true(ppm == 123.0);
+  check_equal(jitter_buffer_sender_rate_error_ppm(video, &ppm), -1);
   int64_t phase = 123;
   check_equal(jitter_buffer_playout_phase_error_ms(audio, &phase), 0);
   check_equal(phase, 0);
@@ -347,6 +351,8 @@ void test_jitter_buffer_shared_sender_clock(void) {
       ntp + (UINT64_C(1) << 32u), a_ts + 48000u), 0);
   check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc, ntp, a_ts), 0);
   check_equal(audio->sr_ntp, ntp + (UINT64_C(1) << 32u));
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), 0);
+  check_true(ppm > -0.01 && ppm < 0.01);
   check_equal(jitter_buffer_synchronize(buffers, 3u), 2u);
   check_equal(audio->sync_delay_ms, 30u);
   check_equal(jitter_buffer_playout_phase_error_ms(audio, &phase), 0);
@@ -358,6 +364,16 @@ void test_jitter_buffer_shared_sender_clock(void) {
       ntp + (UINT64_C(2) << 32u), a_ts + 96480u), 0);
   check_equal(jitter_buffer_record_sender_report(video, video_ssrc,
       ntp + (UINT64_C(2) << 32u), 90000u + 179100u), 0);
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), 0);
+  check_true(ppm > 9999.99 && ppm < 10000.01);
+  check_equal(jitter_buffer_sender_rate_error_ppm(video, &ppm), 0);
+  check_true(ppm > -5000.01 && ppm < -4999.99);
+  /* Duplicate and older reports do not replace the valid interval. */
+  check_equal(jitter_buffer_record_sender_report(video, video_ssrc,
+      ntp + (UINT64_C(2) << 32u), 90000u), 0);
+  check_equal(jitter_buffer_record_sender_report(video, video_ssrc, ntp, 90000u), 0);
+  check_equal(jitter_buffer_sender_rate_error_ppm(video, &ppm), 0);
+  check_true(ppm > -5000.01 && ppm < -4999.99);
   check_equal(jitter_buffer_synchronize(buffers, 3u), 2u);
   check_equal(jitter_buffer_playout_phase_error_ms(audio, &phase), 0);
   check_equal(phase, 10);
@@ -389,7 +405,13 @@ void test_jitter_buffer_shared_sender_clock(void) {
 
   /* No clock and changed identity dissolve the old group. */
   check_equal(jitter_buffer_record_sender_report(video, video_ssrc, 0u, 91800u), 0);
+  ppm = 123.0;
+  check_equal(jitter_buffer_sender_rate_error_ppm(video, &ppm), -1);
+  check_true(ppm == 123.0);
   check_equal(jitter_buffer_synchronize(buffers, 3u), 0u);
+  /* The other track's SR rate is source-local, not group-local. */
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), 0);
+  check_true(ppm > 9999.99 && ppm < 10000.01);
   check_equal(audio->sync_delay_ms, 0u);
   phase = 123;
   check_equal(jitter_buffer_playout_phase_error_ms(audio, &phase), -1);
@@ -400,8 +422,13 @@ void test_jitter_buffer_shared_sender_clock(void) {
   check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc,
       ntp + (UINT64_C(3) << 32u), a_ts + 144000u), 0);
   check_equal(jitter_buffer_synchronize(buffers, 3u), 2u);
+  check_equal(jitter_buffer_record_sender_report(video, video_ssrc,
+      ntp + (UINT64_C(1) << 32u), 180000u), 0);
+  check_equal(jitter_buffer_sender_rate_error_ppm(video, &ppm), 0);
+  check_true(ppm > -0.01 && ppm < 0.01);
   check_equal(jitter_buffer_record_cname(video, video_ssrc, "different", 9u), 0);
   check_equal(video->has_sr, 0);
+  check_equal(jitter_buffer_sender_rate_error_ppm(video, &ppm), -1);
   check_equal(jitter_buffer_synchronize(buffers, 3u), 0u);
 
   /* A new source epoch starts local; a 600 ms phase adjustment would
@@ -410,6 +437,7 @@ void test_jitter_buffer_shared_sender_clock(void) {
   jitter_buffer_reset(video);
   check_equal(audio->cname_len, 0u);
   check_equal(audio->has_sr, 0);
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), -1);
   check_equal(jitter_buffer_put(audio, &a0, 2000u), 0);
   check_equal(jitter_buffer_put(video, &v0, 2600u), 0);
   check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc, ntp, a_ts), 0);
@@ -419,6 +447,34 @@ void test_jitter_buffer_shared_sender_clock(void) {
   check_equal(jitter_buffer_synchronize(buffers, 3u), 0u);
   check_equal(audio->sync_delay_ms, 0u);
   check_equal(video->sync_delay_ms, 0u);
+
+  /* Fractional NTP interval across both NTP and RTP wrap: 2.5 seconds
+   * at 48 kHz with 12 excess ticks is exactly +100 ppm. */
+  jitter_buffer_reset(audio);
+  const uint64_t wrap_ntp = UINT64_C(0xffffffff80000000);
+  const uint64_t next_ntp = wrap_ntp + (UINT64_C(5) << 31u);
+  check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc, wrap_ntp, a_ts), 0);
+  check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc, next_ntp,
+      a_ts + 120012u), 0);
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), 0);
+  check_true(ppm > 99.99 && ppm < 100.01);
+  /* A half-modulus RTP delta cannot be interpreted as a rate. */
+  check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc,
+      next_ntp + (UINT64_C(1) << 32u), a_ts + 120012u + UINT32_C(0x80000000)), 0);
+  ppm = 123.0;
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), -1);
+  check_true(ppm == 123.0);
+  /* Recover from that interval using the next accepted pair only. */
+  const uint32_t last_ts = a_ts + 120012u + UINT32_C(0x80000000);
+  check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc,
+      next_ntp + (UINT64_C(2) << 32u), last_ts + 48000u), 0);
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), 0);
+  check_true(ppm > -0.01 && ppm < 0.01);
+  /* A nominal elapsed interval exceeding half a timestamp cycle is
+   * ambiguous even if its modular RTP delta happens to be positive. */
+  check_equal(jitter_buffer_record_sender_report(audio, audio_ssrc,
+      next_ntp + (UINT64_C(50002) << 32u), last_ts + 96000u), 0);
+  check_equal(jitter_buffer_sender_rate_error_ppm(audio, &ppm), -1);
 done:
   jitter_buffer_destroy(audio);
   jitter_buffer_destroy(video);

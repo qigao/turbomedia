@@ -499,10 +499,16 @@ static int rtc_native_wait_sender_reports(turbo_media_webrtc_session_t *session,
             turbo_media_get_track(ctx, 0), &phase0);
         const int phase1_status = turbo_media_track_playout_phase_error_ms(
             turbo_media_get_track(ctx, 1), &phase1);
+        double ppm0 = 0.0, ppm1 = 0.0;
+        const int rate0_status = turbo_media_track_sender_rate_error_ppm(
+            turbo_media_get_track(ctx, 0), &ppm0);
+        const int rate1_status = turbo_media_track_sender_rate_error_ppm(
+            turbo_media_get_track(ctx, 1), &ppm1);
         if (!mapped &&
             (atomic_load_explicit(&capture->video.mapped_reports, memory_order_acquire) ||
              atomic_load_explicit(&capture->audio.mapped_reports, memory_order_acquire) ||
-             track0_sync || track1_sync || phase0_status == 0 || phase1_status == 0))
+             track0_sync || track1_sync || phase0_status == 0 || phase1_status == 0 ||
+             rate0_status == 0 || rate1_status == 0))
             return TURBO_MEDIA_ERR_STATE;
         if (atomic_load_explicit(mapped ? &capture->video.mapped_reports :
                 &capture->video.unmapped_reports, memory_order_acquire) &&
