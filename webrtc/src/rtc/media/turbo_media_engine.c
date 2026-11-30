@@ -15,6 +15,9 @@
 #include "turbo_rtp.h"
 #include "turbo_srtp.h"
 #include <core/clock.h>
+#include <core/uuid.h>
+#include <core/error_codes.h>
+#include <turbo_rtcp_cname.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -87,6 +90,7 @@ struct turbo_media_track_s {
   turbo_media_keyframe_cb keyframe_cb;
   turbo_media_rtp_packet_cb rtp_packet_cb;
   turbo_media_sender_report_cb sender_report_cb;
+  turbo_media_cname_cb cname_cb;
   void *user_data;
 
   /* Statistics */
@@ -108,6 +112,9 @@ struct turbo_media_context_s {
   /* SRTP keying material */
   srtp_keying_material_t keys;
   int keys_valid;
+
+  /* One locally generated, context-lifetime synchronization identity. */
+  char cname[SALTS_UUID_STRING_SIZE];
 
   /* Timing */
   uint64_t last_rtcp_time;
@@ -411,6 +418,12 @@ turbo_media_context_t *turbo_media_create(turbo_dc_peer_t *peer, void *user_data
   turbo_media_context_t *ctx = (turbo_media_context_t *)calloc(1, sizeof(turbo_media_context_t));
   if (!ctx) return NULL;
 
+  unsigned char uuid[SALTS_UUID_SIZE];
+  if (uuid_v4_generate(uuid) != SALTS_OK ||
+      uuid_format(uuid, ctx->cname, sizeof(ctx->cname)) != SALTS_OK) {
+    free(ctx);
+    return NULL;
+  }
   ctx->peer = peer;
   ctx->user_data = user_data;
   ctx->rtcp_interval_ms = 5000; /* Default 5 second RTCP interval */
@@ -542,6 +555,10 @@ int turbo_media_handle_timers(turbo_media_context_t *ctx) {
 
 int turbo_media_get_track_count(turbo_media_context_t *ctx) { return ctx ? ctx->track_count : 0; }
 
+const char *turbo_media_get_cname(const turbo_media_context_t *ctx) {
+  return ctx ? ctx->cname : NULL;
+}
+
 turbo_media_track_t *turbo_media_get_track(turbo_media_context_t *ctx, int index) {
   if (!ctx || index < 0 || index >= ctx->track_count) {
     return NULL;
@@ -569,6 +586,15 @@ static void media_apply_relay_clock(const turbo_media_track_t *track,
   sr->ntp_frac = (uint32_t)ntp;
   sr->rtp_ts = track->relay_clock_timestamp +
       (uint32_t)seconds * track->rtp_clock_rate + fractional_ticks;
+}
+
+static int media_append_cname(const turbo_media_context_t *ctx,
+                              rtcp_compound_t *rtcp, uint32_t ssrc) {
+  const int written = rtcp_sdes_write_cname(rtcp->buffer + rtcp->offset,
+      rtcp->buffer_len - rtcp->offset, ssrc, ctx->cname, strlen(ctx->cname));
+  if (written < 0) return -1;
+  rtcp->offset += (size_t)written;
+  return 0;
 }
 
 /* Send RTCP reports for all tracks */
@@ -599,7 +625,9 @@ static void send_rtcp_reports(turbo_media_context_t *ctx, uint64_t now) {
           }
         }
       }
-      rtcp_compound_add_sr(&rtcp, &sr, blocks, block_count);
+      if (rtcp_compound_add_sr(&rtcp, &sr, blocks, block_count) != 0 ||
+          media_append_cname(ctx, &rtcp, sr.ssrc) != 0)
+        continue;
     } else if (track->direction & TURBO_MEDIA_DIRECTION_RECVONLY) {
       /* If we only receive, we still send Receiver Reports */
       /* But avoid duplicate RRs if we already sent them with an SR above */
@@ -624,7 +652,9 @@ static void send_rtcp_reports(turbo_media_context_t *ctx, uint64_t now) {
         }
       }
       if (block_count > 0) {
-        rtcp_compound_add_rr(&rtcp, reporter_ssrc, blocks, block_count);
+        if (rtcp_compound_add_rr(&rtcp, reporter_ssrc, blocks, block_count) != 0 ||
+            media_append_cname(ctx, &rtcp, reporter_ssrc) != 0)
+          continue;
 
         /* Also send REMB for video */
         if (track->type == TURBO_RTC_MEDIA_TRACK_VIDEO) {
@@ -972,6 +1002,24 @@ static void on_rtcp_packet(int type, const void *data, size_t len, void *user_da
     sr.packet_count = read_u32(packet + 20);
     sr.octet_count = read_u32(packet + 24);
     handle_rtcp_sr(ctx, &sr);
+    break;
+  }
+
+  case RTCP_SDES: {
+    /* SRTCP authentication has already succeeded. An SDES chunk may
+     * name any of the negotiated receive SSRCs, not just the first. */
+    for (int i = 0; i < ctx->track_count; ++i) {
+      turbo_media_track_t *track = ctx->tracks[i];
+      if (!(track->direction & TURBO_MEDIA_DIRECTION_RECVONLY) || !track->cname_cb)
+        continue;
+      const uint32_t remote_ssrc = rtp_session_get_remote_ssrc(track->rtp_session);
+      uint32_t ssrc;
+      const char *cname;
+      size_t cname_len;
+      if (remote_ssrc &&
+          rtcp_sdes_find_cname(packet, len, &remote_ssrc, &ssrc, &cname, &cname_len) == 0)
+        track->cname_cb(track, ssrc, cname, cname_len, track->user_data);
+    }
     break;
   }
 
@@ -1653,6 +1701,10 @@ void turbo_media_track_on_rtp_packet(turbo_media_track_t *track, turbo_media_rtp
 
 void turbo_media_track_on_sender_report(turbo_media_track_t *track, turbo_media_sender_report_cb cb) {
   if (track) track->sender_report_cb = cb;
+}
+
+void turbo_media_track_on_cname(turbo_media_track_t *track, turbo_media_cname_cb cb) {
+  if (track) track->cname_cb = cb;
 }
 
 int turbo_media_track_start(turbo_media_track_t *track) {

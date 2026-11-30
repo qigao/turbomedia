@@ -212,6 +212,12 @@ typedef void (*turbo_media_rtp_packet_cb)(turbo_media_track_t *track, const uint
 typedef void (*turbo_media_sender_report_cb)(turbo_media_track_t *track,
     uint32_t ssrc, uint64_t ntp_timestamp, uint32_t rtp_timestamp, void *user_data);
 
+/* Authenticated RTCP SDES CNAME associated with a known receive SSRC.
+ * The byte string is borrowed for this callback only. SDP CNAME is not
+ * substituted for missing wire SDES. */
+typedef void (*turbo_media_cname_cb)(turbo_media_track_t *track, uint32_t ssrc,
+    const char *cname, size_t cname_len, void *user_data);
+
 /* =============================================================================
  * Context Functions
  * ============================================================================= */
@@ -275,6 +281,10 @@ TURBO_MEDIA_API int turbo_media_feed_data(turbo_media_context_t *ctx, const uint
  * Get the number of tracks currently attached to a media context.
  */
 TURBO_MEDIA_API int turbo_media_get_track_count(turbo_media_context_t *ctx);
+
+/* Stable local synchronization-group identity for this context, borrowed
+ * until context destruction. All SDP and periodic RTCP reports use it. */
+TURBO_MEDIA_API const char *turbo_media_get_cname(const turbo_media_context_t *ctx);
 
 /**
  * Get a track by index from a media context.
@@ -395,6 +405,8 @@ TURBO_MEDIA_API void turbo_media_track_on_rtp_packet(turbo_media_track_t *track,
                                                turbo_media_rtp_packet_cb cb);
 TURBO_MEDIA_API void turbo_media_track_on_sender_report(turbo_media_track_t *track,
                                                turbo_media_sender_report_cb cb);
+TURBO_MEDIA_API void turbo_media_track_on_cname(turbo_media_track_t *track,
+                                               turbo_media_cname_cb cb);
 
 /**
  * Start media track

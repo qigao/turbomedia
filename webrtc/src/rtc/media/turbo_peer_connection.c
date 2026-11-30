@@ -1158,7 +1158,8 @@ static sdp_media_t *add_track_media_section(turbo_peer_connection_t *pc, sdp_ses
 
     ssrc = turbo_media_track_get_ssrc(track);
     if (ssrc != 0) {
-        sdp_media_add_ssrc(media, ssrc, "turbonet", track_type == TURBO_RTC_MEDIA_TRACK_AUDIO ? "audio" : "video");
+        sdp_media_add_ssrc(media, ssrc, turbo_media_get_cname(pc->media_ctx),
+                           track_type == TURBO_RTC_MEDIA_TRACK_AUDIO ? "audio" : "video");
     }
 
     return media;
