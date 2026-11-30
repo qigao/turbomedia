@@ -716,14 +716,8 @@ static int turbo_media_rtsp_adapter_on_interleaved(
         if (!track->setup) continue;
         if (track->rtcp_channel == (int)channel) return 0;
         if (track->rtp_channel == (int)channel) {
-            turbo_media_frame_t frame;
-            memset(&frame, 0, sizeof(frame));
-            frame.track_id = track->info.track_id;
-            frame.data = payload;
-            frame.size = payload_len;
-            return turbo_media_server_protocol_session_publish(
-                binding->publisher,
-                &frame);
+            return turbo_media_server_protocol_session_publish_rtp(
+                binding->publisher, track->info.track_id, payload, payload_len);
         }
     }
     return -1;

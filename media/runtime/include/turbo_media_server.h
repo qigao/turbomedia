@@ -156,6 +156,16 @@ TURBO_MEDIA_API int turbo_media_server_protocol_session_publish(
     turbo_media_protocol_session_t *session,
     const turbo_media_frame_t *frame);
 
+/* Admit a complete RTP packet on the source owner. The negotiated track
+ * clock_rate defines the units: pts/dts contain the unsigned 32-bit wire
+ * timestamp widened to int64_t (not milliseconds, not a shared A/V clock).
+ * Duration is unknown (zero). The packet is borrowed unchanged; codec
+ * keyframe classification uses the parsed payload, excluding padding.
+ * No timestamp unwrapping or RTCP wall-clock mapping is implied. */
+TURBO_MEDIA_API int turbo_media_server_protocol_session_publish_rtp(
+    turbo_media_protocol_session_t *session,
+    int track_id, const uint8_t *packet, size_t packet_len);
+
 TURBO_MEDIA_API turbo_media_protocol_t turbo_media_server_protocol_session_protocol(
     const turbo_media_protocol_session_t *session);
 
@@ -217,13 +227,6 @@ TURBO_MEDIA_API int turbo_media_server_rtsp_open_play(
     const turbo_media_delivery_endpoint_t *endpoint,
     int replay_cached,
     turbo_media_protocol_session_t **session);
-
-TURBO_MEDIA_API int turbo_media_server_rtsp_publish_interleaved(
-    turbo_media_protocol_session_t *session,
-    uint8_t channel,
-    const uint8_t *payload,
-    size_t payload_len,
-    uint32_t timestamp_ms);
 
 #ifdef TURBO_MEDIA_HAS_RTSP
 typedef struct {

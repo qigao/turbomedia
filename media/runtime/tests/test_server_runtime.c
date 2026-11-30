@@ -14,7 +14,8 @@ typedef struct {
     int error;
     int track_id[8];
     uint8_t first_byte[8];
-    int64_t pts[8];
+    int64_t pts[8], dts[8];
+    int is_keyframe[8];
 } runtime_capture_t;
 
 static turbo_media_server_config_t server_config(void) {
@@ -70,6 +71,8 @@ static int runtime_capture_cb(const turbo_media_frame_t *frame,
     capture->track_id[capture->count] = frame->track_id;
     capture->first_byte[capture->count] = frame->size > 0 ? frame->data[0] : 0;
     capture->pts[capture->count] = frame->pts;
+    capture->dts[capture->count] = frame->dts;
+    capture->is_keyframe[capture->count] = frame->is_keyframe;
     capture->count++;
     return TURBO_MEDIA_OK;
 }
@@ -791,7 +794,7 @@ suite("turbo_media_server_runtime") {
             turbo_media_server_runtime_destroy(runtime);
         }
 
-        it("uses explicit RTSP tracks and the described source generation") {
+        it("publishes RTP in each negotiated track clock and rejects invalid packets") {
             turbo_media_server_config_t config = server_config();
             turbo_media_server_runtime_t *runtime = turbo_media_server_runtime_create(&config);
             turbo_media_protocol_session_t *recorder = NULL, *player = NULL;
@@ -800,8 +803,22 @@ suite("turbo_media_server_runtime") {
             turbo_media_track_metadata_t metadata[2];
             turbo_media_source_description_t description;
             runtime_capture_t capture = {0};
-            const uint8_t rtp_payload[] = {0x80, 0x60, 0x00, 0x01};
-            tracks[1].track_id = 1;
+            static const uint8_t video[] = {
+                0x80, 0xe0, 0, 1, 0xff, 0xff, 0xff, 0xf0, 1, 2, 3, 4, 0x65, 0x99
+            };
+            static const uint8_t audio[] = {
+                0x80, 0x6f, 0, 1, 0, 0, 0xbb, 0x80, 5, 6, 7, 8, 0xf8, 0xff, 0xfe
+            };
+            static const uint8_t wrapped[] = {
+                0x80, 0x60, 0, 2, 0, 0, 0, 0x10, 1, 2, 3, 4, 0x41, 0x99
+            };
+            static const uint8_t bad_extension[] = {
+                0x90, 0x60, 0, 3, 0, 0, 0, 0x20, 1, 2, 3, 4, 0xbe, 0xde, 0, 1
+            };
+            tracks[1] = (turbo_media_track_info_t){
+                .track_id = 1, .type = TURBO_MEDIA_TRACK_AUDIO, .codec_name = "opus",
+                .payload_type = 111, .clock_rate = 48000, .sample_rate = 48000, .channels = 2
+            };
             check_equal(turbo_media_server_rtsp_source_key(
                 NULL, "rtsp://127.0.0.1/live/cam", &key), TURBO_MEDIA_OK);
             check_equal(key.vhost, "default");
@@ -815,12 +832,39 @@ suite("turbo_media_server_runtime") {
             };
             check_equal(turbo_media_server_rtsp_open_play(runtime, NULL, "/live/cam",
                 description.generation, &endpoint, 0, &player), TURBO_MEDIA_OK);
-            check_equal(turbo_media_server_rtsp_publish_interleaved(recorder, 1,
-                rtp_payload, sizeof(rtp_payload), 90000), TURBO_MEDIA_OK);
-            check_equal(capture.count, 1);
-            check_equal(capture.track_id[0], 1);
+            check_equal(metadata[0].clock_rate, 90000);
+            check_equal(metadata[1].clock_rate, 48000);
+            check_equal(turbo_media_server_protocol_session_publish_rtp(recorder, 0,
+                video, 8u), TURBO_MEDIA_ERR_INVALID);
+            check_equal(turbo_media_server_protocol_session_publish_rtp(recorder, 0,
+                bad_extension, sizeof(bad_extension)), TURBO_MEDIA_ERR_INVALID);
+            check_equal(turbo_media_server_protocol_session_publish_rtp(recorder, 7,
+                video, sizeof(video)), TURBO_MEDIA_ERR_NOT_FOUND);
+            check_equal(capture.count, 0);
+            check_equal(turbo_media_server_protocol_session_publish_rtp(recorder, 0,
+                video, sizeof(video)), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_protocol_session_publish_rtp(recorder, 1,
+                audio, sizeof(audio)), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_protocol_session_publish_rtp(recorder, 0,
+                wrapped, sizeof(wrapped)), TURBO_MEDIA_OK);
+            check_equal(capture.count, 3);
+            check_equal(capture.track_id[0], 0);
+            check_equal(capture.track_id[1], 1);
+            check_equal(capture.track_id[2], 0);
             check_equal(capture.first_byte[0], 0x80);
-            check_equal(capture.pts[0], 90000);
+            check_equal(capture.pts[0], INT64_C(4294967280));
+            check_equal(capture.dts[0], INT64_C(4294967280));
+            check_equal(capture.pts[1], 48000);
+            check_equal(capture.dts[1], 48000);
+            check_equal(capture.pts[2], 16);
+            check_equal(capture.dts[2], 16);
+            check_true(capture.is_keyframe[0]);
+            check_equal(capture.is_keyframe[1], 0);
+            check_equal(capture.is_keyframe[2], 0);
+            turbo_media_server_stats_t stats;
+            check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
+            check_equal(stats.frames_published, 3u);
+            check_equal(stats.subscriptions_failed, 0u);
             turbo_media_server_protocol_session_close(player);
             turbo_media_server_protocol_session_close(recorder);
             turbo_media_server_runtime_destroy(runtime);

@@ -156,6 +156,8 @@ typedef struct {
     unsigned count;
     size_t size;
     uint8_t last;
+    int64_t pts, dts;
+    int track_id, is_keyframe;
     int error;
 } adapter_delivery_capture_t;
 
@@ -164,6 +166,10 @@ static int adapter_capture_delivery(const turbo_media_frame_t *frame, void *cont
     ++capture->count;
     capture->size = frame->size;
     capture->last = frame->data[frame->size - 1u];
+    capture->pts = frame->pts;
+    capture->dts = frame->dts;
+    capture->track_id = frame->track_id;
+    capture->is_keyframe = frame->is_keyframe;
     return TURBO_MEDIA_OK;
 }
 
@@ -341,7 +347,7 @@ suite("turbo_media_server_rtsp_adapter") {
                 "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"
                 "a=control:trackID=1\r\n";
             static const uint8_t expected_payload[] = {
-                0x80, 0x61, 0x00, 0x01, 0xaa, 0xbb, 0xcc, 0xdd};
+                0x80, 0xe0, 0, 1, 0, 1, 0x5f, 0x90, 1, 2, 3, 4, 0x65, 0x99};
             turbo_media_server_config_t server_config = adapter_server_config();
             turbo_rtsp_server_config_t rtsp_config =
                 adapter_rtsp_config(RTSP_ADAPTER_E2E_PORT);
@@ -391,6 +397,24 @@ suite("turbo_media_server_rtsp_adapter") {
             check_equal(turbo_rtsp_client_play(player, "npt=0-"), 0);
             check_equal(turbo_rtsp_client_get_session(player, &player_session), 0);
 
+            /* A second owner endpoint sees the same admitted RTP clock
+             * metadata, not just the original wire bytes on the RTSP leg. */
+            turbo_media_source_key_t key;
+            turbo_media_track_metadata_t metadata[2];
+            turbo_media_source_description_t description = {0};
+            turbo_media_protocol_session_t *observer = NULL;
+            adapter_delivery_capture_t capture = {0};
+            check_equal(turbo_media_source_key_init(&key, "default", "live", "cam"), TURBO_MEDIA_OK);
+            check_equal(turbo_media_server_runtime_describe_source(runtime, &key, metadata, 2u,
+                &description), TURBO_MEDIA_OK);
+            check_equal(metadata[1].clock_rate, 90000);
+            const turbo_media_protocol_session_config_t observe = {
+                .protocol = TURBO_MEDIA_PROTOCOL_PIPELINE, .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER,
+                .key = key, .source_generation = description.generation,
+                .delivery = {adapter_capture_delivery, adapter_capture_terminal, &capture}
+            };
+            check_equal(turbo_media_server_protocol_session_open(runtime, &observe, &observer), TURBO_MEDIA_OK);
+
             check_equal(turbo_rtsp_client_send_interleaved_frame(
                             publisher, 2u, expected_payload, sizeof(expected_payload)), 0);
             check_equal(turbo_rtsp_client_recv_interleaved_frame(
@@ -409,7 +433,14 @@ suite("turbo_media_server_rtsp_adapter") {
             check_equal(stats.source_count, 1u);
             check_equal(stats.frames_published, 1u);
             check_equal(stats.tracks_registered, 2u);
-            check_equal(stats.subscriptions_created, 1u);
+            check_equal(stats.subscriptions_created, 2u);
+            turbo_media_server_protocol_session_close(observer);
+            check_equal(capture.count, 1u);
+            check_equal(capture.track_id, 1);
+            check_equal(capture.pts, 90000);
+            check_equal(capture.dts, 90000);
+            check_true(capture.is_keyframe);
+            check_equal(capture.error, TURBO_MEDIA_OK);
 
             check_equal(turbo_rtsp_client_teardown(player), 0);
             check_equal(turbo_rtsp_client_teardown(publisher), 0);
@@ -420,7 +451,7 @@ suite("turbo_media_server_rtsp_adapter") {
             check_equal(turbo_media_server_rtsp_adapter_stop(adapter), TURBO_MEDIA_OK);
             check_equal(turbo_media_server_runtime_get_stats(runtime, &stats), TURBO_MEDIA_OK);
             check_equal(stats.source_count, 0u);
-            check_equal(stats.subscriptions_removed, 1u);
+            check_equal(stats.subscriptions_removed, 2u);
             check_equal(stats.sources_removed, 1u);
 
             turbo_media_server_rtsp_adapter_destroy(adapter);
