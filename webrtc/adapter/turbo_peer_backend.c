@@ -505,6 +505,23 @@ static int rtc_backend_add_ice_candidate(
         peer->peer_connection, candidate);
 }
 
+static int rtc_backend_apply_ice_sdpfrag(
+    turbo_media_webrtc_backend_peer_t *peer, const char *fragment,
+    size_t fragment_len, char *answer, size_t answer_capacity) {
+    if (!peer || !peer->remote_offer_set || peer->failed) return -1;
+    /* Local candidates and credential lengths are retained by ICE restart.
+     * Fail before mutating the peer if the answer buffer cannot fit them. */
+    if (turbo_peer_connection_create_local_ice_sdpfrag(peer->peer_connection,
+            answer, answer_capacity) < 0) return -1;
+    answer[0] = '\0';
+    const int changed = turbo_peer_connection_apply_remote_ice_sdpfrag(
+        peer->peer_connection, fragment, fragment_len);
+    if (changed < 0 || peer->failed) return -1;
+    if (!changed) return 0;
+    return turbo_peer_connection_create_local_ice_sdpfrag(peer->peer_connection,
+        answer, answer_capacity);
+}
+
 static int rtc_backend_start_track(
     turbo_media_webrtc_backend_track_t *track) {
     if (!track || !track->active || track->remote || !track->media_track) {
@@ -549,6 +566,7 @@ static const turbo_media_webrtc_backend_ops_t RTC_BACKEND_OPS = {
     rtc_backend_set_remote_offer,
     rtc_backend_create_answer,
     rtc_backend_add_ice_candidate,
+    rtc_backend_apply_ice_sdpfrag,
     rtc_backend_start_track,
     rtc_backend_send_rtp,
     rtc_backend_pump

@@ -1944,12 +1944,16 @@ int turbo_peer_connection_apply_remote_ice_sdpfrag(
         return -1;
     }
 
+    /* Admit the complete fragment before starting checks. Starting
+     * checks on its first candidate can race the remaining admissions. */
     for (int i = 0; i < parsed.candidate_count; ++i) {
-        if (turbo_peer_connection_add_ice_candidate(
-                pc, parsed.candidates[i]) != 0) {
+        if (turbo_ice_owner_add_remote_candidate(
+                pc->ice_owner, parsed.candidates[i]) != 0) {
             return -1;
         }
+        pc->remote_candidate_count++;
     }
+    if (maybe_start_checks(pc) != 0) return -1;
     return restarted;
 }
 

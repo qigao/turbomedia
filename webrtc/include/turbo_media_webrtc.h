@@ -101,6 +101,20 @@ TURBO_MEDIA_API int turbo_media_webrtc_session_add_ice_candidate(
     turbo_media_webrtc_session_t *session,
     const char *candidate);
 
+/* Apply a remote ICE SDP fragment on the session owner. Candidate-only
+ * updates return 0; a new credential pair returns the byte count of
+ * the local restart answer fragment (NUL terminated). Negative values
+ * indicate failure. Supply a buffer large enough for the current local
+ * ICE fragment, even for candidate-only requests. The backend checks
+ * response capacity before applying credentials. Once an operation
+ * fails during application, the session reports its terminal error;
+ * no rollback or replacement source/subscription is attempted.
+ * Retain the same media tracks, DTLS/SRTP and bounded player queue.
+ * The caller handles HTTP authentication, ETags and resource identity. */
+TURBO_MEDIA_API int turbo_media_webrtc_session_apply_ice_sdpfrag(
+    turbo_media_webrtc_session_t *session, const char *fragment,
+    size_t fragment_len, char *answer, size_t answer_capacity);
+
 TURBO_MEDIA_API int turbo_media_webrtc_session_pump(
     turbo_media_webrtc_session_t *session);
 
