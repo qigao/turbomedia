@@ -45,6 +45,7 @@ typedef enum {
     RUNTIME_OPEN_RTMP_PLAYER,
     RUNTIME_PUBLISH,
     RUNTIME_PUBLISH_RTP,
+    RUNTIME_SENDER_REPORT,
     RUNTIME_CLOSE
 } runtime_command_kind_t;
 
@@ -75,6 +76,13 @@ struct runtime_command {
             turbo_media_protocol_session_t *session;
             const turbo_media_frame_t *frame;
         } publish;
+        struct {
+            turbo_media_protocol_session_t *session;
+            int track_id;
+            uint32_t ssrc;
+            uint64_t ntp_timestamp;
+            uint32_t rtp_timestamp;
+        } sender_report;
         turbo_media_protocol_session_t *close;
     } args;
 };
@@ -500,11 +508,16 @@ static int runtime_publish_on_owner(
     if (rtp) {
         turbo_media_track_info_t track;
         rtp_packet_t packet;
-        const int status = turbo_media_source_get_track(source, frame->track_id, &track);
-        if (status != TURBO_MEDIA_OK) return status;
-        if (track.clock_rate <= 0 || rtp_packet_parse(&packet, frame->data, frame->size) != 0)
+        if (rtp_packet_parse(&packet, frame->data, frame->size) != 0)
             return TURBO_MEDIA_ERR_INVALID;
+        uint64_t sender_ntp;
+        int has_sender_ntp;
+        const int status = turbo_media_source_rtp_metadata(source, frame->track_id,
+            packet.header.payload_type, packet.header.ssrc, packet.header.timestamp,
+            &track, &sender_ntp, &has_sender_ntp);
+        if (status != TURBO_MEDIA_OK) return status;
         normalized = (turbo_media_frame_t){
+            .sender_ntp = sender_ntp, .has_sender_ntp = has_sender_ntp,
             .track_id = frame->track_id, .data = frame->data, .size = frame->size,
             .pts = packet.header.timestamp, .dts = packet.header.timestamp,
             .is_keyframe = track.type == TURBO_MEDIA_TRACK_VIDEO &&
@@ -549,6 +562,16 @@ static int runtime_execute(turbo_media_server_runtime_t *runtime,
         return runtime_publish_on_owner(command->args.publish.session,
                                         command->args.publish.frame,
                                         command->kind == RUNTIME_PUBLISH_RTP);
+    case RUNTIME_SENDER_REPORT: {
+        turbo_media_protocol_session_t *session = command->args.sender_report.session;
+        if (session->role != TURBO_MEDIA_PROTOCOL_ROLE_PUBLISHER)
+            return TURBO_MEDIA_ERR_STATE;
+        turbo_media_source_t *source = session_source(session);
+        if (!source) return TURBO_MEDIA_ERR_NOT_FOUND;
+        return turbo_media_source_record_sender_report(source,
+            command->args.sender_report.track_id, command->args.sender_report.ssrc,
+            command->args.sender_report.ntp_timestamp, command->args.sender_report.rtp_timestamp);
+    }
     case RUNTIME_CLOSE:
         runtime_close_on_owner(command->args.close);
         return TURBO_MEDIA_OK;
@@ -610,6 +633,17 @@ int turbo_media_server_protocol_session_publish_rtp(
     runtime_command_t command = {
         .kind = RUNTIME_PUBLISH_RTP,
         .args.publish = {session, &frame}
+    };
+    return runtime_submit(session->runtime, &command);
+}
+
+int turbo_media_server_protocol_session_sender_report(
+    turbo_media_protocol_session_t *session, int track_id, uint32_t ssrc,
+    uint64_t ntp_timestamp, uint32_t rtp_timestamp) {
+    if (!session) return TURBO_MEDIA_ERR_INVALID;
+    runtime_command_t command = {
+        .kind = RUNTIME_SENDER_REPORT,
+        .args.sender_report = {session, track_id, ssrc, ntp_timestamp, rtp_timestamp}
     };
     return runtime_submit(session->runtime, &command);
 }

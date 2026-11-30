@@ -11,6 +11,12 @@
 typedef struct {
     turbo_media_track_info_t info;
     uint8_t *extradata;
+    uint32_t rtp_ssrc;
+    uint32_t sr_ssrc;
+    uint32_t sr_timestamp;
+    uint64_t sr_ntp;
+    int has_rtp_ssrc;
+    int has_sr;
 } turbo_media_track_state_t;
 
 typedef struct {
@@ -116,6 +122,65 @@ static int turbo_media_track_index(const turbo_media_source_t *source, int track
     }
 
     return -1;
+}
+
+/* The negotiated primary payload establishes the active SSRC. A report
+ * may precede its first packet; after observation, a report from a different
+ * SSRC cannot replace the active anchor. No anchor is shared across tracks
+ * or source generations. */
+int turbo_media_source_record_sender_report(turbo_media_source_t *source,
+    int track_id, uint32_t ssrc, uint64_t ntp, uint32_t rtp_timestamp) {
+    const int index = turbo_media_track_index(source, track_id);
+    if (index < 0) return TURBO_MEDIA_ERR_NOT_FOUND;
+    turbo_media_track_state_t *track = &source->tracks[index];
+    if (track->info.clock_rate <= 0) return TURBO_MEDIA_ERR_INVALID;
+    if (!ntp || (track->has_rtp_ssrc && track->rtp_ssrc != ssrc))
+        return TURBO_MEDIA_OK;
+    if (track->has_sr && track->sr_ssrc == ssrc) {
+        /* NTP values are serial 64-bit fixed-point timestamps. Duplicate
+         * and older reports do not roll the mapping backwards. */
+        const uint64_t advance = ntp - track->sr_ntp;
+        if (!advance || advance >= (UINT64_C(1) << 63))
+            return TURBO_MEDIA_OK;
+    }
+    track->sr_ssrc = ssrc;
+    track->sr_timestamp = rtp_timestamp;
+    track->sr_ntp = ntp;
+    track->has_sr = 1;
+    return TURBO_MEDIA_OK;
+}
+
+int turbo_media_source_rtp_metadata(turbo_media_source_t *source,
+    int track_id, uint8_t payload_type, uint32_t ssrc, uint32_t timestamp,
+    turbo_media_track_info_t *info, uint64_t *sender_ntp, int *has_sender_ntp) {
+    const int index = turbo_media_track_index(source, track_id);
+    if (index < 0) return TURBO_MEDIA_ERR_NOT_FOUND;
+    turbo_media_track_state_t *track = &source->tracks[index];
+    if (track->info.clock_rate <= 0) return TURBO_MEDIA_ERR_INVALID;
+    *info = track->info;
+    *sender_ntp = 0;
+    *has_sender_ntp = 0;
+    if (payload_type != track->info.payload_type)
+        return TURBO_MEDIA_OK;
+    if (!track->has_rtp_ssrc || track->rtp_ssrc != ssrc) {
+        track->rtp_ssrc = ssrc;
+        track->has_rtp_ssrc = 1;
+        if (track->has_sr && track->sr_ssrc != ssrc)
+            track->has_sr = 0;
+    }
+    if (!track->has_sr) return TURBO_MEDIA_OK;
+
+    /* Nearest signed tick delta relative to the SR, including wraparound.
+     * Exactly half of the RTP modulus is ambiguous. The remaining signed
+     * range multiplied by 2^32 fits int64_t, with division toward zero. */
+    const uint32_t distance = timestamp - track->sr_timestamp;
+    if (distance == UINT32_C(0x80000000)) return TURBO_MEDIA_OK;
+    const int64_t ticks = distance <= INT32_MAX ? (int64_t)distance
+        : (int64_t)distance - INT64_C(4294967296);
+    const int64_t offset = ticks * INT64_C(4294967296) / track->info.clock_rate;
+    *sender_ntp = track->sr_ntp + (uint64_t)offset;
+    *has_sender_ntp = 1;
+    return TURBO_MEDIA_OK;
 }
 
 static int turbo_media_copy_track(turbo_media_track_state_t *dst,

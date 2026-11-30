@@ -157,6 +157,8 @@ typedef struct {
     size_t size;
     uint8_t last;
     int64_t pts, dts;
+    uint64_t sender_ntp;
+    int has_sender_ntp;
     int track_id, is_keyframe;
     int error;
 } adapter_delivery_capture_t;
@@ -168,6 +170,8 @@ static int adapter_capture_delivery(const turbo_media_frame_t *frame, void *cont
     capture->last = frame->data[frame->size - 1u];
     capture->pts = frame->pts;
     capture->dts = frame->dts;
+    capture->sender_ntp = frame->sender_ntp;
+    capture->has_sender_ntp = frame->has_sender_ntp;
     capture->track_id = frame->track_id;
     capture->is_keyframe = frame->is_keyframe;
     return TURBO_MEDIA_OK;
@@ -339,7 +343,7 @@ suite("turbo_media_server_rtsp_adapter") {
     }
 
     group("end-to-end") {
-        it("publishes and plays one interleaved RTP frame through MediaRegistry") {
+        it("maps a real interleaved RTCP sender report and delivers the unchanged RTP frame") {
             static const char sdp[] =
                 "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=push\r\nt=0 0\r\n"
                 "m=audio 0 RTP/AVP 111\r\na=rtpmap:111 opus/48000/2\r\n"
@@ -348,6 +352,14 @@ suite("turbo_media_server_rtsp_adapter") {
                 "a=control:trackID=1\r\n";
             static const uint8_t expected_payload[] = {
                 0x80, 0xe0, 0, 1, 0, 1, 0x5f, 0x90, 1, 2, 3, 4, 0x65, 0x99};
+            /* SR (RTP 88200, NTP 0x1234567800000000) + SDES CNAME.
+             * The subsequent RTP 90000 is exactly 20 ms later. */
+            static const uint8_t sender_report[] = {
+                0x80, 200, 0, 6, 1, 2, 3, 4,
+                0x12, 0x34, 0x56, 0x78, 0, 0, 0, 0,
+                0, 1, 0x58, 0x88, 0, 0, 0, 1, 0, 0, 0, 2,
+                0x81, 202, 0, 2, 1, 2, 3, 4, 1, 1, 'x', 0
+            };
             turbo_media_server_config_t server_config = adapter_server_config();
             turbo_rtsp_server_config_t rtsp_config =
                 adapter_rtsp_config(RTSP_ADAPTER_E2E_PORT);
@@ -416,6 +428,8 @@ suite("turbo_media_server_rtsp_adapter") {
             check_equal(turbo_media_server_protocol_session_open(runtime, &observe, &observer), TURBO_MEDIA_OK);
 
             check_equal(turbo_rtsp_client_send_interleaved_frame(
+                            publisher, 3u, sender_report, sizeof(sender_report)), 0);
+            check_equal(turbo_rtsp_client_send_interleaved_frame(
                             publisher, 2u, expected_payload, sizeof(expected_payload)), 0);
             check_equal(turbo_rtsp_client_recv_interleaved_frame(
                             player, &received_channel, received,
@@ -439,6 +453,8 @@ suite("turbo_media_server_rtsp_adapter") {
             check_equal(capture.track_id, 1);
             check_equal(capture.pts, 90000);
             check_equal(capture.dts, 90000);
+            check_equal(capture.has_sender_ntp, 1);
+            check_equal(capture.sender_ntp, UINT64_C(0x12345678051eb851));
             check_true(capture.is_keyframe);
             check_equal(capture.error, TURBO_MEDIA_OK);
 
