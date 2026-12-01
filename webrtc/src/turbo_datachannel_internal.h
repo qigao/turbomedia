@@ -107,10 +107,14 @@ typedef struct {
 /* SCTP session state */
 typedef struct {
     struct socket *socket;
-    void *address; /* Unique native AF_CONN/ulp_info identity; owner-only. */
+    void *address; /* Unique AF_CONN identity; publication under operation_mutex. */
     int connected;
     int reassembly_blocked;
-    int timer_delivery_failed; /* operation_mutex; owner publishes terminal error. */
+    /* One bounded foreign-callback handoff; operation_mutex protects publication. */
+    struct sctp_callback_record_s *callback_head;
+    struct sctp_callback_record_s *callback_tail;
+    size_t callback_count;
+    int callback_delivery_failed;
     sctp_reassembly_slot_t reassembly[SCTP_REASSEMBLY_SLOTS];
 } sctp_session_t;
 
@@ -317,7 +321,7 @@ void dtls_handle_incoming(turbo_dc_peer_t *peer, const void *data, size_t len);
 int sctp_global_init(void);
 void sctp_global_cleanup(void);
 void sctp_global_handle_timers(void);
-void sctp_timer_deliver_failure(turbo_dc_peer_t *peer);
+void sctp_owner_drain_callbacks(turbo_dc_peer_t *peer);
 
 int sctp_session_init(turbo_dc_peer_t *peer);
 void sctp_session_close(turbo_dc_peer_t *peer);

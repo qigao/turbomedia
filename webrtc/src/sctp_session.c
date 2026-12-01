@@ -23,8 +23,8 @@ static atomic_int g_context_count = 0;
 static sync_once_t g_sctp_once = SALTS_ONCE_INIT;
 static int g_sctp_init_result = -1;
 /* The library is process-global, including its timer tick counter. One
- * external caller may advance it at a time; competing or recursive pumps
- * must not wait while a native timer callback dispatches to a peer owner. */
+ * external caller may advance it at a time. Native callbacks hand off
+ * foreign records without synchronously waiting for a peer owner. */
 static atomic_int g_sctp_timer_ready = 0;
 static atomic_flag g_sctp_timer_running = ATOMIC_FLAG_INIT;
 static uint64_t g_sctp_timer_ms;
@@ -67,33 +67,85 @@ static void sctp_identity_revoke(void *identity) {
     sync_mutex_unlock(&g_sctp_identity_mutex);
 }
 
-/* Native timer callbacks can run with SCTP association locks held. Borrow
- * each affected peer and collect its callback records for this one tick.
- * Do not wait for an owner or invoke application code until native unwind. */
-typedef struct sctp_timer_record_s {
-    struct sctp_timer_record_s *next;
-    turbo_dc_peer_t *peer;
+/* Foreign native callbacks must not wait for a DataChannel owner while
+ * usrsctp may hold association locks. The peer owns one bounded handoff;
+ * the producer holds its admission lease only until enqueue returns. */
+enum { SCTP_CALLBACK_CAPACITY = 64 };
+typedef struct sctp_callback_record_s {
+    struct sctp_callback_record_s *next;
     void *identity;
     void *data;
     size_t length;
     struct sctp_rcvinfo rcv;
     int flags;
     int inbound;
-} sctp_timer_record_t;
+} sctp_callback_record_t;
 
-typedef struct {
-    sctp_timer_record_t *head;
-    sctp_timer_record_t *tail;
-} sctp_timer_batch_t;
+static void sctp_callback_free(sctp_callback_record_t *record) {
+    if (record->inbound) free(record->data);
+    free(record);
+}
 
-static SALTS_THREAD_LOCAL sctp_timer_batch_t *sctp_native_timer_batch;
-static void sctp_timer_dispatch(sctp_timer_batch_t *batch);
+static void sctp_callback_discard(sctp_callback_record_t *head) {
+    while (head) {
+        sctp_callback_record_t *next = head->next;
+        sctp_callback_free(head);
+        head = next;
+    }
+}
 
-static void sctp_timer_append(sctp_timer_record_t *record) {
-    sctp_timer_batch_t *batch = sctp_native_timer_batch;
-    if (batch->tail) batch->tail->next = record;
-    else batch->head = record;
-    batch->tail = record;
+/* operation_mutex held; the detached list belongs exclusively to caller. */
+static sctp_callback_record_t *sctp_callback_detach_locked(turbo_dc_peer_t *peer) {
+    sctp_callback_record_t *head = peer->sctp.callback_head;
+    peer->sctp.callback_head = NULL;
+    peer->sctp.callback_tail = NULL;
+    peer->sctp.callback_count = 0;
+    return head;
+}
+
+/* Inbound data ownership transfers on entry, including rejection. Outbound
+ * bytes are borrowed and copied only when they cross an owner boundary. */
+static int sctp_callback_enqueue(turbo_dc_peer_t *peer, void *identity,
+    void *data, size_t length, const struct sctp_rcvinfo *rcv, int flags) {
+    const int inbound = rcv != NULL;
+    sctp_callback_record_t *record = NULL;
+    if (length <= UINT16_MAX) {
+        record = calloc(1, sizeof(*record) + (inbound ? 0u : length));
+        if (record) {
+            record->identity = identity;
+            record->length = length;
+            record->inbound = inbound;
+            if (inbound) {
+                record->data = data;
+                record->rcv = *rcv;
+                record->flags = flags;
+            } else {
+                record->data = record + 1;
+                memcpy(record->data, data, length);
+            }
+        }
+    }
+
+    sync_mutex_lock(&peer->operation_mutex);
+    if (!peer->destroying && peer->sctp.address == identity) {
+        if (record && peer->sctp.callback_count < SCTP_CALLBACK_CAPACITY) {
+            if (peer->sctp.callback_tail)
+                peer->sctp.callback_tail->next = record;
+            else
+                peer->sctp.callback_head = record;
+            peer->sctp.callback_tail = record;
+            ++peer->sctp.callback_count;
+            sync_mutex_unlock(&peer->operation_mutex);
+            return 0;
+        }
+        /* Native receive callbacks cannot return an admission error. Fail
+         * the live association on its owner rather than drop notifications. */
+        if (inbound) peer->sctp.callback_delivery_failed = 1;
+    }
+    sync_mutex_unlock(&peer->operation_mutex);
+    if (record) sctp_callback_free(record);
+    else if (inbound) free(data);
+    return -1;
 }
 
 static void sctp_global_init_once(void) {
@@ -123,11 +175,7 @@ void sctp_global_handle_timers(void) {
         const uint64_t elapsed = now - g_sctp_timer_ms;
         const uint32_t step = elapsed > INT32_MAX ? INT32_MAX : (uint32_t)elapsed;
         g_sctp_timer_ms += step;
-        sctp_timer_batch_t batch = {0};
-        sctp_native_timer_batch = &batch;
         usrsctp_handle_timers(step);
-        sctp_native_timer_batch = NULL;
-        sctp_timer_dispatch(&batch);
     }
     atomic_flag_clear_explicit(&g_sctp_timer_running, memory_order_release);
 }
@@ -208,66 +256,22 @@ void sctp_global_cleanup(void) {
  * SCTP Callbacks (called by usrsctp)
  * ============================================================================ */
 
-typedef struct sctp_outbound_owner_command_s {
-    turbo_dc_peer_t *peer;
-    void *identity;
-    const uint8_t *packet;
-    size_t length;
-    int result;
-} sctp_outbound_owner_command_t;
-
-static void sctp_outbound_owner_task(void *arg1, void *arg2) {
-    sctp_outbound_owner_command_t *command =
-        (sctp_outbound_owner_command_t *)arg1;
-    (void)arg2;
-
-    if (command->peer->sctp.address != command->identity)
-        return;
-    command->result = dtls_write_application_data(command->peer, command->packet,
-                                                   command->length);
-}
-
 int sctp_outbound_packet_cb(void *addr, void *data, size_t length,
                             uint8_t tos, uint8_t set_df) {
     (void)tos;
     (void)set_df;
-
     if (!data || length == 0 || length > UINT16_MAX) return -1;
     turbo_dc_peer_t *peer = sctp_identity_acquire(addr);
     if (!peer) return -1;
-    sctp_outbound_owner_command_t command;
-    int dispatch_status;
 
-    /* The timer callback cannot synchronously wait for a DataChannel
-     * owner that may be entering usrsctp. Copy the native borrowed packet
-     * and transfer this lease to the current tick's handoff batch. */
-    if (sctp_native_timer_batch) {
-        sctp_timer_record_t *record = calloc(1, sizeof(*record) + length);
-        if (!record) {
-            dc_peer_release(peer);
-            return -1;
-        }
-        record->peer = peer;
-        record->identity = addr;
-        record->data = record + 1;
-        record->length = length;
-        memcpy(record->data, data, length);
-        sctp_timer_append(record);
-        return 0;
+    int result;
+    if (turbo_dc_peer_is_on_owner(peer)) {
+        result = dtls_write_application_data(peer, data, length);
+    } else {
+        result = sctp_callback_enqueue(peer, addr, data, length, NULL, 0);
     }
-
-    /* The normal send path is already on the owner. Its native bytes are
-     * borrowed until synchronous dispatch returns; no extra copy is needed. */
-    command.packet = data;
-    command.peer = peer;
-    command.identity = addr;
-    command.length = length;
-    command.result = -1;
-
-    dispatch_status = dc_peer_post_owner_sync(
-        peer, sctp_outbound_owner_task, &command, NULL);
     dc_peer_release(peer);
-    return dispatch_status == SALTS_OK ? command.result : -1;
+    return result;
 }
 
 typedef enum sctp_reassembly_result_e {
@@ -511,10 +515,8 @@ static void sctp_handle_stream_reset_event(
     }
 }
 
-int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
-                           void *data, size_t datalen,
-                           struct sctp_rcvinfo rcv, int flags, void *ulp_info) {
-    turbo_dc_peer_t *peer;
+static void sctp_receive_owner(turbo_dc_peer_t *peer, void *data, size_t datalen,
+                               struct sctp_rcvinfo rcv, int flags) {
     uint8_t *assembled = NULL;
     const uint8_t *message_data;
     size_t message_length;
@@ -524,39 +526,6 @@ int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
     uint32_t ppid;
     int is_binary = 0;
     sctp_reassembly_result_t reassembly;
-
-    (void)sock;
-    (void)addr;
-    if (!data) return 1;
-    peer = sctp_identity_acquire(ulp_info);
-    if (!peer) {
-        free(data);
-        return 1;
-    }
-
-    if (sctp_native_timer_batch) {
-        sctp_timer_record_t *record = calloc(1, sizeof(*record));
-        if (!record) {
-            /* Receive callbacks own their payload and cannot report an
-             * allocation error to usrsctp. Publish a terminal owner error
-             * instead of silently losing an association notification. */
-            sync_mutex_lock(&peer->operation_mutex);
-            peer->sctp.timer_delivery_failed = 1;
-            sync_mutex_unlock(&peer->operation_mutex);
-            free(data);
-            dc_peer_release(peer);
-            return 1;
-        }
-        record->peer = peer;
-        record->identity = ulp_info;
-        record->data = data;
-        record->length = datalen;
-        record->rcv = rcv;
-        record->flags = flags;
-        record->inbound = 1;
-        sctp_timer_append(record);
-        return 1;
-    }
 
     if (flags & MSG_NOTIFICATION) {
         union sctp_notification notif_storage;
@@ -593,8 +562,7 @@ int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
         }
 
         free(data);
-        dc_peer_release(peer);
-        return 1;
+        return;
     }
 
     reassembly = sctp_reassemble_message(
@@ -602,8 +570,7 @@ int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
         &assembled, &message_length, &reassembly_detail);
     if (reassembly == SCTP_REASSEMBLY_PENDING) {
         free(data);
-        dc_peer_release(peer);
-        return 1;
+        return;
     }
     if (reassembly == SCTP_REASSEMBLY_REJECTED) {
         int blocked;
@@ -617,8 +584,7 @@ int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
             dc_set_peer_error(peer, TURBO_DC_ERROR_SCTP_RECEIVE,
                               reassembly_detail);
         free(data);
-        dc_peer_release(peer);
-        return 1;
+        return;
     }
 
     message_data = assembled ? assembled : (const uint8_t *)data;
@@ -629,8 +595,7 @@ int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
         dcep_handle_message(peer, stream_id, message_data, message_length);
         free(assembled);
         free(data);
-        dc_peer_release(peer);
-        return 1;
+        return;
     }
 
     if (ppid == SCTP_PPID_STRING || ppid == SCTP_PPID_BINARY) {
@@ -639,8 +604,7 @@ int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
                               "nonempty PPID carried zero octets");
             free(assembled);
             free(data);
-            dc_peer_release(peer);
-            return 1;
+            return;
         }
         is_binary = ppid == SCTP_PPID_BINARY;
     } else if (ppid == SCTP_PPID_STRING_EMPTY ||
@@ -650,8 +614,7 @@ int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
                               "empty PPID requires one zero octet");
             free(assembled);
             free(data);
-            dc_peer_release(peer);
-            return 1;
+            return;
         }
         logical_length = 0u;
         is_binary = ppid == SCTP_PPID_BINARY_EMPTY;
@@ -662,8 +625,7 @@ int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
                           "unsupported WebRTC PPID");
         free(assembled);
         free(data);
-        dc_peer_release(peer);
-        return 1;
+        return;
     }
 
     {
@@ -685,54 +647,64 @@ int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
 
     free(assembled);
     free(data);
+}
+
+int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
+                           void *data, size_t datalen,
+                           struct sctp_rcvinfo rcv, int flags, void *ulp_info) {
+    (void)sock;
+    (void)addr;
+    if (!data) return 1;
+    turbo_dc_peer_t *peer = sctp_identity_acquire(ulp_info);
+    if (!peer) {
+        free(data);
+        return 1;
+    }
+
+    if (turbo_dc_peer_is_on_owner(peer)) {
+        sctp_receive_owner(peer, data, datalen, rcv, flags);
+    } else {
+        (void)sctp_callback_enqueue(peer, ulp_info, data, datalen, &rcv, flags);
+    }
     dc_peer_release(peer);
     return 1;
 }
 
-/* The native tick has returned before this task is posted. The retained
- * peer lease covers owner dispatch and release; closed/replaced sockets do
- * not receive stale records from a previous association. */
-static void sctp_timer_record_owner(void *arg1, void *arg2) {
-    sctp_timer_record_t *record = arg1;
-    turbo_dc_peer_t *peer = record->peer;
-    (void)arg2;
-    if (peer->sctp.address != record->identity || !peer->sctp.socket ||
-        peer->state == TURBO_DC_STATE_CLOSED ||
-        peer->state == TURBO_DC_STATE_DISCONNECTING ||
-        peer->state == TURBO_DC_STATE_FAILED)
-        return;
-    if (record->inbound) {
-        union sctp_sockstore address = {0};
-        void *data = record->data;
-        record->data = NULL; /* The canonical callback owns this allocation. */
-        sctp_inbound_packet_cb(peer->sctp.socket, address, data, record->length,
-                               record->rcv, record->flags, record->identity);
-    } else if (dtls_write_application_data(peer, record->data, record->length) != 0) {
-        dc_set_peer_error(peer, TURBO_DC_ERROR_SCTP_SEND,
-                          "SCTP timer packet rejected by DTLS output");
-    }
-}
-
-static void sctp_timer_dispatch(sctp_timer_batch_t *batch) {
-    while (batch->head) {
-        sctp_timer_record_t *record = batch->head;
-        batch->head = record->next;
-        (void)dc_peer_post_owner_sync(record->peer, sctp_timer_record_owner,
-                                      record, NULL);
-        if (record->inbound) free(record->data);
-        dc_peer_release(record->peer);
-        free(record);
-    }
-}
-
-void sctp_timer_deliver_failure(turbo_dc_peer_t *peer) {
+/* Drain a bounded snapshot on the existing owner poll path. No pending
+ * record holds a Peer lease: closing admission can therefore drain active
+ * producers and discard the owned queue without waiting for owner work. */
+void sctp_owner_drain_callbacks(turbo_dc_peer_t *peer) {
     sync_mutex_lock(&peer->operation_mutex);
-    const int failed = peer->sctp.timer_delivery_failed;
-    peer->sctp.timer_delivery_failed = 0;
+    sctp_callback_record_t *record = sctp_callback_detach_locked(peer);
+    const int failed = peer->sctp.callback_delivery_failed;
+    peer->sctp.callback_delivery_failed = 0;
     sync_mutex_unlock(&peer->operation_mutex);
-    if (failed && peer->sctp.socket)
+
+    if (failed && peer->sctp.socket && dc_peer_acquire(peer) == 0) {
         dc_fail_peer(peer, TURBO_DC_ERROR_SCTP_RECEIVE,
-                     "SCTP timer callback allocation failed");
+                     "SCTP foreign callback handoff exhausted");
+        dc_peer_release(peer);
+    }
+    while (record) {
+        sctp_callback_record_t *next = record->next;
+        if (peer->sctp.address == record->identity && peer->sctp.socket &&
+            peer->state != TURBO_DC_STATE_CLOSED &&
+            peer->state != TURBO_DC_STATE_DISCONNECTING &&
+            peer->state != TURBO_DC_STATE_FAILED &&
+            dc_peer_acquire(peer) == 0) {
+            if (record->inbound) {
+                void *data = record->data;
+                record->data = NULL;
+                sctp_receive_owner(peer, data, record->length, record->rcv, record->flags);
+            } else if (dtls_write_application_data(peer, record->data, record->length) != 0) {
+                dc_set_peer_error(peer, TURBO_DC_ERROR_SCTP_SEND,
+                                  "SCTP foreign callback packet rejected by DTLS output");
+            }
+            dc_peer_release(peer);
+        }
+        sctp_callback_free(record);
+        record = next;
+    }
 }
 
 /* ============================================================================
@@ -839,7 +811,12 @@ void sctp_session_close(turbo_dc_peer_t *peer) {
      * present this token, but cannot obtain a new Peer lease. Existing
      * admitted callbacks retain their leases until they return. */
     sctp_identity_revoke(identity);
+    sync_mutex_lock(&peer->operation_mutex);
     peer->sctp.address = NULL;
+    sctp_callback_record_t *discarded = sctp_callback_detach_locked(peer);
+    peer->sctp.callback_delivery_failed = 0;
+    sync_mutex_unlock(&peer->operation_mutex);
+    sctp_callback_discard(discarded);
     if (peer->sctp.socket) {
         usrsctp_shutdown(peer->sctp.socket, SHUT_RDWR);
         usrsctp_close(peer->sctp.socket);
@@ -855,7 +832,9 @@ int sctp_session_init(turbo_dc_peer_t *peer) {
                           "SCTP callback identity registration failed");
         return -1;
     }
+    sync_mutex_lock(&peer->operation_mutex);
     peer->sctp.address = identity;
+    sync_mutex_unlock(&peer->operation_mutex);
     usrsctp_register_address(identity);
     struct socket *sock = usrsctp_socket(AF_CONN, SOCK_STREAM, IPPROTO_SCTP,
                                          sctp_inbound_packet_cb, NULL, 0, identity);

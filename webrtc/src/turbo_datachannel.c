@@ -885,7 +885,7 @@ static void dc_poll_direct_peer(turbo_dc_peer_t *peer) {
     destroying = peer->destroying;
     sync_mutex_unlock(&peer->operation_mutex);
     if (destroying) return;
-    sctp_timer_deliver_failure(peer);
+    sctp_owner_drain_callbacks(peer);
     dtls_poll_retransmit(peer);
     if (peer->listener_initialized && peer->stream_connection.generation == 0u) {
         int ready = 0;

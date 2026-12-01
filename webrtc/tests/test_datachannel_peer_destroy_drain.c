@@ -1495,6 +1495,9 @@ static void held_channel_message(turbo_dc_channel_t *channel,
                                   int binary, void *opaque) {
   channel_lease_probe *probe = (channel_lease_probe *)opaque;
   assert(!binary && length == 3u && memcmp(data, "abc", 3u) == 0);
+  assert(turbo_dc_peer_is_on_owner(probe->peer));
+  /* Close on the actual owner while this callback borrows the channel. */
+  turbo_dc_channel_close(channel);
   sync_mutex_lock(&probe->mutex);
   ++probe->messages;
   probe->entered = 1;
@@ -1511,6 +1514,27 @@ static void channel_receive_worker(void *opaque) {
   static const uint8_t bytes[] = {'a', 'b', 'c'};
   receive_test_packet((channel_lease_probe *)opaque, SCTP_PPID_STRING,
                        bytes, sizeof(bytes));
+}
+
+typedef struct {
+  turbo_dc_peer_t *source;
+  channel_lease_probe *target;
+  atomic_int returned;
+} foreign_sctp_submit_t;
+
+static void submit_from_foreign_owner(void *arg1, void *arg2) {
+  foreign_sctp_submit_t *submit = arg1;
+  (void)arg2;
+  assert(turbo_dc_peer_is_on_owner(submit->source));
+  assert(!turbo_dc_peer_is_on_owner(submit->target->peer));
+  channel_receive_worker(submit->target);
+  atomic_store_explicit(&submit->returned, 1, memory_order_release);
+}
+
+static void run_foreign_sctp_submit(void *context) {
+  foreign_sctp_submit_t *submit = context;
+  assert(dc_peer_post_owner_sync(submit->source, submit_from_foreign_owner,
+                                 submit, NULL) == SALTS_OK);
 }
 
 static void open_channel_on_owner(void *arg1, void *arg2) {
@@ -1741,14 +1765,28 @@ static void test_sctp_callback_retains_closed_channel(void) {
   assert(dc_peer_post_owner_sync(probe.peer, open_channel_on_owner,
                                  &probe, NULL) == SALTS_OK);
   dc_peer_release(probe.peer);
-  assert(sync_thread_create(&receiver, channel_receive_worker, &probe) == 0);
+  turbo_dc_context_t *source_ctx = turbo_dc_context_create(&config);
+  assert(source_ctx);
+  turbo_dc_peer_t *source = turbo_dc_peer_create(source_ctx, NULL, 0u, NULL);
+  assert(source);
+  foreign_sctp_submit_t submit = {.source = source, .target = &probe};
+  atomic_init(&submit.returned, 0);
+  assert(sync_thread_create(&receiver, run_foreign_sctp_submit, &submit) == 0);
   sync_mutex_lock(&probe.mutex);
   while (!probe.entered)
     sync_cond_wait(&probe.changed, &probe.mutex);
   sync_mutex_unlock(&probe.mutex);
 
-  /* Close must return while the native receive worker is held in user code. */
-  turbo_dc_channel_close(probe.channel);
+  /* The foreign owner must have returned even while the target callback
+   * remains held in application code. No synchronous cross-owner wait. */
+  const uint64_t deadline = monotonic_ms() + 3000u;
+  while (!atomic_load_explicit(&submit.returned, memory_order_acquire) &&
+         monotonic_ms() < deadline) sleep_ms(1);
+  assert(atomic_load_explicit(&submit.returned, memory_order_acquire));
+  assert(sync_thread_join(&receiver) == 0);
+  sync_thread_destroy(&receiver);
+  turbo_dc_peer_destroy(source);
+  turbo_dc_context_destroy(source_ctx);
   sync_mutex_lock(&probe.peer->operation_mutex);
   assert(peer_get_channel(probe.peer, probe.sid) == NULL);
   assert(probe.channel->closing && probe.channel->callback_refs == 1u);
@@ -1760,7 +1798,8 @@ static void test_sctp_callback_retains_closed_channel(void) {
   probe.release = 1;
   sync_cond_broadcast(&probe.changed);
   sync_mutex_unlock(&probe.mutex);
-  assert(sync_thread_join(&receiver) == 0);
+  /* A synchronous state query is an owner barrier after callback release. */
+  (void)turbo_dc_peer_get_state(probe.peer);
   assert(probe.read_after_close);
   sync_mutex_lock(&probe.peer->operation_mutex);
   assert(!roaring_bitmap_contains(probe.peer->channel_ids, probe.sid));
