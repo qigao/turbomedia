@@ -237,6 +237,14 @@ void test_ice_integration_credentials(void) {
     /* Set remote credentials */
     result = ice_integration_set_remote_credentials(g_test_ctx.ice_a, "test_ufrag", "test_password");
     check_equal(result, 0);
+    /* This integration has no generation restart operation. A changed
+     * credential pair cannot silently replace the active generation. */
+    check_equal(ice_integration_set_remote_credentials(g_test_ctx.ice_a,
+        "other_ufrag", "other_password"), ICE_AGENT_ERROR_GENERATION);
+    check_equal(ice_integration_set_remote_credentials(g_test_ctx.ice_a,
+        "test_ufrag", "test_password"), 0);
+    check_equal(ice_integration_set_remote_credentials(g_test_ctx.ice_a,
+        NULL, NULL), -1);
 }
 
 void test_ice_integration_gathering(void) {
@@ -300,20 +308,21 @@ void test_ice_integration_add_remote_candidate(void) {
     /* Setup */
     test_ice_integration_create();
     
-    /* Add remote candidate */
-    const char *candidate = "candidate:1 1 UDP 2130706431 192.168.1.100 54321 typ host";
-    int result = ice_integration_add_remote_candidate(g_test_ctx.ice_a, candidate);
-    
-    /* Should succeed (even if not connected yet) */
-    check_equal(result, 0);
-}
+    check_equal(ice_integration_set_remote_credentials(g_test_ctx.ice_a,
+        "test_ufrag", "test_password"), 0);
+    /* Reject explicit stale generation and malformed input through the
+     * actual upstream admission path, not a second candidate parser. */
+    check_equal(ice_integration_add_remote_candidate(g_test_ctx.ice_a,
+        "candidate:1 1 UDP 2130706431 192.168.1.100 54321 typ host ufrag stale"),
+        ICE_AGENT_ERROR_GENERATION);
+    check_equal(ice_integration_add_remote_candidate(g_test_ctx.ice_a,
+        "candidate:1 1 UDP 2130706431 192.168.1.100 65536 typ host"), -3);
 
-void test_ice_integration_end_of_candidates(void) {
-    /* Setup */
-    test_ice_integration_create();
-    
-    /* Signal end of candidates (should not crash) */
-    ice_integration_end_of_candidates(g_test_ctx.ice_a);
+    const char *candidate =
+        "candidate:1 1 UDP 2130706431 192.168.1.100 54321 typ host ufrag test_ufrag";
+    check_equal(ice_integration_add_remote_candidate(g_test_ctx.ice_a, candidate), 0);
+    check_equal(ice_integration_end_of_candidates(g_test_ctx.ice_a), 0);
+    check_equal(ice_integration_end_of_candidates(NULL), -1);
 }
 
 void test_ice_integration_with_stun(void) {
@@ -367,7 +376,6 @@ spec("test_ice_integration") {
   it("test_ice_integration_timeout") { test_ice_integration_timeout(); };
   it("test_ice_integration_reconnect") { test_ice_integration_reconnect(); };
   it("test_ice_integration_add_remote_candidate") { test_ice_integration_add_remote_candidate(); };
-  it("test_ice_integration_end_of_candidates") { test_ice_integration_end_of_candidates(); };
     /* Skip STUN test by default - it requires network and proper async cleanup */
     /* STUN-backed integration test remains disabled in this suite. */
 }

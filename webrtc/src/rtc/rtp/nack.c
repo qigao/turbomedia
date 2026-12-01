@@ -443,14 +443,22 @@ int nack_build_rtcp(uint32_t sender_ssrc, uint32_t media_ssrc, const uint16_t *s
 
 int nack_parse_rtcp(const uint8_t *buffer, size_t len, uint32_t *sender_ssrc, uint32_t *media_ssrc,
                     uint16_t *seq_nums, int *count, int max_count) {
-  if (!buffer || len < 12 || !sender_ssrc || !media_ssrc || !seq_nums || !count) {
+  if (!buffer || len < 16u || !sender_ssrc || !media_ssrc || !seq_nums ||
+      !count || max_count <= 0)
     return -1;
-  }
 
   /* Verify RTCP header */
   if ((buffer[0] & 0xC0) != 0x80) return -1; /* Version must be 2 */
   if (buffer[1] != 205) return -1;           /* PT must be 205 (RTPFB) */
   if ((buffer[0] & 0x1F) != 1) return -1;    /* FMT must be 1 (Generic NACK) */
+  const size_t declared = (((size_t)buffer[2] << 8u) + buffer[3] + 1u) * 4u;
+  if (declared != len) return -1;
+  if (buffer[0] & 0x20u) {
+    const size_t padding = buffer[len - 1u];
+    if (!padding || padding > len - 12u) return -1;
+    len -= padding;
+  }
+  if (len < 16u || (len - 12u) % 4u != 0) return -1;
 
   /* Parse SSRCs */
   *sender_ssrc = ((uint32_t)buffer[4] << 24) | ((uint32_t)buffer[5] << 16) |

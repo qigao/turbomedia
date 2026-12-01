@@ -108,7 +108,7 @@ typedef struct {
     int local_candidate_count;
     int local_candidate_capacity;
     uint64_t resource_version;
-    int owns_node_session;
+    sfu_node_media_resource_kind_t resource_kind;
     int published_track_registration_failed;
     char auto_published_track_ids[TURBO_MEDIA_MAX_TRACKS]
                                  [TURBO_TRACK_ID_MAX];
@@ -134,6 +134,7 @@ typedef struct sfu_node_webrtc_command_s {
     const char *room_id;
     const char *participant_id;
     const char *session_id;
+    sfu_node_media_resource_kind_t resource_kind;
     const char *text;
     size_t text_len;
     uint64_t expected_version;
@@ -185,11 +186,13 @@ static int create_webrtc_session_impl(sfu_node_app_server_t *server,
 static int create_owned_media_session_impl(sfu_node_app_server_t *server,
                                            const char *room_id,
                                            const char *participant_id,
-                                           const char *session_id);
+                                           const char *session_id,
+                                           sfu_node_media_resource_kind_t kind);
 static int remove_webrtc_session_impl(sfu_node_app_server_t *server,
                                       const char *room_id,
+                                      const char *session_id,
                                       const char *participant_id,
-                                      const char *session_id);
+                                      sfu_node_media_resource_kind_t kind);
 static int disconnect_media_participant_impl(
     sfu_node_app_server_t *server, const char *room_id,
     const char *participant_id);
@@ -203,9 +206,23 @@ static int add_remote_ice_candidate_impl(sfu_node_app_server_t *server,
                                          const char *candidate);
 static int apply_remote_ice_sdpfrag_impl(
     sfu_node_app_server_t *server, const char *room_id, const char *participant_id,
-    const char *session_id, uint64_t expected_version, const char *sdpfrag,
+    const char *session_id, sfu_node_media_resource_kind_t kind,
+    uint64_t expected_version, const char *sdpfrag,
     size_t sdpfrag_len, char *local_sdpfrag_out,
     size_t local_sdpfrag_capacity, uint64_t *version_out);
+
+static int media_resource_kind_valid(sfu_node_media_resource_kind_t kind) {
+    return kind == SFU_NODE_MEDIA_RESOURCE_WHIP ||
+           kind == SFU_NODE_MEDIA_RESOURCE_WHEP;
+}
+
+/* HTTP identity is the full room/participant/session/kind tuple. The
+ * caller holds the server lock and performs the mutation on its owner. */
+static int media_resource_matches(const sfu_node_webrtc_session_t *session,
+    const char *participant_id, sfu_node_media_resource_kind_t kind) {
+    return session && session->resource_kind == kind &&
+        strcmp(session->participant_id, participant_id) == 0;
+}
 
 static void copy_string(char *dest, size_t dest_size, const char *src) {
     if (!dest || dest_size == 0) {
@@ -1160,7 +1177,7 @@ static void destroy_webrtc_session(sfu_node_app_server_t *server,
                                                          session->participant_id, NULL, NULL);
         turbo_sfu_node_bind_session_pc(server->node, session->room_id, session->participant_id,
                                        session->session_id, NULL);
-        if (session->owns_node_session) {
+        if (session->resource_kind != SFU_NODE_MEDIA_RESOURCE_NONE) {
             turbo_sfu_node_remove_session(
                 server->node, session->room_id, session->session_id);
             /* Core retirement removes every published stream of this
@@ -1365,12 +1382,12 @@ static void sfu_node_webrtc_thread(void *arg) {
                 case SFU_NODE_WEBRTC_COMMAND_CREATE_OWNED:
                     command->result = create_owned_media_session_impl(
                         server, command->room_id, command->participant_id,
-                        command->session_id);
+                        command->session_id, command->resource_kind);
                     break;
                 case SFU_NODE_WEBRTC_COMMAND_REMOVE:
                     command->result = remove_webrtc_session_impl(
-                        server, command->room_id, command->participant_id,
-                        command->session_id);
+                        server, command->room_id, command->session_id,
+                        command->participant_id, command->resource_kind);
                     break;
                 case SFU_NODE_WEBRTC_COMMAND_DISCONNECT_MEDIA_PARTICIPANT:
                     command->result = disconnect_media_participant_impl(
@@ -1389,8 +1406,8 @@ static void sfu_node_webrtc_thread(void *arg) {
                 case SFU_NODE_WEBRTC_COMMAND_APPLY_SDPFRAG:
                     command->result = apply_remote_ice_sdpfrag_impl(
                         server, command->room_id, command->participant_id,
-                        command->session_id, command->expected_version,
-                        command->text, command->text_len, command->output,
+                        command->session_id, command->resource_kind,
+                        command->expected_version, command->text, command->text_len, command->output,
                         command->output_capacity, command->version_out);
                     break;
                 case SFU_NODE_WEBRTC_COMMAND_CLEAR:
@@ -1969,7 +1986,8 @@ static int create_webrtc_session_impl(sfu_node_app_server_t *server,
 
     if (apply_desired_subscriptions_for_participant(
             server, room_id, participant_id) != 0) {
-        remove_webrtc_session_impl(server, room_id, NULL, session_id);
+        remove_webrtc_session_impl(server, room_id, session_id,
+                                   NULL, SFU_NODE_MEDIA_RESOURCE_NONE);
         return -1;
     }
 
@@ -1996,10 +2014,11 @@ int sfu_node_app_server_create_webrtc_session(sfu_node_app_server_t *server,
 
 static int create_owned_media_session_impl(
     sfu_node_app_server_t *server, const char *room_id, const char *participant_id,
-    const char *session_id) {
+    const char *session_id, sfu_node_media_resource_kind_t kind) {
     sfu_node_webrtc_session_t *session;
 
-    if (!server || !server->node || !room_id || !participant_id || !session_id) {
+    if (!server || !server->node || !room_id || !participant_id || !session_id ||
+        !media_resource_kind_valid(kind)) {
         return -1;
     }
     if (turbo_sfu_node_add_session(
@@ -2016,36 +2035,39 @@ static int create_owned_media_session_impl(
     session = find_webrtc_session_locked(server, room_id, session_id);
     if (!session) {
         sync_mutex_unlock(&server->mutex);
-        remove_webrtc_session_impl(server, room_id, NULL, session_id);
+        remove_webrtc_session_impl(server, room_id, session_id,
+                                   NULL, SFU_NODE_MEDIA_RESOURCE_NONE);
         turbo_sfu_node_remove_session(server->node, room_id, session_id);
         return -1;
     }
-    session->owns_node_session = 1;
+    session->resource_kind = kind;
     sync_mutex_unlock(&server->mutex);
     return 0;
 }
 
 int sfu_node_app_server_create_owned_media_session(
     sfu_node_app_server_t *server, const char *room_id, const char *participant_id,
-    const char *session_id) {
+    const char *session_id, sfu_node_media_resource_kind_t kind) {
     sfu_node_webrtc_command_t command = {
         .type = SFU_NODE_WEBRTC_COMMAND_CREATE_OWNED,
         .room_id = room_id,
         .participant_id = participant_id,
-        .session_id = session_id
+        .session_id = session_id,
+        .resource_kind = kind
     };
 
     if (server && server->webrtc_thread_started) {
         return submit_webrtc_command(server, &command);
     }
     return create_owned_media_session_impl(
-        server, room_id, participant_id, session_id);
+        server, room_id, participant_id, session_id, kind);
 }
 
 static int remove_webrtc_session_impl(sfu_node_app_server_t *server,
                                       const char *room_id,
+                                      const char *session_id,
                                       const char *participant_id,
-                                      const char *session_id) {
+                                      sfu_node_media_resource_kind_t kind) {
     int i;
 
     if (!server || !room_id || !session_id) {
@@ -2057,11 +2079,8 @@ static int remove_webrtc_session_impl(sfu_node_app_server_t *server,
         sfu_node_webrtc_session_t *session = server->webrtc_sessions[i];
         if (strcmp(session->room_id, room_id) == 0 &&
             strcmp(session->session_id, session_id) == 0) {
-            /* HTTP media resources are owned sessions, identified by the
-               complete room/participant/session key on the media owner. */
-            if (participant_id &&
-                (!session->owns_node_session ||
-                 strcmp(session->participant_id, participant_id) != 0)) {
+            if (kind != SFU_NODE_MEDIA_RESOURCE_NONE &&
+                !media_resource_matches(session, participant_id, kind)) {
                 sync_mutex_unlock(&server->mutex);
                 return SFU_NODE_MEDIA_SESSION_NOT_FOUND;
             }
@@ -2077,7 +2096,7 @@ static int remove_webrtc_session_impl(sfu_node_app_server_t *server,
         }
     }
     sync_mutex_unlock(&server->mutex);
-    return participant_id ? SFU_NODE_MEDIA_SESSION_NOT_FOUND : -1;
+    return kind == SFU_NODE_MEDIA_RESOURCE_NONE ? -1 : SFU_NODE_MEDIA_SESSION_NOT_FOUND;
 }
 
 int sfu_node_app_server_remove_webrtc_session(sfu_node_app_server_t *server,
@@ -2092,7 +2111,8 @@ int sfu_node_app_server_remove_webrtc_session(sfu_node_app_server_t *server,
     if (server && server->webrtc_thread_started) {
         return submit_webrtc_command(server, &command);
     }
-    return remove_webrtc_session_impl(server, room_id, NULL, session_id);
+    return remove_webrtc_session_impl(server, room_id, session_id,
+                                   NULL, SFU_NODE_MEDIA_RESOURCE_NONE);
 }
 
 static int disconnect_media_participant_impl(
@@ -2109,7 +2129,7 @@ static int disconnect_media_participant_impl(
         sfu_node_webrtc_session_t *session = server->webrtc_sessions[i];
         if (strcmp(session->room_id, room_id) == 0 &&
             strcmp(session->participant_id, participant_id) == 0) {
-            if (!session->owns_node_session) {
+            if (session->resource_kind == SFU_NODE_MEDIA_RESOURCE_NONE) {
                 sync_mutex_unlock(&server->mutex);
                 return -1;
             }
@@ -2308,15 +2328,16 @@ char *sfu_node_app_server_copy_local_answer(sfu_node_app_server_t *server,
 
 int sfu_node_app_server_get_media_session_version(
     sfu_node_app_server_t *server, const char *room_id, const char *participant_id,
-    const char *session_id, uint64_t *version_out) {
+    const char *session_id, sfu_node_media_resource_kind_t kind, uint64_t *version_out) {
     sfu_node_webrtc_session_t *session;
 
-    if (!server || !room_id || !participant_id || !session_id || !version_out) {
+    if (!server || !room_id || !participant_id || !session_id || !version_out ||
+        !media_resource_kind_valid(kind)) {
         return -1;
     }
     sync_mutex_lock(&server->mutex);
     session = find_webrtc_session_locked(server, room_id, session_id);
-    if (!session || strcmp(session->participant_id, participant_id) != 0) {
+    if (!media_resource_matches(session, participant_id, kind)) {
         sync_mutex_unlock(&server->mutex);
         return SFU_NODE_MEDIA_SESSION_NOT_FOUND;
     }
@@ -2329,20 +2350,21 @@ int sfu_node_app_server_get_media_session_version(
 
 static int apply_remote_ice_sdpfrag_impl(
     sfu_node_app_server_t *server, const char *room_id, const char *participant_id,
-    const char *session_id, uint64_t expected_version, const char *sdpfrag,
+    const char *session_id, sfu_node_media_resource_kind_t kind,
+    uint64_t expected_version, const char *sdpfrag,
     size_t sdpfrag_len, char *local_sdpfrag_out,
     size_t local_sdpfrag_capacity, uint64_t *version_out) {
     sfu_node_webrtc_session_t *session;
     int result;
 
     if (!server || !room_id || !participant_id || !session_id || !sdpfrag ||
-        sdpfrag_len == 0 || !version_out) {
+        sdpfrag_len == 0 || !version_out || !local_sdpfrag_out ||
+        !local_sdpfrag_capacity || !media_resource_kind_valid(kind)) {
         return -1;
     }
     sync_mutex_lock(&server->mutex);
     session = find_webrtc_session_locked(server, room_id, session_id);
-    if (!session || !session->pc ||
-        strcmp(session->participant_id, participant_id) != 0) {
+    if (!media_resource_matches(session, participant_id, kind) || !session->pc) {
         sync_mutex_unlock(&server->mutex);
         return SFU_NODE_MEDIA_SESSION_NOT_FOUND;
     }
@@ -2352,30 +2374,51 @@ static int apply_remote_ice_sdpfrag_impl(
         sync_mutex_unlock(&server->mutex);
         return SFU_NODE_MEDIA_SESSION_PRECONDITION_FAILED;
     }
+    if (session->state == TURBO_PEER_STATE_CLOSED ||
+        session->state == TURBO_PEER_STATE_FAILED) {
+        sync_mutex_unlock(&session->mutex);
+        sync_mutex_unlock(&server->mutex);
+        return SFU_NODE_MEDIA_SESSION_TERMINAL;
+    }
     sync_mutex_unlock(&session->mutex);
 
-    result = turbo_peer_connection_apply_remote_ice_sdpfrag(
-        session->pc, sdpfrag, sdpfrag_len);
-    if (result < 0) {
+    /* Restart retains local candidate storage and credential lengths.
+     * An insufficient answer buffer must not change the ICE generation. */
+    if (expected_version == UINT64_MAX ||
+        turbo_peer_connection_create_local_ice_sdpfrag(session->pc,
+            local_sdpfrag_out, local_sdpfrag_capacity) < 0) {
         sync_mutex_unlock(&server->mutex);
         return -1;
     }
-    if (result > 0) {
-        if (!local_sdpfrag_out || local_sdpfrag_capacity == 0 ||
-            turbo_peer_connection_create_local_ice_sdpfrag(
-                session->pc, local_sdpfrag_out,
-                local_sdpfrag_capacity) < 0) {
-            sync_mutex_unlock(&server->mutex);
-            return -1;
-        }
-        sync_mutex_lock(&session->mutex);
-        session->resource_version++;
-        *version_out = session->resource_version;
-        sync_mutex_unlock(&session->mutex);
-    } else {
-        sync_mutex_lock(&session->mutex);
-        *version_out = session->resource_version;
-        sync_mutex_unlock(&session->mutex);
+    local_sdpfrag_out[0] = '\0';
+    result = turbo_peer_connection_apply_remote_ice_sdpfrag(
+        session->pc, sdpfrag, sdpfrag_len);
+    if (result == TURBO_ICE_SDPFRAG_REJECTED) {
+        sync_mutex_unlock(&server->mutex);
+        return -1;
+    }
+    if (result == TURBO_ICE_SDPFRAG_TERMINAL) {
+        /* A terminal peer cannot retain a usable HTTP resource. Retire
+         * this exact owned session on the same SFU owner, not just its
+         * cached state. No rollback or recreation. */
+        sync_mutex_unlock(&server->mutex);
+        (void)remove_webrtc_session_impl(server, room_id, session_id,
+                                        participant_id, kind);
+        return SFU_NODE_MEDIA_SESSION_TERMINAL;
+    }
+    sync_mutex_lock(&session->mutex);
+    if (result > 0) ++session->resource_version;
+    *version_out = session->resource_version;
+    sync_mutex_unlock(&session->mutex);
+    /* The generation is already committed. Never leave the old ETag
+     * valid just because serialization of the new answer fails. */
+    if (result > 0 && turbo_peer_connection_create_local_ice_sdpfrag(
+            session->pc, local_sdpfrag_out, local_sdpfrag_capacity) < 0) {
+        local_sdpfrag_out[0] = '\0';
+        sync_mutex_unlock(&server->mutex);
+        (void)remove_webrtc_session_impl(server, room_id, session_id,
+                                        participant_id, kind);
+        return SFU_NODE_MEDIA_SESSION_TERMINAL;
     }
     sync_mutex_unlock(&server->mutex);
     return result;
@@ -2383,7 +2426,8 @@ static int apply_remote_ice_sdpfrag_impl(
 
 int sfu_node_app_server_apply_remote_ice_sdpfrag(
     sfu_node_app_server_t *server, const char *room_id, const char *participant_id,
-    const char *session_id, uint64_t expected_version, const char *sdpfrag,
+    const char *session_id, sfu_node_media_resource_kind_t kind,
+    uint64_t expected_version, const char *sdpfrag,
     size_t sdpfrag_len, char *local_sdpfrag_out,
     size_t local_sdpfrag_capacity, uint64_t *version_out) {
     sfu_node_webrtc_command_t command = {
@@ -2391,6 +2435,7 @@ int sfu_node_app_server_apply_remote_ice_sdpfrag(
         .room_id = room_id,
         .participant_id = participant_id,
         .session_id = session_id,
+        .resource_kind = kind,
         .text = sdpfrag,
         .text_len = sdpfrag_len,
         .expected_version = expected_version,
@@ -2403,24 +2448,29 @@ int sfu_node_app_server_apply_remote_ice_sdpfrag(
         return submit_webrtc_command(server, &command);
     }
     return apply_remote_ice_sdpfrag_impl(
-        server, room_id, participant_id, session_id, expected_version,
+        server, room_id, participant_id, session_id, kind, expected_version,
         sdpfrag, sdpfrag_len, local_sdpfrag_out,
         local_sdpfrag_capacity, version_out);
 }
 
 int sfu_node_app_server_remove_media_session(
     sfu_node_app_server_t *server, const char *room_id, const char *participant_id,
-    const char *session_id) {
-    if (!server || !room_id || !participant_id || !session_id) return -1;
+    const char *session_id, sfu_node_media_resource_kind_t kind) {
+    if (!server || !room_id || !participant_id || !session_id ||
+        !media_resource_kind_valid(kind)) return -1;
+
+    /* Carry authorization identity into the same owner command that
+     * removes the resource, not a lookup followed by unscoped removal. */
     sfu_node_webrtc_command_t command = {
         .type = SFU_NODE_WEBRTC_COMMAND_REMOVE,
         .room_id = room_id,
         .participant_id = participant_id,
-        .session_id = session_id
+        .session_id = session_id,
+        .resource_kind = kind
     };
     if (server->webrtc_thread_started)
         return submit_webrtc_command(server, &command);
-    return remove_webrtc_session_impl(server, room_id, participant_id, session_id);
+    return remove_webrtc_session_impl(server, room_id, session_id, participant_id, kind);
 }
 
 int sfu_node_app_server_register_published_track(sfu_node_app_server_t *server,

@@ -134,7 +134,27 @@ void test_nack_parse_rtcp(void) {
   check_equal((int)(result), (int)(0));
   check_equal((uint32_t)(sender_ssrc), (uint32_t)(0xAAAAAAAA));
   check_equal((uint32_t)(media_ssrc), (uint32_t)(0xBBBBBBBB));
-  check_greater(count, 0);
+  check_equal(count, 3);
+  check_equal(nack_parse_rtcp(buffer, len - 1u, &sender_ssrc, &media_ssrc,
+      seq_nums_in, &count, 16), -1);
+
+  /* Padding bytes are not another PID/BLP entry. */
+  buffer[0] |= 0x20u;
+  const size_t padded_len = len + 4u;
+  const size_t words = padded_len / 4u - 1u;
+  buffer[2] = (uint8_t)(words >> 8u);
+  buffer[3] = (uint8_t)words;
+  memset(buffer + len, 0xff, 4);
+  buffer[padded_len - 1u] = 4u;
+  check_equal(nack_parse_rtcp(buffer, padded_len, &sender_ssrc, &media_ssrc,
+      seq_nums_in, &count, 16), 0);
+  check_equal(count, 3);
+  check_equal(seq_nums_in[0], 200);
+  check_equal(seq_nums_in[1], 201);
+  check_equal(seq_nums_in[2], 202);
+  buffer[padded_len - 1u] = 0;
+  check_equal(nack_parse_rtcp(buffer, padded_len, &sender_ssrc, &media_ssrc,
+      seq_nums_in, &count, 16), -1);
 }
 
 spec("test_nack") {

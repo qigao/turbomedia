@@ -75,6 +75,10 @@ typedef struct {
                          size_t *answer_sdp_length);
     int (*add_ice_candidate)(turbo_media_webrtc_backend_peer_t *peer,
                              const char *candidate);
+    /* Same result contract as session_apply_ice_sdpfrag. */
+    int (*apply_ice_sdpfrag)(turbo_media_webrtc_backend_peer_t *peer,
+        const char *fragment, size_t fragment_len, char *answer,
+        size_t answer_capacity);
     int (*start_track)(turbo_media_webrtc_backend_track_t *track);
     /* Synchronous borrow of the player's private queued copy. The backend
      * maps its source primary PT to the negotiated outbound PT in place.

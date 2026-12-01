@@ -4,6 +4,7 @@
 
 #include "turbo_rtsp_sdp.h"
 #include "turbo_rtsp_rtp.h"
+#include <turbo_rtcp_cname.h>
 #include "core/uuid.h"
 #include <core/clock.h>
 #include <core/error_codes.h>
@@ -380,7 +381,7 @@ static int turbo_media_rtsp_adapter_send_media(
     uint8_t report[128];
     const int sr_len = turbo_rtsp_rtcp_write_sender_report(report, sizeof(report), &sr, NULL, 0);
     if (sr_len < 0) return TURBO_MEDIA_ERR_INVALID;
-    const int sdes_len = turbo_rtsp_rtcp_write_sdes_cname(
+    const int sdes_len = rtcp_sdes_write_cname(
         report + sr_len, sizeof(report) - (size_t)sr_len,
         rtp.ssrc, binding->cname, strlen(binding->cname));
     if (sdes_len < 0) return TURBO_MEDIA_ERR_INVALID;

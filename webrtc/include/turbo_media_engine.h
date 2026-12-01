@@ -163,7 +163,7 @@ typedef struct {
 
   /* Quality metrics */
   uint32_t jitter_ms;
-  uint32_t rtt_ms;
+  uint32_t rtt_ms;       /* Fresh sender-side correlated SR/RR RTT; zero unavailable */
   uint32_t bitrate_bps; /* Current bitrate */
   float fraction_lost;  /* 0.0 - 1.0 */
 } turbo_media_stats_t;
@@ -212,6 +212,12 @@ typedef void (*turbo_media_rtp_packet_cb)(turbo_media_track_t *track, const uint
 typedef void (*turbo_media_sender_report_cb)(turbo_media_track_t *track,
     uint32_t ssrc, uint64_t ntp_timestamp, uint32_t rtp_timestamp, void *user_data);
 
+/* Authenticated RTCP SDES CNAME associated with a known receive SSRC.
+ * The byte string is borrowed for this callback only. SDP CNAME is not
+ * substituted for missing wire SDES. */
+typedef void (*turbo_media_cname_cb)(turbo_media_track_t *track, uint32_t ssrc,
+    const char *cname, size_t cname_len, void *user_data);
+
 /* =============================================================================
  * Context Functions
  * ============================================================================= */
@@ -230,8 +236,12 @@ TURBO_MEDIA_API turbo_media_context_t *turbo_media_create(turbo_dc_peer_t *peer,
 
 /**
  * Destroy media context and all tracks, and detach it from the DataChannel peer.
+ * External control owner only; serialize retirement and keep the peer alive.
+ * Returns 0 after destruction (or NULL), -1 if retirement cannot be acquired.
+ * A rejected call does not destroy the context or detach its transport.
+ * Synchronous PeerConnection notifications borrow this context until return.
  */
-TURBO_MEDIA_API void turbo_media_destroy(turbo_media_context_t *ctx);
+TURBO_MEDIA_API int turbo_media_destroy(turbo_media_context_t *ctx);
 
 /**
  * Get user data from context
@@ -248,10 +258,22 @@ TURBO_MEDIA_API void *turbo_media_get_user_data(turbo_media_context_t *ctx);
  */
 TURBO_MEDIA_API int turbo_media_setup_srtp(turbo_media_context_t *ctx);
 
+/* Fresh authenticated selected ICE path RTT, in milliseconds. Separate
+ * from sender-side RTCP RTT in track statistics. All output pointers
+ * required; 0 on success, -1 if unavailable, untouched on failure.
+ * No network I/O; uses the owning PeerConnection's published snapshot. */
+TURBO_MEDIA_API int turbo_media_get_path_rtt(const turbo_media_context_t *ctx,
+    uint32_t *rtt_ms, uint32_t *age_ms, uint64_t *generation);
+
 /**
  * Process media timers (call periodically from event loop)
  *
- * Handles RTCP sending, jitter buffer playout, etc.
+ * Handles RTCP sending, jitter buffer playout, etc. The entire timer
+ * pass runs synchronously on the same DataChannel owner as packet ingress.
+ * Decoded frame callbacks run on that owner before the call returns.
+ * Nested timer passes during an active timer, receive or send operation
+ * return 0 without running playout or feedback. Do not synchronously retire
+ * resources from callbacks or hold application locks needed by them.
  *
  * @param ctx       Media context
  * @return          Time until next timer in ms, or 0 if none
@@ -263,6 +285,10 @@ TURBO_MEDIA_API int turbo_media_handle_timers(turbo_media_context_t *ctx);
  *
  * Called when media data is received from network. The context must have
  * completed turbo_media_setup_srtp(); unauthenticated packets are rejected.
+ * The packet is borrowed until return; direct feed and network ingress run
+ * on the same DataChannel owner and dispatch receive callbacks there.
+ * Same-context recursive ingress from a receive callback is rejected before
+ * authentication, without consuming the new packet's replay state.
  *
  * @param ctx       Media context
  * @param data      Packet data
@@ -272,12 +298,18 @@ TURBO_MEDIA_API int turbo_media_handle_timers(turbo_media_context_t *ctx);
 TURBO_MEDIA_API int turbo_media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size_t len);
 
 /**
- * Get the number of tracks currently attached to a media context.
+ * Synchronous registry count on the media owner. Returns -1 when a live
+ * context cannot admit the query, or zero for a NULL context.
  */
 TURBO_MEDIA_API int turbo_media_get_track_count(turbo_media_context_t *ctx);
 
+/* Stable local synchronization-group identity for this context, borrowed
+ * until context destruction. All SDP and periodic RTCP reports use it. */
+TURBO_MEDIA_API const char *turbo_media_get_cname(const turbo_media_context_t *ctx);
+
 /**
- * Get a track by index from a media context.
+ * Get a borrowed track by index on the media owner. The external control
+ * owner keeps registry lifetime stable while the handle is used.
  */
 TURBO_MEDIA_API turbo_media_track_t *turbo_media_get_track(turbo_media_context_t *ctx, int index);
 
@@ -286,7 +318,10 @@ TURBO_MEDIA_API turbo_media_track_t *turbo_media_get_track(turbo_media_context_t
  * ============================================================================= */
 
 /**
- * Add media track
+ * Add media track on the media owner, including allocation and SRTP readiness.
+ * The external control owner serializes additions, negotiation and retirement.
+ * Calls from the DataChannel owner or a callback borrowing this context
+ * return NULL without publishing a track. Internal SDP preparation is separate.
  *
  * @param ctx       Media context
  * @param config    Track configuration
@@ -321,13 +356,24 @@ TURBO_MEDIA_API turbo_media_track_t *turbo_media_add_video_track(turbo_media_con
 #endif
 
 /**
- * Remove media track
+ * Remove media track and retire its resources after admitted runtime work
+ * drains. The application serializes registry/lifecycle changes on its
+ * external control owner (not a media or transport callback). Stop initiating
+ * work with borrowed track handles before removal; handles do not retain
+ * lifetime after removal returns. Never synchronously retire from a callback
+ * of an admitted operation. DataChannel-owner, borrowed notification and
+ * already-retiring calls return -1 without transferring ownership.
+ * Returns 0 on removal.
  */
-TURBO_MEDIA_API void turbo_media_remove_track(turbo_media_track_t *track);
+TURBO_MEDIA_API int turbo_media_remove_track(turbo_media_track_t *track);
 
 #if defined(TURBO_MEDIA_PRODUCT_CLIENT)
 /**
- * Set capture source for track
+ * Set capture source on an IDLE or STOPPED send track, on the external
+ * control owner. The device type must match the track type. Active device
+ * replacement is not supported; stop the track first. A failed replacement
+ * returns an error and leaves no capture device. Never call from a media
+ * or transport callback.
  *
  * @param track     Media track
  * @param config    Capture configuration
@@ -343,7 +389,11 @@ TURBO_MEDIA_API int turbo_media_track_set_capture(turbo_media_track_t *track,
  * The track keeps a borrowed ASR pointer and does not destroy it. The formats
  * must match. Attach and detach are control-plane operations allowed only
  * while the track is IDLE or STOPPED. ASR rejection never interrupts the
- * WebRTC send path.
+ * WebRTC send path. A synchronous provider callback from the capture write
+ * borrows the media context until return; Stop, Remove and Destroy return
+ * -1 rather than waiting for that same capture lease. Schedule retirement
+ * on the external control owner after returning. Asynchronous provider
+ * callbacks retain the provider's own lifecycle/serialization contract.
  */
 TURBO_MEDIA_API int turbo_media_track_attach_asr(turbo_media_track_t *track, turbo_asr_t *asr);
 TURBO_MEDIA_API int turbo_media_track_detach_asr(turbo_media_track_t *track, turbo_asr_t *asr);
@@ -351,7 +401,8 @@ TURBO_MEDIA_API int turbo_media_track_detach_asr(turbo_media_track_t *track, tur
 /**
  * Attach real-time voice activity and voiceprint analysis to microphone PCM.
  * The track borrows both handles. Attach/detach is allowed only while the
- * track is IDLE or STOPPED and exact PCM formats must match.
+ * track is IDLE or STOPPED and exact PCM formats must match. The same
+ * capture-write borrowing contract as ASR applies to synchronous callbacks.
  */
 TURBO_MEDIA_API int turbo_media_track_attach_voice_detector(turbo_media_track_t *track,
                                                       turbo_voice_detector_t *detector);
@@ -363,7 +414,10 @@ TURBO_MEDIA_API int turbo_media_track_detach_voice_fingerprint(
     turbo_media_track_t *track, turbo_fingerprint_extractor_t *extractor);
 
 /**
- * Set frame callback for received frames
+ * Set frame callback for received frames. Callback/user-data registration
+ * and mutable RTP metadata access use synchronous owner dispatch. Serialize
+ * control changes with retirement; do not hold application locks needed by
+ * owner callbacks. Void setters make no change when admission is closed.
  */
 TURBO_MEDIA_API void turbo_media_track_on_frame(turbo_media_track_t *track, turbo_rtc_media_frame_cb cb);
 
@@ -395,18 +449,35 @@ TURBO_MEDIA_API void turbo_media_track_on_rtp_packet(turbo_media_track_t *track,
                                                turbo_media_rtp_packet_cb cb);
 TURBO_MEDIA_API void turbo_media_track_on_sender_report(turbo_media_track_t *track,
                                                turbo_media_sender_report_cb cb);
+TURBO_MEDIA_API void turbo_media_track_on_cname(turbo_media_track_t *track,
+                                               turbo_media_cname_cb cb);
 
 /**
- * Start media track
+ * Start media track. Codec activation and ACTIVE notification run on the
+ * DataChannel owner. The external control owner starts any attached capture
+ * device before opening its delivery gate; DTLS receive activation never
+ * starts a device. Call explicitly to start capture on a SENDRECV track even
+ * if receive activation already made it ACTIVE. Do not call device start
+ * from the DataChannel owner. A failed codec activation requires Stop
+ * before retrying.
  *
  * @return  0 on success, -1 on error
  */
 TURBO_MEDIA_API int turbo_media_track_start(turbo_media_track_t *track);
 
 /**
- * Stop media track
+ * Stop media track. Closes runtime admission for the context, drains
+ * existing sends, receives and timers, stops owned capture, and releases
+ * codec resources. Same external control-owner contract as remove_track.
+ * Once all work has drained, the external control owner has exclusive
+ * access to release codecs and join the capture producer. STOPPED callbacks
+ * run there while admission remains closed. The stopped track stays
+ * registered with its SSRC and SRTP state retained, but no RTP reception,
+ * RTCP track callbacks, feedback processing or retransmission until Start.
+ * Other tracks resume admission. Returns 0 on stop, -1 when the retirement
+ * gate cannot be acquired (including owner or recursive retirement calls).
  */
-TURBO_MEDIA_API void turbo_media_track_stop(turbo_media_track_t *track);
+TURBO_MEDIA_API int turbo_media_track_stop(turbo_media_track_t *track);
 
 /**
  * Send raw frame (alternative to capture)
@@ -415,6 +486,14 @@ TURBO_MEDIA_API void turbo_media_track_stop(turbo_media_track_t *track);
  * one configured audio frame: sample_rate * frame_size_ms / 1000 samples per
  * channel. Extra or short PCM is rejected rather than truncated/coerced.
  * For video: YUV420 or RGB frame.
+ *
+ * An admitted call keeps resources alive through synchronous transport
+ * handoff. Encoding, RTP sequence/clock, SRTP and history are executed
+ * on the same DataChannel owner as RTCP feedback and receive timers.
+ * Input bytes are borrowed until return. New work is rejected during
+ * retirement; same-context reentrant send from a callback is rejected.
+ * The caller keeps the borrowed track handle alive until admission and
+ * does not hold application locks required by owner callbacks.
  *
  * @param track     Media track
  * @param data      Frame data
@@ -430,7 +509,7 @@ TURBO_MEDIA_API int turbo_media_track_send_frame(turbo_media_track_t *track, con
  *
  * The frame is borrowed for this call. Its format and sample count must match
  * the track's configured PCM input and frame_size_ms. RTP timestamp generation
- * remains owned by the track.
+ * remains owned by the track. Same synchronous owner contract as send_frame.
  */
 TURBO_MEDIA_API int turbo_media_track_send_speech_frame(turbo_media_track_t *track,
                                                   const turbo_speech_audio_frame_t *frame);
@@ -442,7 +521,7 @@ TURBO_MEDIA_API int turbo_media_track_send_speech_frame(turbo_media_track_t *tra
  * a plaintext RTP packet. The helper rewrites it to
  * the local track's send state, applies SRTP
  * when configured, and sends it on
- * the track transport.
+ * the track transport. Same synchronous owner/borrow contract as send_frame.
  *
  * @param track     Active send track
  * that owns the egress RTP/SRTP state
@@ -468,7 +547,9 @@ TURBO_MEDIA_API int turbo_media_track_send_rtp_packet(turbo_media_track_t *track
 TURBO_MEDIA_API void turbo_media_track_request_keyframe(turbo_media_track_t *track);
 
 /**
- * Get track statistics
+ * Get a coherent runtime snapshot on the DataChannel owner. Output is
+ * untouched if admission/dispatch is closed. The caller owns the handle
+ * until the synchronous call returns.
  */
 TURBO_MEDIA_API void turbo_media_track_get_stats(turbo_media_track_t *track, turbo_media_stats_t *stats);
 
@@ -476,6 +557,30 @@ TURBO_MEDIA_API void turbo_media_track_get_stats(turbo_media_track_t *track, tur
  * Get track state
  */
 TURBO_MEDIA_API turbo_media_state_t turbo_media_track_get_state(turbo_media_track_t *track);
+
+/* Synchronous receive-owner observation. True only when the track has
+ * joined an authenticated SR/CNAME playout group. This describes a
+ * packet delivery alignment group, not zero residual or a device
+ * presentation guarantee. */
+TURBO_MEDIA_API int turbo_media_track_playout_synchronized(const turbo_media_track_t *track);
+
+/* Owner-side observation of the clock-aligned packet playout schedule
+ * excluding the shared adaptive network margin, against the latest
+ * authenticated SR mapping in milliseconds (positive = late).
+ * Returns 0 with a measurement or -1 when unavailable; output untouched
+ * on failure. This is not a clock-rate estimate or hardware A/V offset. */
+TURBO_MEDIA_API int turbo_media_track_playout_phase_error_ms(
+    const turbo_media_track_t *track, int64_t *error_ms);
+
+/* Synchronous receive-owner observation: duration-weighted RTP rate relative to nominal
+ * clock in parts per million (positive = faster). Based on authenticated
+ * SR intervals, not packet arrival or a verified physical oscillator.
+ * Invalid intervals or raw magnitudes above 2000 ppm invalidate the
+ * estimate; the next usable pair seeds afresh.
+ * Returns 0 on success, -1 when unavailable; output untouched on failure.
+ * Does not require a CNAME group and never changes delivery deadlines. */
+TURBO_MEDIA_API int turbo_media_track_sender_rate_error_ppm(
+    const turbo_media_track_t *track, double *ppm);
 
 /**
  * Get track type

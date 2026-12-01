@@ -22,7 +22,7 @@ target_include_directories(
   PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(
   turbo_media_rtsp
-  PUBLIC Salts::CNet CHttp::Client CHttp::Server Salts::Core
+  PUBLIC Salts::CNet CHttp::Client CHttp::Server Salts::Core TurboMedia::RTP
   PRIVATE turbo_media_cnet_adapter CHttp::App Salts::Crypto Threads::Threads)
 if(WIN32)
   target_link_libraries(turbo_media_rtsp PRIVATE ws2_32)

@@ -301,13 +301,11 @@ int dcep_send_open(turbo_dc_channel_t *channel) {
         peer->sctp.socket, packet, packet_len, NULL, 0, &spa, sizeof(spa),
         SCTP_SENDV_SPA, 0);
 #else
-    ssize_t sent = usrsctp_sendv(peer->sctp.socket, packet, packet_len,
-                                 NULL, 0, &spa, sizeof(spa),
-                                 SCTP_SENDV_SPA, 0);
+    ssize_t sent = sctp_send_message(peer, packet, packet_len, &spa);
 #endif
 
     TLOG_INFOF("DCEP OPEN send sid={} bytes={} ret={} errno={}",
-              channel->id, packet_len, (int)sent, errno);
+              channel->id, packet_len, (int)sent, sent < 0 ? errno : 0);
 
     if (sent != (ssize_t)packet_len) return -1;
     channel->dcep_sent = 1;
@@ -330,12 +328,11 @@ int dcep_send_ack(turbo_dc_peer_t *peer, uint16_t stream_id) {
         peer->sctp.socket, packet, 1, NULL, 0, &spa, sizeof(spa),
         SCTP_SENDV_SPA, 0);
 #else
-    ssize_t sent = usrsctp_sendv(peer->sctp.socket, packet, 1,
-                                  NULL, 0, &spa, sizeof(spa),
-                                  SCTP_SENDV_SPA, 0);
+    ssize_t sent = sctp_send_message(peer, packet, sizeof(packet), &spa);
 #endif
 
-    TLOG_INFOF("DCEP ACK send sid={} ret={} errno={}", stream_id, (int)sent, errno);
+    TLOG_INFOF("DCEP ACK send sid={} ret={} errno={}",
+              stream_id, (int)sent, sent < 0 ? errno : 0);
 
     return (sent > 0) ? 0 : -1;
 }

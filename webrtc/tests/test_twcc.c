@@ -143,7 +143,7 @@ void test_twcc_receiver_packet_loss(void) {
  * ============================================================================= */
 
 void test_rtcp_parse_twcc(void) {
-  /* Create a minimal valid TWCC RTCP packet */
+  /* A zero-length status run is malformed, not a valid empty feedback. */
   uint8_t buffer[256];
   memset(buffer, 0, sizeof(buffer));
 
@@ -184,9 +184,25 @@ void test_rtcp_parse_twcc(void) {
   rtcp_twcc_t twcc;
   int result = rtcp_parse_twcc(buffer, 24, &twcc);
 
-  /* Parsing may succeed or fail depending on implementation */
-  /* Just verify it doesn't crash */
-  (void)result;
+  check_equal(result, -1);
+
+  /* Five missing packets in one status run. Two alignment bytes follow. */
+  buffer[21] = 5u;
+  check_equal(rtcp_parse_twcc(buffer, 24, &twcc), 0);
+  check_equal(twcc.num_packets, 5);
+  for (int i = 0; i < 5; ++i) check_false(twcc.packets[i].received);
+
+  /* Removing four explicit padding bytes must hide the status run. */
+  buffer[0] |= 0x20u;
+  buffer[23] = 4u;
+  check_equal(rtcp_parse_twcc(buffer, 24, &twcc), -1);
+
+  /* Preserve the complete status run in a properly padded final packet. */
+  buffer[23] = 0;
+  buffer[3] = 6u;
+  buffer[27] = 4u;
+  check_equal(rtcp_parse_twcc(buffer, 28, &twcc), 0);
+  check_equal(twcc.num_packets, 5);
 }
 
 void test_rtcp_twcc_roundtrip_with_deltas_and_loss(void) {
