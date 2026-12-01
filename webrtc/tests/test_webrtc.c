@@ -160,6 +160,17 @@ static int rtc_fake_pump(turbo_media_webrtc_backend_peer_t *peer) {
     return 0;
 }
 
+static int rtc_fake_apply_ice_sdpfrag(turbo_media_webrtc_backend_peer_t *peer,
+    const char *fragment, size_t fragment_len, char *answer, size_t answer_capacity) {
+    (void)peer;
+    (void)fragment;
+    (void)fragment_len;
+    (void)answer;
+    (void)answer_capacity;
+    /* The native fixture exercises actual fragment negotiation. */
+    return -1;
+}
+
 static const turbo_media_webrtc_backend_ops_t rtc_fake_ops = {
     rtc_fake_create,
     rtc_fake_destroy,
@@ -167,6 +178,7 @@ static const turbo_media_webrtc_backend_ops_t rtc_fake_ops = {
     rtc_fake_set_remote_offer,
     rtc_fake_create_answer,
     rtc_fake_add_ice_candidate,
+    rtc_fake_apply_ice_sdpfrag,
     rtc_fake_start_track,
     rtc_fake_send_rtp,
     rtc_fake_pump
@@ -313,7 +325,7 @@ typedef struct {
 } rtc_native_packet_expectation_t;
 
 typedef struct {
-    rtc_native_packet_expectation_t expected[2];
+    rtc_native_packet_expectation_t expected[3];
     unsigned expected_count;
     atomic_uint packets;
     atomic_uint mismatches;
@@ -1367,6 +1379,171 @@ static int rtc_native_wait(turbo_media_webrtc_session_t *session,
         sleep_ms(1);
     } while (monotonic_ms() - start < RTC_NATIVE_TIMEOUT_MS);
     return TURBO_MEDIA_ERR_STATE;
+}
+
+/* A real WHIP publisher and WHEP subscriber of one Runtime generation.
+ * Restart each leg using the session's public ICE fragment operation;
+ * never reconstruct the session, backend, source or subscription. */
+static int rtc_session_restart_wait(turbo_media_webrtc_session_t *whip,
+    turbo_media_webrtc_session_t *whep, turbo_peer_connection_t *publisher,
+    turbo_peer_connection_t *player, rtc_native_capture_t *capture,
+    unsigned packets) {
+    const uint64_t deadline = monotonic_ms() + RTC_NATIVE_TIMEOUT_MS;
+    do {
+        turbo_peer_connection_poll(publisher);
+        turbo_peer_connection_poll(player);
+        if (turbo_media_webrtc_session_pump(whip) != TURBO_MEDIA_OK ||
+            turbo_media_webrtc_session_pump(whep) != TURBO_MEDIA_OK)
+            return -1;
+        if (turbo_media_webrtc_session_state(whip) == TURBO_MEDIA_WEBRTC_PEER_CONNECTED &&
+            turbo_media_webrtc_session_state(whep) == TURBO_MEDIA_WEBRTC_PEER_CONNECTED &&
+            atomic_load_explicit(&capture->state, memory_order_acquire) == TURBO_PEER_STATE_CONNECTED &&
+            atomic_load_explicit(&capture->audio.packets, memory_order_acquire) >= packets)
+            return atomic_load_explicit(&capture->audio.mismatches, memory_order_relaxed) ? -1 : 0;
+        sleep_ms(1);
+    } while (monotonic_ms() < deadline);
+    return -1;
+}
+
+static int rtc_session_restart_offer(turbo_peer_connection_t *client,
+    turbo_media_webrtc_session_t *session, char *offer, char *answer, size_t capacity) {
+    if (turbo_peer_connection_restart_ice(client) != 0) return -1;
+    const int size = turbo_peer_connection_create_local_ice_sdpfrag(client, offer, capacity);
+    if (size <= 0) return -1;
+    char too_small[1] = {0};
+    if (turbo_media_webrtc_session_apply_ice_sdpfrag(session, offer,
+            (size_t)size, too_small, sizeof(too_small)) != TURBO_MEDIA_ERR_INVALID ||
+        turbo_media_webrtc_session_state(session) != TURBO_MEDIA_WEBRTC_PEER_CONNECTED ||
+        turbo_media_webrtc_session_last_error(session) != TURBO_MEDIA_OK)
+        return -1;
+    return turbo_media_webrtc_session_apply_ice_sdpfrag(session, offer,
+        (size_t)size, answer, capacity);
+}
+
+static int rtc_session_restart_send(turbo_media_track_t *track, unsigned index) {
+    const uint32_t ts = 48000u + index * 960u;
+    const uint8_t packet[] = {0x80u, 0xefu, 0u, (uint8_t)(index + 1u),
+        (uint8_t)(ts >> 24u), (uint8_t)(ts >> 16u), (uint8_t)(ts >> 8u), (uint8_t)ts,
+        1u, 2u, 3u, 4u, 0xf8u, 0xffu, 0xfeu};
+    return turbo_media_track_send_rtp_packet(track, packet, sizeof(packet), NULL);
+}
+
+static int rtc_native_qualify_session_restart(void) {
+    static const uint8_t payload[] = {0xf8u, 0xffu, 0xfeu};
+    turbo_media_server_runtime_t *runtime = rtc_test_runtime_create(2u, 2u);
+    turbo_media_webrtc_session_t *whip = NULL, *whep = NULL;
+    rtc_native_capture_t pub_capture = {0}, play_capture = {0};
+    rtc_native_capture_init(&pub_capture);
+    rtc_native_capture_init(&play_capture);
+    play_capture.audio.expected_count = 3u;
+    for (unsigned i = 0; i < 3u; ++i)
+        play_capture.audio.expected[i] = (rtc_native_packet_expectation_t){
+            .payload = payload, .payload_len = sizeof(payload), .timestamp = 48000u + i * 960u,
+            .payload_type = 111u, .marker = 1u};
+    const turbo_peer_callbacks_t callbacks = {.on_state_change = rtc_native_state};
+    turbo_peer_config_t config = {.allow_loopback = 1, .disable_datachannel = 1,
+                                  .user_data = &pub_capture};
+    turbo_peer_connection_t *publisher = turbo_peer_connection_create(&config, &callbacks);
+    config.user_data = &play_capture;
+    turbo_peer_connection_t *player = turbo_peer_connection_create(&config, &callbacks);
+    int result = -1;
+    const char *stage = "initial sessions";
+    char offer[32768], answer[32768];
+    turbo_media_source_key_t key;
+    turbo_media_source_description_t original = {0}, current = {0};
+    turbo_media_track_metadata_t metadata[8];
+    turbo_media_server_stats_t stats = {0};
+    if (!runtime || !publisher || !player) goto done;
+    turbo_media_track_config_t audio = {
+        .type = TURBO_RTC_MEDIA_TRACK_AUDIO, .direction = TURBO_MEDIA_DIRECTION_SENDONLY,
+        .codec = TURBO_CODEC_OPUS,
+        .audio = {.sample_rate = 48000, .channels = 2, .bitrate = 64000, .frame_size_ms = 20}
+    };
+    turbo_media_track_t *send = turbo_peer_connection_add_track_ex(publisher, &audio);
+    audio.direction = TURBO_MEDIA_DIRECTION_RECVONLY;
+    turbo_media_track_t *recv = turbo_peer_connection_add_track_ex(player, &audio);
+    if (!send || !recv) goto done;
+    turbo_media_track_set_user_data(recv, &play_capture.audio);
+    turbo_media_track_on_rtp_packet(recv, rtc_native_rtp);
+    if (turbo_peer_connection_create_offer(publisher, offer, sizeof(offer)) <= 0)
+        goto done;
+    turbo_media_webrtc_session_config_t session_config = {
+        .runtime = runtime, .role = TURBO_MEDIA_WEBRTC_ROLE_PUBLISHER,
+        .resource_path = "/live/restart-session", .remote_offer_sdp = offer, .allow_loopback = 1
+    };
+    if (turbo_media_webrtc_session_create(&session_config, answer, sizeof(answer), NULL, &whip) != TURBO_MEDIA_OK ||
+        turbo_peer_connection_set_remote_description(publisher, "answer", answer) != 0 ||
+        rtc_native_wait(whip, publisher, &pub_capture, 0u) != TURBO_MEDIA_OK ||
+        turbo_media_track_start(send) != 0 ||
+        turbo_peer_connection_create_offer(player, offer, sizeof(offer)) <= 0)
+        goto done;
+    session_config.role = TURBO_MEDIA_WEBRTC_ROLE_PLAYER;
+    session_config.send_queue_capacity = 8u;
+    if (turbo_media_webrtc_session_create(&session_config, answer, sizeof(answer), NULL, &whep) != TURBO_MEDIA_OK ||
+        turbo_peer_connection_set_remote_description(player, "answer", answer) != 0 ||
+        rtc_session_restart_wait(whip, whep, publisher, player, &play_capture, 0u) != 0 ||
+        turbo_media_source_key_init(&key, "default", "live", "restart-session") != TURBO_MEDIA_OK ||
+        turbo_media_server_runtime_describe_source(runtime, &key, metadata, 8u, &original) != TURBO_MEDIA_OK ||
+        rtc_session_restart_send(send, 0u) != 0 ||
+        rtc_session_restart_wait(whip, whep, publisher, player, &play_capture, 1u) != 0)
+        goto done;
+
+    /* Leave the client's restart answer unapplied while a new source
+     * packet is admitted. The same WHEP subscription queues it rather
+     * than trying to send it over an unavailable path. */
+    stage = "WHEP fragment restart and pending delivery";
+    int answer_len = rtc_session_restart_offer(player, whep, offer, answer, sizeof(offer));
+    if (answer_len <= 0 ||
+        turbo_media_webrtc_session_state(whep) != TURBO_MEDIA_WEBRTC_PEER_CONNECTING ||
+        rtc_session_restart_send(send, 1u) != 0) goto done;
+    uint64_t deadline = monotonic_ms() + 2000u;
+    do {
+        turbo_peer_connection_poll(publisher);
+        if (turbo_media_webrtc_session_pump(whip) != TURBO_MEDIA_OK ||
+            turbo_media_webrtc_session_pump(whep) != TURBO_MEDIA_OK ||
+            turbo_media_server_runtime_get_stats(runtime, &stats) != TURBO_MEDIA_OK)
+            goto done;
+        if (stats.frames_published == 2u) break;
+        sleep_ms(1);
+    } while (monotonic_ms() < deadline);
+    if (stats.frames_published != 2u || stats.subscriptions_created != 1u ||
+        stats.subscriptions_removed != 0u ||
+        atomic_load_explicit(&play_capture.audio.packets, memory_order_acquire) != 1u ||
+        turbo_peer_connection_apply_remote_ice_sdpfrag(player, answer, (size_t)answer_len) != 1 ||
+        rtc_session_restart_wait(whip, whep, publisher, player, &play_capture, 2u) != 0)
+        goto done;
+
+    stage = "WHIP fragment restart and source continuity";
+    answer_len = rtc_session_restart_offer(publisher, whip, offer, answer, sizeof(offer));
+    if (answer_len <= 0 ||
+        turbo_media_webrtc_session_state(whip) != TURBO_MEDIA_WEBRTC_PEER_CONNECTING ||
+        turbo_peer_connection_apply_remote_ice_sdpfrag(publisher, answer, (size_t)answer_len) != 1 ||
+        rtc_native_wait(whip, publisher, &pub_capture, 0u) != TURBO_MEDIA_OK ||
+        rtc_session_restart_send(send, 2u) != 0 ||
+        rtc_session_restart_wait(whip, whep, publisher, player, &play_capture, 3u) != 0 ||
+        turbo_media_server_runtime_describe_source(runtime, &key, metadata, 8u, &current) != TURBO_MEDIA_OK ||
+        current.generation != original.generation ||
+        turbo_media_server_runtime_get_stats(runtime, &stats) != TURBO_MEDIA_OK ||
+        stats.frames_published != 3u || stats.source_count != 1u ||
+        stats.sources_removed != 0u || stats.subscriptions_created != 1u ||
+        stats.subscriptions_removed != 0u || stats.subscriptions_failed != 0u ||
+        atomic_load_explicit(&play_capture.audio.packets, memory_order_acquire) != 3u ||
+        atomic_load_explicit(&play_capture.audio.mismatches, memory_order_relaxed) != 0u)
+        goto done;
+    result = 0;
+done:
+    turbo_media_webrtc_session_destroy(whep);
+    turbo_media_webrtc_session_destroy(whip);
+    if (player) turbo_peer_connection_destroy(player);
+    if (publisher) turbo_peer_connection_destroy(publisher);
+    turbo_media_server_runtime_destroy(runtime);
+    if (result != 0)
+        fprintf(stderr, "WHIP/WHEP restart: %s, received=%u mismatches=%u "
+            "published=%llu generation=%u/%u\n", stage,
+            atomic_load_explicit(&play_capture.audio.packets, memory_order_acquire),
+            atomic_load_explicit(&play_capture.audio.mismatches, memory_order_relaxed),
+            (unsigned long long)stats.frames_published, original.generation, current.generation);
+    return result;
 }
 
 /* Prepare the actual publisher transport without claiming a source slot. */
@@ -2461,6 +2638,10 @@ suite("turbo_media_webrtc") {
             check_equal(stats.subscriptions_removed, 5u);
             check_equal(stats.subscriptions_ended, 2u);
             check_equal(stats.subscriptions_failed, 0u);
+        }
+
+        it("retains the WHIP source and WHEP queue across ICE fragment restarts") {
+            check_equal(rtc_native_qualify_session_restart(), 0);
         }
 
         it("retains a pending RTP repair across real ICE restart and path replacement") {

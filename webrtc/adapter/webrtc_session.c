@@ -63,7 +63,7 @@ static int rtc_backend_valid(const turbo_media_webrtc_backend_ops_t *backend) {
     return backend && backend->create && backend->destroy &&
            backend->add_send_track && backend->set_remote_offer &&
            backend->create_answer && backend->add_ice_candidate &&
-           backend->start_track && backend->send_rtp && backend->pump;
+           backend->apply_ice_sdpfrag && backend->start_track && backend->send_rtp && backend->pump;
 }
 
 static int rtc_role_valid(turbo_media_webrtc_role_t role) {
@@ -337,7 +337,8 @@ static void rtc_backend_state(void *user_data, int state_value) {
 
     state = (turbo_media_webrtc_peer_state_t)state_value;
     if (state == TURBO_MEDIA_WEBRTC_PEER_CONNECTED &&
-        session->role == TURBO_MEDIA_WEBRTC_ROLE_PLAYER) {
+        session->role == TURBO_MEDIA_WEBRTC_ROLE_PLAYER &&
+        !session->protocol_session) {
         for (i = 0; i < session->track_count; ++i) {
             if (session->backend->start_track(session->tracks[i].track) != 0) {
                 rc = TURBO_MEDIA_ERR_STATE;
@@ -602,6 +603,30 @@ int turbo_media_webrtc_session_add_ice_candidate(
         return TURBO_MEDIA_ERR_INVALID;
     }
     return TURBO_MEDIA_OK;
+}
+
+int turbo_media_webrtc_session_apply_ice_sdpfrag(
+    turbo_media_webrtc_session_t *session, const char *fragment,
+    size_t fragment_len, char *answer, size_t answer_capacity) {
+    if (!session || session->closing || !session->peer || !fragment ||
+        !fragment_len || !answer || !answer_capacity)
+        return TURBO_MEDIA_ERR_INVALID;
+    if (session->last_error != TURBO_MEDIA_OK) return session->last_error;
+    if (session->state == TURBO_MEDIA_WEBRTC_PEER_FAILED ||
+        session->state == TURBO_MEDIA_WEBRTC_PEER_CLOSED)
+        return TURBO_MEDIA_ERR_STATE;
+    const int rc = session->backend->apply_ice_sdpfrag(session->peer,
+        fragment, fragment_len, answer, answer_capacity);
+    if (rc < 0) {
+        answer[0] = '\0';
+        if (rc == TURBO_MEDIA_ERR_INVALID) return rc;
+        /* The existing peer operation can fail after mutating ICE.
+         * Do not claim rollback or silently recreate the media session. */
+        if (session->last_error == TURBO_MEDIA_OK)
+            session->last_error = TURBO_MEDIA_ERR_STATE;
+        return session->last_error;
+    }
+    return rc;
 }
 
 static int rtc_finish_player(turbo_media_webrtc_session_t *session, int status) {
