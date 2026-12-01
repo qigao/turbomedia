@@ -295,3 +295,21 @@ int rtp_packet_get_extension(const rtp_packet_t *pkt, uint8_t id, uint8_t *data,
   }
   return -1;
 }
+
+int rtp_timestamp_delta(uint32_t timestamp, uint32_t reference, int64_t *ticks) {
+  const uint32_t distance = timestamp - reference;
+  if (!ticks || distance == UINT32_C(0x80000000)) return -1;
+  *ticks = distance <= INT32_MAX ? (int64_t)distance :
+      (int64_t)distance - INT64_C(4294967296);
+  return 0;
+}
+
+int rtp_timestamp_map_ntp(uint32_t timestamp, uint32_t reference,
+    uint64_t reference_ntp, uint32_t clock_rate, uint64_t *ntp) {
+  int64_t ticks;
+  if (!clock_rate || !reference_ntp || !ntp ||
+      rtp_timestamp_delta(timestamp, reference, &ticks) != 0) return -1;
+  const int64_t offset = ticks * INT64_C(4294967296) / clock_rate;
+  *ntp = reference_ntp + (uint64_t)offset;
+  return 0;
+}

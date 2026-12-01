@@ -440,6 +440,13 @@ void test_rtcp_compound_nack(void) {
   check_greater(total_len, 0);
 }
 
+static void count_rtcp_test_packet(int type, const void *data, size_t len, void *context) {
+  (void)type;
+  (void)data;
+  (void)len;
+  ++*(int *)context;
+}
+
 void test_rtcp_compound_pli(void) {
   uint8_t buffer[256];
 
@@ -451,6 +458,114 @@ void test_rtcp_compound_pli(void) {
 
   size_t total_len = rtcp_compound_finish(&compound);
   check_equal((size_t)(total_len), (size_t)(12)); /* Fixed size for PLI */
+  int callbacks = 0;
+  check_equal(rtcp_compound_parse(buffer, total_len, count_rtcp_test_packet, &callbacks), 1);
+  check_equal(callbacks, 1);
+
+  /* A complete common header alone does not establish a valid feedback body. */
+  const uint8_t truncated_pli[] = {0x81, RTCP_PSFB, 0, 1, 0, 0, 0, 1};
+  const uint8_t truncated_fir[] = {0x84, RTCP_PSFB, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0};
+  const uint8_t truncated_rr[] = {0x81, RTCP_RR, 0, 1, 0, 0, 0, 1};
+  const uint8_t truncated_remb[] = {
+    0x8f, RTCP_PSFB, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0,
+    'R', 'E', 'M', 'B', 1, 0, 0, 1
+  };
+  callbacks = 0;
+  check_equal(rtcp_compound_parse(truncated_pli, sizeof(truncated_pli),
+      count_rtcp_test_packet, &callbacks), -1);
+  check_equal(rtcp_compound_parse(truncated_fir, sizeof(truncated_fir),
+      count_rtcp_test_packet, &callbacks), -1);
+  check_equal(rtcp_compound_parse(truncated_rr, sizeof(truncated_rr),
+      count_rtcp_test_packet, &callbacks), -1);
+  check_equal(rtcp_compound_parse(truncated_remb, sizeof(truncated_remb),
+      count_rtcp_test_packet, &callbacks), -1);
+  check_equal(callbacks, 0);
+
+  memcpy(buffer + total_len, truncated_fir, sizeof(truncated_fir));
+  check_equal(rtcp_compound_parse(buffer, total_len + sizeof(truncated_fir),
+      count_rtcp_test_packet, &callbacks), -1);
+  check_equal(rtcp_compound_parse(buffer, total_len + 1u,
+      count_rtcp_test_packet, &callbacks), -1);
+  check_equal(callbacks, 0);
+
+  /* Reject malformed TWCC before dispatching the valid PLI prefix. */
+  uint8_t twcc[] = {
+    0x8f, RTCP_RTPFB, 0, 5, 0, 0, 0, 1, 0, 0, 0, 0,
+    0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 0
+  };
+  memcpy(buffer + total_len, twcc, sizeof(twcc));
+  check_equal(rtcp_compound_parse(buffer, total_len + sizeof(twcc),
+      count_rtcp_test_packet, &callbacks), -1); /* zero-length run */
+  check_equal(callbacks, 0);
+  twcc[20] = 0x20u;
+  twcc[21] = 5u;
+  memcpy(buffer + total_len, twcc, sizeof(twcc));
+  check_equal(rtcp_compound_parse(buffer, total_len + sizeof(twcc),
+      count_rtcp_test_packet, &callbacks), -1); /* five deltas, only two bytes */
+  check_equal(callbacks, 0);
+  twcc[20] = 0;
+  memcpy(buffer + total_len, twcc, sizeof(twcc));
+  check_equal(rtcp_compound_parse(buffer, total_len + sizeof(twcc),
+      count_rtcp_test_packet, &callbacks), 2); /* five missing packets */
+  check_equal(callbacks, 2);
+  callbacks = 0;
+
+  /* A valid first CNAME must not hide a malformed later SDES chunk.
+   * Nor may a missing CNAME alone invalidate a well-formed SDES packet. */
+  uint8_t sdes[] = {
+    0x82, RTCP_SDES, 0, 4,
+    0, 0, 0, 1, 1, 1, 'a', 0,
+    0, 0, 0, 2, 2, 3, 'b', 0
+  };
+  memcpy(buffer + total_len, sdes, sizeof(sdes));
+  check_equal(rtcp_compound_parse(buffer, total_len + sizeof(sdes),
+      count_rtcp_test_packet, &callbacks), -1); /* truncated item */
+  check_equal(callbacks, 0);
+  sdes[17] = 1u;
+  sdes[19] = 1u;
+  memcpy(buffer + total_len, sdes, sizeof(sdes));
+  check_equal(rtcp_compound_parse(buffer, total_len + sizeof(sdes),
+      count_rtcp_test_packet, &callbacks), -1); /* missing END */
+  check_equal(callbacks, 0);
+  sdes[19] = 0u;
+  memcpy(buffer + total_len, sdes, sizeof(sdes));
+  check_equal(rtcp_compound_parse(buffer, total_len + sizeof(sdes),
+      count_rtcp_test_packet, &callbacks), 2); /* two valid chunks */
+  check_equal(callbacks, 2);
+  callbacks = 0;
+
+  /* Valid SDES can contain only NAME, or even zero chunks. */
+  sdes[0] = 0x81u;
+  sdes[3] = 2u;
+  sdes[8] = 2u;
+  memcpy(buffer + total_len, sdes, 12u);
+  check_equal(rtcp_compound_parse(buffer, total_len + 12u,
+      count_rtcp_test_packet, &callbacks), 2);
+  check_equal(callbacks, 2);
+  callbacks = 0;
+  sdes[0] = 0x80u;
+  sdes[3] = 0u;
+  memcpy(buffer + total_len, sdes, 4u);
+  check_equal(rtcp_compound_parse(buffer, total_len + 4u,
+      count_rtcp_test_packet, &callbacks), 2);
+  check_equal(callbacks, 2);
+  callbacks = 0;
+
+  /* The final packet may carry explicit padding, but padding may not
+   * manufacture missing fields or occur on a non-final packet. */
+  buffer[0] |= 0x20u;
+  buffer[3] = 3u;
+  memset(buffer + 12, 0, 4);
+  buffer[15] = 4u;
+  check_equal(rtcp_compound_parse(buffer, 16, NULL, NULL), 1);
+  memcpy(buffer + 16, truncated_pli, sizeof(truncated_pli));
+  check_equal(rtcp_compound_parse(buffer, 16 + sizeof(truncated_pli),
+      count_rtcp_test_packet, &callbacks), -1);
+  buffer[15] = 5u;
+  check_equal(rtcp_compound_parse(buffer, 16, NULL, NULL), -1);
+  buffer[15] = 0;
+  check_equal(rtcp_compound_parse(buffer, 16, NULL, NULL), -1);
+  check_equal(callbacks, 0);
 }
 
 void test_rtcp_compound_fir(void) {
@@ -463,7 +578,11 @@ void test_rtcp_compound_fir(void) {
   check_equal((int)(result), (int)(0));
 
   size_t total_len = rtcp_compound_finish(&compound);
-  check_greater(total_len, 0);
+  check_equal(total_len, (size_t)20);
+  check_equal(test_read_be32(buffer + 8), UINT32_C(0));
+  check_equal(test_read_be32(buffer + 12), UINT32_C(0x22222222));
+  check_equal(buffer[16], 5u);
+  check_equal(rtcp_compound_parse(buffer, total_len, NULL, NULL), 1);
 }
 
 void test_rtcp_compound_remb(void) {
@@ -512,6 +631,73 @@ void test_rtp_seq_diff(void) {
   check_equal((int)(rtp_seq_diff(65535, 1)), (int)(-2));
 }
 
+void test_rtp_session_correlated_rtt(void) {
+  const rtp_session_config_t config = {.ssrc = 42u, .clock_rate = 90000u};
+  rtp_session_t *session = rtp_session_create(&config);
+  check_not_null(session);
+  if (!session) return;
+  rtcp_sr_t sr = {.ssrc = 42u, .ntp_sec = 0x1234ffffu, .ntp_frac = 0x80000000u};
+  rtcp_rr_block_t rr = {.ssrc = 42u, .lsr = 0xffff8000u, .dlsr = 32768u};
+  /* DLSR alone, including a matching but unsubmitted SR, proves nothing. */
+  rtp_session_process_rr(session, &rr, 1600u);
+  check_equal(rtp_session_get_rtt_ms(session, 1600u), 0u);
+  rtp_session_record_sent_sr(session, &sr, 1000u);
+  rr.ssrc = 43u;
+  rtp_session_process_rr(session, &rr, 1600u);
+  rr.ssrc = 42u;
+  rr.lsr++;
+  rtp_session_process_rr(session, &rr, 1600u);
+  rr.lsr--;
+  rtp_session_process_rr(session, &rr, 1400u); /* dwell exceeds elapsed */
+  check_equal(rtp_session_get_rtt_ms(session, 1400u), 0u);
+  rtp_session_process_rr(session, &rr, 1600u);
+  check_equal(rtp_session_get_rtt_ms(session, 1600u), 100u);
+  rtp_session_process_rr(session, &rr, 2000u); /* duplicate cannot refresh */
+  check_equal(rtp_session_get_rtt_ms(session, 31599u), 100u);
+  check_equal(rtp_session_get_rtt_ms(session, 31600u), 0u);
+
+  /* Compact NTP wrap is forward; the relayed NTP epoch is irrelevant. */
+  sr.ntp_sec++;
+  rr.lsr = 0x00008000u;
+  rr.dlsr = 0u;
+  rtp_session_record_sent_sr(session, &sr, 32000u);
+  rtp_session_process_rr(session, &rr, 32025u);
+  check_equal(rtp_session_get_rtt_ms(session, 32025u), 25u);
+  rtp_session_reset_rtt(session);
+  rtp_session_record_sent_sr(session, &sr, 33000u); /* repeated LSR */
+  rtp_session_process_rr(session, &rr, 33030u);
+  check_equal(rtp_session_get_rtt_ms(session, 33030u), 0u);
+  sr.ntp_sec++;
+  rr.lsr = 0x00018000u;
+  rtp_session_record_sent_sr(session, &sr, 34000u);
+  rtp_session_process_rr(session, &rr, 64000u); /* expired submission */
+  check_equal(rtp_session_get_rtt_ms(session, 64000u), 0u);
+  sr.ntp_sec++;
+  rr.lsr = 0x00028000u;
+  rtp_session_record_sent_sr(session, &sr, 65000u);
+  sr.ntp_sec++;
+  rtp_session_record_sent_sr(session, &sr, 66000u);
+  rtp_session_process_rr(session, &rr, 66020u); /* replaced report */
+  check_equal(rtp_session_get_rtt_ms(session, 66020u), 0u);
+  rr.lsr = 0x00038000u;
+  rtp_session_process_rr(session, &rr, 66020u);
+  check_equal(rtp_session_get_rtt_ms(session, 66020u), 20u);
+
+  rtp_session_reset_rtt(session);
+  sr.ntp_sec--; /* backward compact key */
+  rr.lsr = 0x00028000u;
+  rtp_session_record_sent_sr(session, &sr, 67000u);
+  rtp_session_process_rr(session, &rr, 67020u);
+  check_equal(rtp_session_get_rtt_ms(session, 67020u), 0u);
+  sr.ntp_sec = 0u;
+  sr.ntp_frac = 0u;
+  rr.lsr = 0u;
+  rtp_session_record_sent_sr(session, &sr, 68000u);
+  rtp_session_process_rr(session, &rr, 68020u);
+  check_equal(rtp_session_get_rtt_ms(session, 68020u), 0u);
+  rtp_session_destroy(session);
+}
+
 /* =============================================================================
  * Main
  * ============================================================================= */
@@ -541,6 +727,7 @@ spec("test_rtp") {
   it("test_rtp_session_send_sequence_increment") { test_rtp_session_send_sequence_increment(); };
   it("test_rtp_session_send_with_marker") { test_rtp_session_send_with_marker(); };
   it("test_rtp_session_stats") { test_rtp_session_stats(); };
+  it("correlates actual submitted SR and RR dwell in monotonic time") { test_rtp_session_correlated_rtt(); };
   it("test_rtp_history_rejects_invalid_capacities") { test_rtp_history_rejects_invalid_capacities(); };
   it("test_rtp_history_roundtrips_full_capacity_packet") { test_rtp_history_roundtrips_full_capacity_packet(); };
 

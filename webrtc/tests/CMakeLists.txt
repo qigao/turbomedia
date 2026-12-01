@@ -541,4 +541,8 @@ if(TURBO_MEDIA_HAS_DESKTOP_SERVICES)
   turbo_media_add_module_test(turbo_media_test_webrtc test_webrtc.c
     TurboMedia::WebRTC TurboMedia::MediaRuntime TurboMedia::Pipeline
     TurboMedia::ServerRTSP TurboMedia::Transport Salts::Core TurboMedia::RTC)
+  target_sources(turbo_media_test_webrtc PRIVATE whep_udp_proxy.c)
+  if(WIN32)
+    target_link_libraries(turbo_media_test_webrtc PRIVATE ws2_32)
+  endif()
 endif()

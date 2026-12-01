@@ -1,6 +1,8 @@
 #include "turbo_media_server.h"
 #include "core/uuid.h"
 #include "turbo_rtsp_parser.h"
+#include "turbo_rtsp_rtp.h"
+#include <turbo_rtcp_cname.h>
 #include <core/clock.h>
 #include <memory/buffer.h>
 #include <stdio.h>
@@ -140,7 +142,7 @@ static turbo_rtsp_client_t *adapter_prepare_player(int port, const char *uri) {
     return client;
 }
 
-static int adapter_receive_packet(turbo_rtsp_client_t *player,
+static int adapter_receive_packet(turbo_rtsp_client_t *player, uint8_t expected_channel,
                                   const uint8_t *bytes, size_t size) {
     uint8_t channel;
     uint8_t received[64];
@@ -148,8 +150,36 @@ static int adapter_receive_packet(turbo_rtsp_client_t *player,
     const int rc = turbo_rtsp_client_recv_interleaved_frame(
         player, &channel, received, sizeof(received), &length);
     if (rc != 0) return rc;
-    return channel == 6u && length == size && memcmp(received, bytes, size) == 0
+    return channel == expected_channel && length == size && memcmp(received, bytes, size) == 0
         ? 0 : -1;
+}
+
+/* Parse the actual RTCP record and require a compound SR + SDES for the
+ * exact forwarded RTP SSRC, counts, and subscription-wide CNAME. */
+static int adapter_receive_sender_report(turbo_rtsp_client_t *player,
+    uint8_t expected_channel, const turbo_rtsp_rtcp_sender_info_t *expected,
+    const char *expected_cname) {
+    uint8_t channel, bytes[128];
+    size_t length, count, consumed, blocks, cname_len;
+    uint32_t cname_ssrc;
+    const char *cname;
+    turbo_rtsp_rtcp_header_t header;
+    turbo_rtsp_rtcp_sender_info_t actual;
+    if (turbo_rtsp_client_recv_interleaved_frame(player, &channel, bytes, sizeof(bytes), &length) != 0 ||
+        channel != expected_channel ||
+        turbo_rtsp_rtcp_validate_compound(bytes, length, &count) != 0 || count != 2u ||
+        turbo_rtsp_rtcp_next_packet(bytes, length, &header, &consumed) != 0 ||
+        turbo_rtsp_rtcp_parse_sender_report(bytes, consumed, &actual, NULL, 0, &blocks) != 0 ||
+        blocks != 0u ||
+        actual.ssrc != expected->ssrc || actual.ntp_timestamp != expected->ntp_timestamp ||
+        actual.rtp_timestamp != expected->rtp_timestamp || actual.packet_count != expected->packet_count ||
+        actual.octet_count != expected->octet_count ||
+        rtcp_sdes_find_cname(bytes + consumed, length - consumed,
+            NULL, &cname_ssrc, &cname, &cname_len) != 0 ||
+        cname_ssrc != expected->ssrc || cname_len != strlen(expected_cname) ||
+        memcmp(cname, expected_cname, cname_len) != 0)
+        return -1;
+    return 0;
 }
 
 typedef struct {
@@ -343,15 +373,22 @@ suite("turbo_media_server_rtsp_adapter") {
     }
 
     group("end-to-end") {
-        it("maps a real interleaved RTCP sender report and delivers the unchanged RTP frame") {
+        it("relays exact dual-track RTP and rebuilds RTCP SR/SDES with a shared CNAME") {
             static const char sdp[] =
                 "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=push\r\nt=0 0\r\n"
                 "m=audio 0 RTP/AVP 111\r\na=rtpmap:111 opus/48000/2\r\n"
                 "a=control:trackID=0\r\n"
                 "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"
                 "a=control:trackID=1\r\n";
+            static const uint8_t video_first[] = {
+                0x80, 0xe0, 0, 1, 0, 1, 0x58, 0x88, 1, 2, 3, 4, 0x65, 0x98};
             static const uint8_t expected_payload[] = {
-                0x80, 0xe0, 0, 1, 0, 1, 0x5f, 0x90, 1, 2, 3, 4, 0x65, 0x99};
+                0x80, 0xe0, 0, 2, 0, 1, 0x5f, 0x90, 1, 2, 3, 4, 0x65, 0x99};
+            static const uint8_t audio_first[] = {
+                0x80, 0x6f, 0, 1, 0, 0, 0xb7, 0xc0, 5, 6, 7, 8, 0xf8, 0xff, 0xfe};
+            /* Two padding bytes are not included in the SR octet count. */
+            static const uint8_t audio_next[] = {
+                0xa0, 0xef, 0, 2, 0, 0, 0xbb, 0x80, 5, 6, 7, 8, 0xf8, 0xff, 0xfe, 0, 2};
             /* SR (RTP 88200, NTP 0x1234567800000000) + SDES CNAME.
              * The subsequent RTP 90000 is exactly 20 ms later. */
             static const uint8_t sender_report[] = {
@@ -359,6 +396,12 @@ suite("turbo_media_server_rtsp_adapter") {
                 0x12, 0x34, 0x56, 0x78, 0, 0, 0, 0,
                 0, 1, 0x58, 0x88, 0, 0, 0, 1, 0, 0, 0, 2,
                 0x81, 202, 0, 2, 1, 2, 3, 4, 1, 1, 'x', 0
+            };
+            static const uint8_t audio_report[] = {
+                0x80, 200, 0, 6, 5, 6, 7, 8,
+                0x12, 0x34, 0x56, 0x78, 0, 0, 0, 0,
+                0, 0, 0xb7, 0xc0, 0, 0, 0, 1, 0, 0, 0, 3,
+                0x81, 202, 0, 2, 5, 6, 7, 8, 1, 1, 'x', 0
             };
             turbo_media_server_config_t server_config = adapter_server_config();
             turbo_rtsp_server_config_t rtsp_config =
@@ -375,9 +418,6 @@ suite("turbo_media_server_rtsp_adapter") {
             turbo_rtsp_session_header_t publisher_session;
             turbo_rtsp_session_header_t player_session;
             turbo_media_server_stats_t stats;
-            uint8_t received[32];
-            uint8_t received_channel = 0u;
-            size_t received_size = 0u;
 
             check_not_null(runtime);
             adapter = turbo_media_server_rtsp_adapter_create(
@@ -393,6 +433,10 @@ suite("turbo_media_server_rtsp_adapter") {
             announce.sdp_len = sizeof(sdp) - 1u;
             check_equal(turbo_rtsp_client_announce(publisher, &announce), 0);
             memset(&publish_track, 0, sizeof(publish_track));
+            publish_track.control_uri = RTSP_ADAPTER_E2E_URI "/trackID=0";
+            publish_track.rtp_channel = 0u;
+            publish_track.rtcp_channel = 1u;
+            check_equal(turbo_rtsp_client_setup_interleaved(publisher, &publish_track), 0);
             publish_track.control_uri = RTSP_ADAPTER_E2E_URI "/trackID=1";
             publish_track.rtp_channel = 2u;
             publish_track.rtcp_channel = 3u;
@@ -404,6 +448,8 @@ suite("turbo_media_server_rtsp_adapter") {
             check_not_null(player);
             check_equal(turbo_rtsp_client_describe(player, RTSP_ADAPTER_E2E_URI), 0);
             check_equal(turbo_rtsp_client_get_media_track_count(player), 2u);
+            check_equal(turbo_rtsp_client_setup_play_interleaved_track_index(
+                            player, 0u, 4u, 5u), 0);
             check_equal(turbo_rtsp_client_setup_play_interleaved_track_index(
                             player, 1u, 6u, 7u), 0);
             check_equal(turbo_rtsp_client_play(player, "npt=0-"), 0);
@@ -419,6 +465,7 @@ suite("turbo_media_server_rtsp_adapter") {
             check_equal(turbo_media_source_key_init(&key, "default", "live", "cam"), TURBO_MEDIA_OK);
             check_equal(turbo_media_server_runtime_describe_source(runtime, &key, metadata, 2u,
                 &description), TURBO_MEDIA_OK);
+            check_equal(metadata[0].clock_rate, 48000);
             check_equal(metadata[1].clock_rate, 90000);
             const turbo_media_protocol_session_config_t observe = {
                 .protocol = TURBO_MEDIA_PROTOCOL_PIPELINE, .role = TURBO_MEDIA_PROTOCOL_ROLE_PLAYER,
@@ -427,17 +474,36 @@ suite("turbo_media_server_rtsp_adapter") {
             };
             check_equal(turbo_media_server_protocol_session_open(runtime, &observe, &observer), TURBO_MEDIA_OK);
 
+            /* No valid source SR: only RTP, no invented wall-clock report. */
             check_equal(turbo_rtsp_client_send_interleaved_frame(
-                            publisher, 3u, sender_report, sizeof(sender_report)), 0);
+                publisher, 0u, audio_first, sizeof(audio_first)), 0);
+            check_equal(adapter_receive_packet(player, 4u, audio_first, sizeof(audio_first)), 0);
             check_equal(turbo_rtsp_client_send_interleaved_frame(
-                            publisher, 2u, expected_payload, sizeof(expected_payload)), 0);
-            check_equal(turbo_rtsp_client_recv_interleaved_frame(
-                            player, &received_channel, received,
-                            sizeof(received), &received_size), 0);
-            check_equal(received_channel, 6u);
-            check_equal(received_size, sizeof(expected_payload));
-            check_equal(received, expected_payload, sizeof(expected_payload));
-            check_equal(adapter_wait_for_frames(runtime, 1u, &stats), 0);
+                publisher, 2u, video_first, sizeof(video_first)), 0);
+            check_equal(adapter_receive_packet(player, 6u, video_first, sizeof(video_first)), 0);
+
+            check_equal(turbo_rtsp_client_send_interleaved_frame(
+                publisher, 1u, audio_report, sizeof(audio_report)), 0);
+            check_equal(turbo_rtsp_client_send_interleaved_frame(
+                publisher, 3u, sender_report, sizeof(sender_report)), 0);
+            const char *cname = player_session.id + strlen(RTSP_ADAPTER_SESSION_PREFIX) + 1u;
+            const turbo_rtsp_rtcp_sender_info_t expected_audio = {
+                .ssrc = UINT32_C(0x05060708), .ntp_timestamp = UINT64_C(0x12345678051eb851),
+                .rtp_timestamp = 48000u, .packet_count = 2u, .octet_count = 6u
+            };
+            const turbo_rtsp_rtcp_sender_info_t expected_video = {
+                .ssrc = UINT32_C(0x01020304), .ntp_timestamp = UINT64_C(0x12345678051eb851),
+                .rtp_timestamp = 90000u, .packet_count = 2u, .octet_count = 4u
+            };
+            check_equal(turbo_rtsp_client_send_interleaved_frame(
+                publisher, 0u, audio_next, sizeof(audio_next)), 0);
+            check_equal(adapter_receive_packet(player, 4u, audio_next, sizeof(audio_next)), 0);
+            check_equal(adapter_receive_sender_report(player, 5u, &expected_audio, cname), 0);
+            check_equal(turbo_rtsp_client_send_interleaved_frame(
+                publisher, 2u, expected_payload, sizeof(expected_payload)), 0);
+            check_equal(adapter_receive_packet(player, 6u, expected_payload, sizeof(expected_payload)), 0);
+            check_equal(adapter_receive_sender_report(player, 7u, &expected_video, cname), 0);
+            check_equal(adapter_wait_for_frames(runtime, 4u, &stats), 0);
 
             check_true(adapter_session_has_uuid_suffix(
                 &publisher_session, RTSP_ADAPTER_SESSION_PREFIX));
@@ -445,11 +511,11 @@ suite("turbo_media_server_rtsp_adapter") {
                 &player_session, RTSP_ADAPTER_SESSION_PREFIX));
             check_true(strcmp(publisher_session.id, player_session.id) != 0);
             check_equal(stats.source_count, 1u);
-            check_equal(stats.frames_published, 1u);
+            check_equal(stats.frames_published, 4u);
             check_equal(stats.tracks_registered, 2u);
             check_equal(stats.subscriptions_created, 2u);
             turbo_media_server_protocol_session_close(observer);
-            check_equal(capture.count, 1u);
+            check_equal(capture.count, 4u);
             check_equal(capture.track_id, 1);
             check_equal(capture.pts, 90000);
             check_equal(capture.dts, 90000);
@@ -564,7 +630,7 @@ suite("turbo_media_server_rtsp_adapter") {
             frame.size = sizeof(small);
             frame.is_keyframe = 1;
             check_equal(turbo_media_server_protocol_session_publish(publisher, &frame), TURBO_MEDIA_OK);
-            check_equal(adapter_receive_packet(healthy, small, sizeof(small)), 0);
+            check_equal(adapter_receive_packet(healthy, 6u, small, sizeof(small)), 0);
             check_equal(capture.count, 2u);
             check_equal(capture.size, sizeof(small));
             check_equal(capture.last, 0xa2);
@@ -606,7 +672,7 @@ suite("turbo_media_server_rtsp_adapter") {
             rc = turbo_rtsp_client_play(replacement, "npt=0-");
             check_equal(rc, 0);
             if (rc) goto delivery_cleanup;
-            check_equal(adapter_receive_packet(replacement, small, sizeof(small)), 0);
+            check_equal(adapter_receive_packet(replacement, 6u, small, sizeof(small)), 0);
             check_equal(turbo_rtsp_client_teardown(replacement), 0);
             turbo_media_server_protocol_session_close(observer);
             observer = NULL;
@@ -718,7 +784,7 @@ suite("turbo_media_server_rtsp_adapter") {
             frame.data = fresh;
             frame.size = sizeof(fresh);
             if (turbo_media_server_protocol_session_publish(publisher, &frame) != TURBO_MEDIA_OK ||
-                adapter_receive_packet(healthy, fresh, sizeof(fresh)) != 0 ||
+                adapter_receive_packet(healthy, 6u, fresh, sizeof(fresh)) != 0 ||
                 turbo_media_server_runtime_describe_source(runtime, &key, metadata, 1u, &after) != TURBO_MEDIA_OK ||
                 after.generation != original.generation || capture.count != published + 1u ||
                 capture.last != 0xa7u || capture.error != TURBO_MEDIA_OK)
@@ -823,8 +889,8 @@ suite("turbo_media_server_rtsp_adapter") {
              * player. Both actual server workers share the media owner. */
             check_equal(turbo_rtsp_client_send_interleaved_frame(pub_a, 0u, a_first, sizeof(a_first)), 0);
             check_equal(turbo_rtsp_client_send_interleaved_frame(pub_b, 0u, b_first, sizeof(b_first)), 0);
-            check_equal(adapter_receive_packet(play_a, a_first, sizeof(a_first)), 0);
-            check_equal(adapter_receive_packet(play_b, b_first, sizeof(b_first)), 0);
+            check_equal(adapter_receive_packet(play_a, 6u, a_first, sizeof(a_first)), 0);
+            check_equal(adapter_receive_packet(play_b, 6u, b_first, sizeof(b_first)), 0);
             check_equal(adapter_wait_for_frames(runtime, 2u, &stats), 0);
             check_equal(stats.source_count, 2u);
             check_equal(stats.frames_published, 2u);
@@ -872,8 +938,8 @@ suite("turbo_media_server_rtsp_adapter") {
             play_a = NULL;
             check_equal(turbo_rtsp_client_send_interleaved_frame(replacement, 0u, a_replaced, sizeof(a_replaced)), 0);
             check_equal(turbo_rtsp_client_send_interleaved_frame(pub_b, 0u, b_continued, sizeof(b_continued)), 0);
-            check_equal(adapter_receive_packet(new_player, a_replaced, sizeof(a_replaced)), 0);
-            check_equal(adapter_receive_packet(play_b, b_continued, sizeof(b_continued)), 0);
+            check_equal(adapter_receive_packet(new_player, 6u, a_replaced, sizeof(a_replaced)), 0);
+            check_equal(adapter_receive_packet(play_b, 6u, b_continued, sizeof(b_continued)), 0);
             check_equal(adapter_wait_for_frames(runtime, 4u, &stats), 0);
             check_equal(stats.source_count, 2u);
             check_equal(stats.frames_published, 4u);

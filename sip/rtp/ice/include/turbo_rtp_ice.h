@@ -40,8 +40,8 @@ int turbo_rtp_ice_write_local(turbo_rtp_ice_t *transport, sdp_media_t *media);
 
 /* Apply one remote audio/video media description after offer/answer. It must
  * accept rtcp-mux and provide a usable UDP component-1 candidate. The operation
- * copies all inputs. Returns 0 or a negative status. If the ICE agent rejects a
- * candidate after admission begins, destroy this transport and create a new one. */
+ * copies all inputs in one non-trickle ICE transaction. A rejected batch leaves
+ * the transport available for a valid retry; ICE_AGENT_ERROR_CLOSED is terminal. */
 int turbo_rtp_ice_set_remote(turbo_rtp_ice_t *transport, const sdp_media_t *media);
 
 /* Run synchronous connectivity checks. The peer must progress its checks

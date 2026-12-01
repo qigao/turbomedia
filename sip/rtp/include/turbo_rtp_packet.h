@@ -161,6 +161,14 @@ int rtp_seq_newer(uint16_t s1, uint16_t s2);
  */
 int rtp_seq_diff(uint16_t s1, uint16_t s2);
 
+/* Nearest signed tick distance. The exact half-modulus is ambiguous. */
+int rtp_timestamp_delta(uint32_t timestamp, uint32_t reference, int64_t *ticks);
+
+/* Map a raw RTP timestamp from a nonzero SR NTP Q32.32 anchor. NTP
+ * arithmetic is modulo 2^64, with no wall-clock era inference. */
+int rtp_timestamp_map_ntp(uint32_t timestamp, uint32_t reference,
+    uint64_t reference_ntp, uint32_t clock_rate, uint64_t *ntp);
+
 #ifdef __cplusplus
 }
 #endif

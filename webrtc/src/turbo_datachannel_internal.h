@@ -104,11 +104,18 @@ typedef struct {
     uint8_t used;
 } sctp_reassembly_slot_t;
 
+enum { SCTP_CALLBACK_CAPACITY = 64 };
+
 /* SCTP session state */
 typedef struct {
     struct socket *socket;
-    int connected;
+    void *address; /* Unique AF_CONN identity; publication under operation_mutex. */
     int reassembly_blocked;
+    /* One bounded native-callback handoff; operation_mutex protects publication. */
+    struct sctp_callback_record_s *callback_head;
+    struct sctp_callback_record_s *callback_tail;
+    size_t callback_count;
+    int callback_delivery_failed; /* Sticky until socket retirement. */
     sctp_reassembly_slot_t reassembly[SCTP_REASSEMBLY_SLOTS];
 } sctp_session_t;
 
@@ -211,7 +218,6 @@ struct turbo_dc_peer_s {
 
     /* SCTP */
     sctp_session_t sctp;
-    int sctp_address_registered;
 
     /* Data channels */
     hash_map_t channels;  /* uint16_t stream id -> turbo_dc_channel_t * */
@@ -228,6 +234,7 @@ struct turbo_dc_peer_s {
     void (*on_transport_data)(void *user_data, const uint8_t *data, size_t len);
     void *transport_data_user_data;
     uint32_t transport_data_callbacks;
+    int transport_data_paused;
 
     /* Callbacks */
     turbo_dc_state_cb on_state;
@@ -239,9 +246,9 @@ struct turbo_dc_peer_s {
     uint16_t remote_port;
     int has_remote_datagram_peer;
 
-    /* Security: expected remote fingerprint from SDP */
-    tstr remote_fingerprint;
-    tstr remote_fingerprint_hash;
+    /* Security: expected SHA-256 certificate fingerprint from SDP. */
+    uint8_t remote_sha256[TURBO_DC_SHA256_BYTES];
+    int have_remote_sha256;
 
 };
 
@@ -314,12 +321,18 @@ void dtls_handle_incoming(turbo_dc_peer_t *peer, const void *data, size_t len);
 
 int sctp_global_init(void);
 void sctp_global_cleanup(void);
+void sctp_global_handle_timers(void);
+void sctp_owner_drain_callbacks(turbo_dc_peer_t *peer);
 
 int sctp_session_init(turbo_dc_peer_t *peer);
+void sctp_session_close(turbo_dc_peer_t *peer);
 void sctp_session_cleanup(turbo_dc_peer_t *peer);
 int sctp_start_association(turbo_dc_peer_t *peer);
+/* Owner calls these after releasing operation_mutex. */
+void sctp_session_input(turbo_dc_peer_t *peer, const void *data, size_t length);
+ssize_t sctp_send_message(turbo_dc_peer_t *peer, const void *data, size_t length,
+                          struct sctp_sendv_spa *spa);
 int sctp_reset_channel_stream(turbo_dc_peer_t *peer, uint16_t stream_id);
-void sctp_poll_status(turbo_dc_peer_t *peer, const char *reason);
 
 /* SCTP callbacks (called by usrsctp) */
 int sctp_outbound_packet_cb(void *addr, void *data, size_t length, uint8_t tos, uint8_t set_df);
@@ -345,7 +358,6 @@ int dcep_text_valid(const uint8_t *text, size_t length);
 int dc_peer_post_owner_sync(turbo_dc_peer_t *peer,
                             dc_transport_task_fn task,
                             void *arg1, void *arg2);
-int dc_peer_is_on_transport_owner(const turbo_dc_peer_t *peer);
 #ifdef TURBO_MEDIA_TEST_C11_SCTP_BRIDGE
 int dc_peer_set_test_dtls_application_handler(
     turbo_dc_peer_t *peer,

@@ -214,11 +214,10 @@ int twcc_tracker_process_feedback(twcc_tracker_t *tracker, const rtcp_twcc_t *tw
   uint64_t now_us = get_time_us();
   tracker->last_feedback_time_us = now_us;
 
-  /* Calculate packet loss and RTT */
+  /* Calculate packet loss. Remote arrival times and local send times
+   * have different clock origins; their difference is not RTT. */
   int received_count = 0;
   int lost_count = 0;
-  uint64_t total_rtt_us = 0;
-  int rtt_samples = 0;
 
   for (int i = 0; i < twcc->num_packets; i++) {
     const twcc_packet_status_t *pkt = &twcc->packets[i];
@@ -229,12 +228,6 @@ int twcc_tracker_process_feedback(twcc_tracker_t *tracker, const rtcp_twcc_t *tw
         tracker->history[idx].acked = 1;
         received_count++;
 
-        /* Calculate RTT */
-        uint64_t rtt_us = pkt->arrival_time_us - tracker->history[idx].send_time_us;
-        if (rtt_us > 0 && rtt_us < 10000000) { /* Sanity check: < 10 seconds */
-          total_rtt_us += rtt_us;
-          rtt_samples++;
-        }
       } else {
         lost_count++;
       }
@@ -243,7 +236,6 @@ int twcc_tracker_process_feedback(twcc_tracker_t *tracker, const rtcp_twcc_t *tw
 
   int total_packets = received_count + lost_count;
   float loss_ratio = total_packets > 0 ? (float)lost_count / total_packets : 0.0f;
-  uint32_t rtt_ms = rtt_samples > 0 ? (uint32_t)(total_rtt_us / rtt_samples / 1000) : 0;
 
   /* Simple bandwidth estimation (Google Congestion Control inspired) */
   int congestion_detected = 0;
@@ -281,7 +273,6 @@ int twcc_tracker_process_feedback(twcc_tracker_t *tracker, const rtcp_twcc_t *tw
   result->target_bitrate_bps = tracker->current_bitrate_bps;
   result->estimated_bw_bps = tracker->current_bitrate_bps;
   result->packet_loss_ratio = loss_ratio;
-  result->rtt_ms = rtt_ms;
   result->congestion_detected = congestion_detected;
 
   return 0;
@@ -504,7 +495,7 @@ int rtcp_compound_add_twcc(rtcp_compound_t *compound, const rtcp_twcc_t *twcc) {
 }
 
 int rtcp_parse_twcc(const uint8_t *buffer, size_t len, rtcp_twcc_t *twcc) {
-  if (!buffer || !twcc || len < 20) return -1;
+  if (!buffer || len < 20) return -1;
 
   /* Parse header */
   uint8_t version = (buffer[0] >> 6) & 0x03;
@@ -513,35 +504,41 @@ int rtcp_parse_twcc(const uint8_t *buffer, size_t len, rtcp_twcc_t *twcc) {
 
   uint16_t rtcp_length = read_u16(buffer + 2);
   size_t packet_len = ((size_t)rtcp_length + 1) * 4;
-  if (packet_len < 20 || packet_len > len) return -1;
+  if (packet_len != len) return -1;
+  if (buffer[0] & 0x20u) {
+    const size_t padding = buffer[packet_len - 1u];
+    if (!padding || padding > packet_len - 4u) return -1;
+    packet_len -= padding;
+  }
+  if (packet_len < 20u) return -1;
 
-  memset(twcc, 0, sizeof(rtcp_twcc_t));
+  const uint16_t base_seq = read_u16(buffer + 12);
+  const uint16_t packet_count = read_u16(buffer + 14);
+  if (packet_count > RTCP_TWCC_MAX_PACKETS) return -1;
+  const uint32_t reference_time =
+      ((uint32_t)buffer[16] << 16) | ((uint32_t)buffer[17] << 8) | buffer[18];
 
-  twcc->sender_ssrc = ((uint32_t)buffer[4] << 24) | ((uint32_t)buffer[5] << 16) |
-                      ((uint32_t)buffer[6] << 8) | buffer[7];
-  twcc->media_ssrc = ((uint32_t)buffer[8] << 24) | ((uint32_t)buffer[9] << 16) |
-                     ((uint32_t)buffer[10] << 8) | buffer[11];
-
-  /* Base sequence */
-  twcc->base_seq = read_u16(buffer + 12);
-
-  /* Packet status count */
-  twcc->packet_count = read_u16(buffer + 14);
-  if (twcc->packet_count > RTCP_TWCC_MAX_PACKETS) return -1;
-
-  /* Reference time */
-  twcc->reference_time = ((uint32_t)buffer[16] << 16) | ((uint32_t)buffer[17] << 8) | buffer[18];
-
-  /* Feedback packet count */
-  twcc->fb_pkt_count = buffer[19];
+  /* A NULL destination validates using the same decoder, without materializing
+   * the feedback. Compound parsing uses this before dispatching any packet. */
+  if (twcc) {
+    memset(twcc, 0, sizeof(*twcc));
+    twcc->sender_ssrc = ((uint32_t)buffer[4] << 24) | ((uint32_t)buffer[5] << 16) |
+                        ((uint32_t)buffer[6] << 8) | buffer[7];
+    twcc->media_ssrc = ((uint32_t)buffer[8] << 24) | ((uint32_t)buffer[9] << 16) |
+                       ((uint32_t)buffer[10] << 8) | buffer[11];
+    twcc->base_seq = base_seq;
+    twcc->packet_count = packet_count;
+    twcc->reference_time = reference_time;
+    twcc->fb_pkt_count = buffer[19];
+  }
 
   uint8_t symbols[RTCP_TWCC_MAX_PACKETS];
-  memset(symbols, 0, twcc->packet_count);
+  memset(symbols, 0, packet_count);
 
   size_t offset = 20;
   uint16_t status_idx = 0;
 
-  while (status_idx < twcc->packet_count) {
+  while (status_idx < packet_count) {
     if (offset + 2 > packet_len) return -1;
 
     uint16_t chunk = read_u16(buffer + offset);
@@ -551,19 +548,21 @@ int rtcp_parse_twcc(const uint8_t *buffer, size_t len, rtcp_twcc_t *twcc) {
       uint8_t symbol = (uint8_t)((chunk >> 13) & 0x03);
       uint16_t run_len = (uint16_t)(chunk & 0x1FFF);
       if (symbol == TWCC_SYMBOL_RESERVED || run_len == 0) return -1;
-      if ((uint32_t)status_idx + run_len > twcc->packet_count) return -1;
+      if ((uint32_t)status_idx + run_len > packet_count) return -1;
 
       for (uint16_t i = 0; i < run_len; ++i) {
         symbols[status_idx] = symbol;
-        twcc->packets[status_idx].seq = (uint16_t)(twcc->base_seq + status_idx);
-        twcc->packets[status_idx].received = (symbol != TWCC_SYMBOL_NOT_RECEIVED);
+        if (twcc) {
+          twcc->packets[status_idx].seq = (uint16_t)(base_seq + status_idx);
+          twcc->packets[status_idx].received = (symbol != TWCC_SYMBOL_NOT_RECEIVED);
+        }
         ++status_idx;
       }
     } else {
       int two_bit_symbols = (chunk & 0x4000) != 0;
       int symbols_in_chunk = two_bit_symbols ? 7 : 14;
 
-      for (int i = 0; i < symbols_in_chunk && status_idx < twcc->packet_count; ++i) {
+      for (int i = 0; i < symbols_in_chunk && status_idx < packet_count; ++i) {
         uint8_t symbol;
         if (two_bit_symbols) {
           int shift = 12 - i * 2;
@@ -576,19 +575,20 @@ int rtcp_parse_twcc(const uint8_t *buffer, size_t len, rtcp_twcc_t *twcc) {
 
         if (symbol == TWCC_SYMBOL_RESERVED) return -1;
         symbols[status_idx] = symbol;
-        twcc->packets[status_idx].seq = (uint16_t)(twcc->base_seq + status_idx);
-        twcc->packets[status_idx].received = (symbol != TWCC_SYMBOL_NOT_RECEIVED);
+        if (twcc) {
+          twcc->packets[status_idx].seq = (uint16_t)(base_seq + status_idx);
+          twcc->packets[status_idx].received = (symbol != TWCC_SYMBOL_NOT_RECEIVED);
+        }
         ++status_idx;
       }
     }
   }
 
   uint64_t prev_recv_time_us =
-      (uint64_t)(twcc->reference_time & 0x00FFFFFF) * TWCC_REF_TIME_SCALE_US;
-  for (uint16_t i = 0; i < twcc->packet_count; ++i) {
+      (uint64_t)reference_time * TWCC_REF_TIME_SCALE_US;
+  for (uint16_t i = 0; i < packet_count; ++i) {
     if (symbols[i] == TWCC_SYMBOL_NOT_RECEIVED) {
-      twcc->packets[i].arrival_time_us = 0;
-      continue;
+      continue; /* Already zeroed when materializing output. */
     }
 
     int16_t delta = 0;
@@ -604,11 +604,11 @@ int rtcp_parse_twcc(const uint8_t *buffer, size_t len, rtcp_twcc_t *twcc) {
     int64_t arrival_time_us = (int64_t)prev_recv_time_us + (int64_t)delta * TWCC_DELTA_SCALE_US;
     if (arrival_time_us < 0) return -1;
 
-    twcc->packets[i].arrival_time_us = (uint64_t)arrival_time_us;
-    prev_recv_time_us = twcc->packets[i].arrival_time_us;
+    prev_recv_time_us = (uint64_t)arrival_time_us;
+    if (twcc) twcc->packets[i].arrival_time_us = prev_recv_time_us;
   }
 
-  twcc->num_packets = twcc->packet_count;
+  if (twcc) twcc->num_packets = packet_count;
 
   return 0;
 }

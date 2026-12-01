@@ -26,6 +26,10 @@ typedef enum {
     TURBO_PEER_STATE_CLOSED
 } turbo_peer_state_t;
 
+/* Notifications borrow the peer and its media registry until return.
+ * They may configure published tracks, but cannot synchronously change the
+ * track registry, run SDP/ICE signaling transactions, or retire borrowed
+ * objects. The external control owner performs those operations after return. */
 typedef struct {
     void (*on_state_change)(turbo_peer_connection_t *pc, turbo_peer_state_t state, void *user_data);
     void (*on_track)(turbo_peer_connection_t *pc, turbo_media_track_t *track, void *user_data);
@@ -58,9 +62,15 @@ TURBO_MEDIA_API turbo_peer_connection_t *turbo_peer_connection_create(
 
 
 /**
- * Destroy PeerConnection
+ * Destroy PeerConnection on the external control owner.
+ * Returns 0 after destruction (or NULL), -1 if called on the DataChannel
+ * owner, from a synchronous notification borrowing this peer, or during
+ * an existing media/peer retirement. Rejected retirement
+ * leaves peer ownership with the caller. A successful retirement drains ICE
+ * callbacks and accepted sends before destroying the Media/DataChannel
+ * objects they can borrow. The caller must serialize external control work.
  */
-TURBO_MEDIA_API void turbo_peer_connection_destroy(turbo_peer_connection_t *pc);
+TURBO_MEDIA_API int turbo_peer_connection_destroy(turbo_peer_connection_t *pc);
 
 /**
  * Add a media track
@@ -126,6 +136,17 @@ TURBO_MEDIA_API int turbo_peer_connection_create_answer(
  * Set Remote Description (SDP)
  * @param type "offer" or "answer"
  * @param sdp SDP string
+ *
+ * Rejection before ICE admission leaves negotiated transport/track parameters
+ * intact. If an owner fails after ICE has committed, the peer transitions to
+ * FAILED and retires its transport; destroy it rather than retry negotiation.
+ * The application serializes SDP/ICE signaling and registry operations on
+ * the external control owner. Attempts from the DataChannel owner or a
+ * callback borrowing this peer are rejected before changing signaling state.
+ * Track callbacks may still configure the published tracks.
+ * Network RTP/RTCP delivery is paused and drained through publication and
+ * track notification without replacing the registered handler or its context.
+ * Packets arriving while delivery is paused are dropped.
  */
 TURBO_MEDIA_API int turbo_peer_connection_set_remote_description(
     turbo_peer_connection_t *pc,
@@ -141,6 +162,11 @@ TURBO_MEDIA_API int turbo_peer_connection_add_ice_candidate(
     const char *candidate
 );
 
+enum {
+    TURBO_ICE_SDPFRAG_REJECTED = -1,
+    TURBO_ICE_SDPFRAG_TERMINAL = -2
+};
+
 /**
  * Apply a WHIP/WHEP trickle ICE SDP fragment.
  *
@@ -149,8 +175,13 @@ TURBO_MEDIA_API int turbo_peer_connection_add_ice_candidate(
  * a remote-initiated ICE restart while retaining the negotiated DTLS/SRTP
  * session.
  *
- * @return 1 if a new ICE generation was applied, 0 for candidate-only update,
- *         or a negative value for malformed input or invalid state
+ * @return 1 if a new ICE generation was applied, 0 for same-generation
+ *         admission (including end-of-candidates), REJECTED if admission
+ *         failed without committing credentials/candidates, TERMINAL if
+ *         the peer is closing or failed after commit. An explicit candidate
+ *         ufrag must match the admitted generation. Callers authorize
+ *         untagged candidates and whole-credential changes using signaling
+ *         generation/ETag. No new checks start before the batch commits.
  */
 TURBO_MEDIA_API int turbo_peer_connection_apply_remote_ice_sdpfrag(
     turbo_peer_connection_t *pc,
@@ -170,15 +201,17 @@ TURBO_MEDIA_API int turbo_peer_connection_create_local_ice_sdpfrag(
 );
 
 /**
- * Drive the peer connection's ICE, DTLS, DataChannel, and media timers once
- * without blocking.
+ * Run one PeerConnection control and media progress pass on the external
+ * control owner. The ICE and DataChannel transport owners drive their own I/O.
+ * This call may wait for synchronous owner operations.
  *
- * Call this regularly from applications that manage their own loop so queued
- * transport work, socket I/O, RTCP, TWCC, and jitter-buffer delivery can make
- * progress. Callers must not drive the returned internal media context's timers
- * separately.
+ * Call regularly for handshake admission, SCTP progress, RTCP, TWCC and
+ * jitter-buffer playout. Do not independently drive the borrowed media
+ * context's timers. Returns 0 after a pass, -1 if control admission is
+ * rejected or ICE check scheduling fails. Calls from this peer's runtime
+ * owner or borrowed notification are rejected before any progress.
  */
-TURBO_MEDIA_API void turbo_peer_connection_poll(turbo_peer_connection_t *pc);
+TURBO_MEDIA_API int turbo_peer_connection_poll(turbo_peer_connection_t *pc);
 
 /**
  * Get internal context handles (for advanced usage)

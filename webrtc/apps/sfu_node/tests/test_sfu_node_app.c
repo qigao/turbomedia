@@ -2241,6 +2241,10 @@ void test_sfu_node_whip_whep_resources_auth_restart_and_delete(void) {
   char *content_type = NULL;
   char *signed_publish_token = NULL;
   char *signed_subscribe_token = NULL;
+  char *signed_trickle_token = NULL;
+  char *signed_delete_token = NULL;
+  char wrong_kind_location[sizeof(((turbo_http_media_response_t *)0)->location)];
+  char aliased_etag[64];
   sfu_test_http_response_t *response = NULL;
   turbo_media_auth_config_t signed_auth;
   turbo_media_auth_claims_t signed_claims;
@@ -2279,6 +2283,12 @@ void test_sfu_node_whip_whep_resources_auth_restart_and_delete(void) {
   signed_subscribe_token =
       turbo_media_auth_issue(&signed_auth, &signed_claims);
   check_not_null(signed_subscribe_token);
+  signed_claims.scope = "sfu.media.trickle";
+  signed_trickle_token = turbo_media_auth_issue(&signed_auth, &signed_claims);
+  check_not_null(signed_trickle_token);
+  signed_claims.scope = "sfu.media.delete";
+  signed_delete_token = turbo_media_auth_issue(&signed_auth, &signed_claims);
+  check_not_null(signed_delete_token);
 
   sfu_server = sfu_node_app_server_create(&sfu_config);
   check_not_null(sfu_server);
@@ -2357,6 +2367,48 @@ void test_sfu_node_whip_whep_resources_auth_restart_and_delete(void) {
   check_greater(snprintf(fragment, sizeof(fragment),
                   "a=ice-ufrag:%s\r\na=ice-pwd:%s\r\n", ufrag, pwd), 0);
 
+  /* The authenticated participant and session ID are identical, but the
+   * resource kind is not. Both mutation routes must reject the alias. */
+  check_greater(snprintf(wrong_kind_location, sizeof(wrong_kind_location),
+      "/whep%s", location + strlen("/whip")), 0);
+  response = http_media_request(
+      base_url, "PATCH", wrong_kind_location,
+      "application/trickle-ice-sdpfrag", signed_trickle_token, etag,
+      fragment, strlen(fragment));
+  check_not_null(response);
+  check_equal((int)response->status_code, 404);
+  sfu_test_http_response_free(response);
+  response = http_media_request(
+      base_url, "DELETE", wrong_kind_location, NULL, signed_delete_token,
+      NULL, NULL, 0);
+  check_not_null(response);
+  check_equal((int)response->status_code, 404);
+  sfu_test_http_response_free(response);
+
+  response = http_media_request(
+      base_url, "PATCH", location,
+      "application/trickle-ice-sdpfrag", signed_publish_token, etag,
+      fragment, strlen(fragment));
+  check_not_null(response);
+  check_equal((int)response->status_code, 401);
+  sfu_test_http_response_free(response);
+  response = http_media_request(
+      base_url, "PATCH", location,
+      "application/trickle-ice-sdpfrag", signed_trickle_token, NULL,
+      fragment, strlen(fragment));
+  check_not_null(response);
+  check_equal((int)response->status_code, 428);
+  sfu_test_http_response_free(response);
+
+  check_greater(snprintf(aliased_etag, sizeof(aliased_etag), "\"0%s", etag + 1), 0);
+  response = http_media_request(
+      base_url, "PATCH", location,
+      "application/trickle-ice-sdpfrag", signed_trickle_token, aliased_etag,
+      fragment, strlen(fragment));
+  check_not_null(response);
+  check_equal((int)response->status_code, 412);
+  sfu_test_http_response_free(response);
+
   response = http_media_request(
       base_url, "PATCH", location,
       "application/trickle-ice-sdpfrag", "test-media-token", "\"999\"",
@@ -2368,10 +2420,12 @@ void test_sfu_node_whip_whep_resources_auth_restart_and_delete(void) {
 
   response = http_media_request(
       base_url, "PATCH", location,
-      "application/trickle-ice-sdpfrag", "test-media-token", etag,
+      "application/trickle-ice-sdpfrag", signed_trickle_token, etag,
       fragment, strlen(fragment));
   check_not_null(response);
   check_equal((int)(response->status_code), (int)(204));
+  check_equal(response->body_len, (size_t)0);
+  check_equal(strcmp(response->etag, etag), 0);
   sfu_test_http_response_free(response);
   response = NULL;
 
@@ -2383,6 +2437,46 @@ void test_sfu_node_whip_whep_resources_auth_restart_and_delete(void) {
     app_test_sleep_ms(SFU_NODE_TEST_ICE_POLL_INTERVAL_MS);
   }
   check_true(publisher_state.connected);
+  static const char invalid_restart[] =
+      "a=ice-ufrag:bad-restart\r\n"
+      "a=ice-pwd:bad-restart-password-123\r\n"
+      "a=candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host ufrag bad-restart\r\n"
+      "a=candidate:2 1 UDP 2130706431 127.0.0.1 65536 typ host\r\n";
+  response = http_media_request(
+      base_url, "PATCH", location,
+      "application/trickle-ice-sdpfrag", signed_trickle_token, etag,
+      invalid_restart, sizeof(invalid_restart) - 1u);
+  check_not_null(response);
+  check_equal((int)response->status_code, 400);
+  sfu_test_http_response_free(response);
+  response = NULL;
+
+  static const char wrong_mid_restart[] =
+      "a=ice-ufrag:bad-scope\r\n"
+      "a=ice-pwd:bad-scope-password-123\r\n"
+      "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+      "a=mid:unknown\r\n"
+      "a=end-of-candidates\r\n";
+  response = http_media_request(
+      base_url, "PATCH", location,
+      "application/trickle-ice-sdpfrag", signed_trickle_token, etag,
+      wrong_mid_restart, sizeof(wrong_mid_restart) - 1u);
+  check_not_null(response);
+  check_equal((int)response->status_code, 400);
+  sfu_test_http_response_free(response);
+  response = NULL;
+
+  /* Reuse the same ETag with the still-current credential pair. A
+   * rejected batch must not silently advance the ICE generation. */
+  response = http_media_request(
+      base_url, "PATCH", location,
+      "application/trickle-ice-sdpfrag", signed_trickle_token, etag,
+      fragment, strlen(fragment));
+  check_not_null(response);
+  check_equal((int)response->status_code, 204);
+  check_equal(strcmp(response->etag, etag), 0);
+  sfu_test_http_response_free(response);
+  response = NULL;
   check_equal((int)(turbo_peer_connection_restart_ice(publisher)), (int)(0));
   check_greater(turbo_peer_connection_create_offer(
              publisher, restart_offer, sizeof(restart_offer)), 0);
@@ -2550,6 +2644,8 @@ void test_sfu_node_whip_whep_resources_auth_restart_and_delete(void) {
   free(etag);
   free(location);
   free(publisher_location);
+  free(signed_delete_token);
+  free(signed_trickle_token);
   free(signed_subscribe_token);
   free(signed_publish_token);
   turbo_peer_connection_destroy(viewer);

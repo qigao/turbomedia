@@ -1,16 +1,24 @@
 name: WebRTC Acceptance Unit Tests
 
-on:
+'on':
   pull_request:
     paths:
-      - "webrtc/acceptance/**"
-      - ".github/workflows/webrtc-acceptance.yml"
+      - 'webrtc/acceptance/src/**/*.js'
+      - 'webrtc/acceptance/test/**/*.js'
+      - 'webrtc/acceptance/test_support/**/*.js'
+      - 'webrtc/acceptance/web/**/*.js'
+      - 'webrtc/acceptance/web/**/*.html'
+      - 'webrtc/acceptance/test/golden/**/*.xml'
   push:
-    branches:
-      - master
+    branches: [master]
     paths:
-      - "webrtc/acceptance/**"
-      - ".github/workflows/webrtc-acceptance.yml"
+      - 'webrtc/acceptance/src/**/*.js'
+      - 'webrtc/acceptance/test/**/*.js'
+      - 'webrtc/acceptance/test_support/**/*.js'
+      - 'webrtc/acceptance/web/**/*.js'
+      - 'webrtc/acceptance/web/**/*.html'
+      - 'webrtc/acceptance/test/golden/**/*.xml'
+  workflow_dispatch:
 
 permissions:
   contents: read

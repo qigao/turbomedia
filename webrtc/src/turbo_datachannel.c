@@ -342,8 +342,32 @@ int dc_peer_post_owner_sync(turbo_dc_peer_t *peer,
     return dc_post_sync(peer->ctx, task, arg1, arg2);
 }
 
-int dc_peer_is_on_transport_owner(const turbo_dc_peer_t *peer) {
+int turbo_dc_peer_is_on_owner(const turbo_dc_peer_t *peer) {
     return peer && peer->ctx && g_dc_transport_owner == peer->ctx;
+}
+
+typedef struct {
+    turbo_dc_owner_operation_fn operation;
+    void *context;
+    int result;
+} dc_owner_operation_t;
+
+static void dc_owner_operation_task(void *arg1, void *arg2) {
+    dc_owner_operation_t *command = arg1;
+    (void)arg2;
+    command->result = command->operation(command->context);
+}
+
+int turbo_dc_peer_run_on_owner(turbo_dc_peer_t *peer,
+    turbo_dc_owner_operation_fn operation, void *context) {
+    if (!operation || !peer || dc_peer_acquire(peer) != 0) return -1;
+    dc_owner_operation_t command = {
+        .operation = operation, .context = context, .result = -1
+    };
+    int status = dc_peer_post_owner_sync(peer, dc_owner_operation_task,
+                                         &command, NULL);
+    dc_peer_release(peer);
+    return status == SALTS_OK ? command.result : -1;
 }
 
 #ifdef TURBO_MEDIA_TEST_C11_SCTP_BRIDGE
@@ -460,7 +484,8 @@ static void dc_handle_incoming_packet(turbo_dc_peer_t *peer, const void *data, s
         void *user_data = NULL;
 
         sync_mutex_lock(&peer->operation_mutex);
-        if (!peer->destroying && peer->on_transport_data) {
+        if (!peer->destroying && !peer->transport_data_paused &&
+            peer->on_transport_data) {
             callback = peer->on_transport_data;
             user_data = peer->transport_data_user_data;
             peer->transport_data_callbacks++;
@@ -852,7 +877,7 @@ static void dc_start_transport_task(void *arg1, void *arg2) {
     }
 }
 
-static void dc_poll_direct_peer(turbo_dc_peer_t *peer) {
+static void dc_peer_progress_owner(turbo_dc_peer_t *peer) {
     size_t events = 0;
     int destroying;
     if (!peer) return;
@@ -860,6 +885,7 @@ static void dc_poll_direct_peer(turbo_dc_peer_t *peer) {
     destroying = peer->destroying;
     sync_mutex_unlock(&peer->operation_mutex);
     if (destroying) return;
+    sctp_owner_drain_callbacks(peer);
     dtls_poll_retransmit(peer);
     if (peer->listener_initialized && peer->stream_connection.generation == 0u) {
         int ready = 0;
@@ -880,6 +906,30 @@ static void dc_poll_direct_peer(turbo_dc_peer_t *peer) {
         (void)cnet_datagram_poll(&peer->datagram, 0u, &events);
 }
 
+/* With the context registry locked, retain the next live peer. The lease
+ * prevents external retirement/unlink while that peer is being processed. */
+static turbo_dc_peer_t *dc_progress_next_locked(turbo_dc_peer_t *peer) {
+    while (peer && dc_peer_acquire(peer) != 0)
+        peer = peer->next_in_context;
+    return peer;
+}
+
+static void dc_context_progress_owner(turbo_dc_context_t *ctx) {
+    sync_mutex_lock(&ctx->peer_mutex);
+    turbo_dc_peer_t *peer = dc_progress_next_locked(ctx->peers_head);
+    sync_mutex_unlock(&ctx->peer_mutex);
+    while (peer) {
+        /* Never hold the registry lock across protocol/application code.
+         * A callback may create or retire another peer in this context. */
+        dc_peer_progress_owner(peer);
+        sync_mutex_lock(&ctx->peer_mutex);
+        turbo_dc_peer_t *next = dc_progress_next_locked(peer->next_in_context);
+        dc_peer_release(peer);
+        sync_mutex_unlock(&ctx->peer_mutex);
+        peer = next;
+    }
+}
+
 static void dc_transport_thread_main(void *arg) {
     turbo_dc_context_t *ctx = (turbo_dc_context_t *)arg;
     if (!ctx) return;
@@ -888,11 +938,11 @@ static void dc_transport_thread_main(void *arg) {
         dc_transport_task_fn command = NULL;
         void *arg1 = NULL;
         void *arg2 = NULL;
-        turbo_dc_peer_t *peer;
 
         dc_reap_deferred_peers(ctx);
         sync_mutex_lock(&ctx->transport_mutex);
-        if (!ctx->transport_stop_requested && !ctx->transport_command_pending) {
+        if (!ctx->transport_stop_requested &&
+            (!ctx->transport_command_pending || ctx->transport_command_done)) {
             (void)sync_cond_timedwait(&ctx->transport_cond, &ctx->transport_mutex,
                                        DC_CNET_POLL_INTERVAL_NS);
         }
@@ -913,13 +963,12 @@ static void dc_transport_thread_main(void *arg) {
             ctx->transport_command_done = 1;
             sync_cond_broadcast(&ctx->transport_cond);
             sync_mutex_unlock(&ctx->transport_mutex);
-            continue;
         }
 
-        sync_mutex_lock(&ctx->peer_mutex);
-        for (peer = ctx->peers_head; peer; peer = peer->next_in_context)
-            dc_poll_direct_peer(peer);
-        sync_mutex_unlock(&ctx->peer_mutex);
+        /* A completed command must never skip the bounded progress pass.
+         * Even continuous synchronous callers cannot starve native I/O or
+         * queued SCTP notifications. */
+        dc_context_progress_owner(ctx);
     }
     g_dc_transport_owner = NULL;
 }
@@ -1005,24 +1054,41 @@ void dc_send_transport_data(turbo_dc_peer_t *peer, const void *data, size_t len)
     turbo_dc_peer_send_transport_data(peer, data, len);
 }
 
-TURBO_MEDIA_C_API void turbo_dc_peer_set_transport_data_handler(
+/* Called with operation_mutex held; the callback completion releases the
+ * lease and signals this same condition. Self-detach must not wait on itself. */
+static void dc_peer_drain_transport_data_locked(turbo_dc_peer_t *peer) {
+    if (g_dc_transport_data_callback_peer == peer) return;
+    while (peer->transport_data_callbacks != 0)
+        sync_cond_wait(&peer->operation_cond, &peer->operation_mutex);
+}
+
+TURBO_MEDIA_C_API int turbo_dc_peer_set_transport_data_handler(
     turbo_dc_peer_t *peer,
     turbo_dc_transport_data_cb cb,
     void *user_data) {
     if (!peer || dc_peer_acquire(peer) != 0) {
-        return;
+        return -1;
     }
 
     sync_mutex_lock(&peer->operation_mutex);
     peer->on_transport_data = cb;
     peer->transport_data_user_data = user_data;
-    if (!cb && g_dc_transport_data_callback_peer != peer) {
-        while (peer->transport_data_callbacks != 0) {
-            sync_cond_wait(&peer->operation_cond, &peer->operation_mutex);
-        }
-    }
+    if (!cb) dc_peer_drain_transport_data_locked(peer);
     sync_mutex_unlock(&peer->operation_mutex);
     dc_peer_release(peer);
+    return 0;
+}
+
+int turbo_dc_peer_set_transport_data_enabled(turbo_dc_peer_t *peer, int enabled) {
+    if (!peer || turbo_dc_peer_is_on_owner(peer) || dc_peer_acquire(peer) != 0)
+        return -1;
+
+    sync_mutex_lock(&peer->operation_mutex);
+    peer->transport_data_paused = !enabled;
+    if (!enabled) dc_peer_drain_transport_data_locked(peer);
+    sync_mutex_unlock(&peer->operation_mutex);
+    dc_peer_release(peer);
+    return 0;
 }
 
 /* ============================================================================
@@ -1282,14 +1348,7 @@ turbo_dc_peer_t *turbo_dc_peer_create(
     return peer;
 
 peer_create_fail:
-    if (peer->sctp.socket) {
-        usrsctp_close(peer->sctp.socket);
-        peer->sctp.socket = NULL;
-    }
-    if (peer->sctp_address_registered) {
-        usrsctp_deregister_address(peer);
-        peer->sctp_address_registered = 0;
-    }
+    sctp_session_close(peer);
     dtls_session_cleanup(peer);
     if (peer->channels_initialized) {
         hash_map_destroy(&peer->channels);
@@ -1385,105 +1444,121 @@ static int dc_ascii_equal_ignore_case(const char *left, const char *right) {
     return *left == '\0' && *right == '\0';
 }
 
-static int dc_is_sha256_fingerprint(const char *fingerprint) {
-    enum {
-        SHA256_FINGERPRINT_BYTES = 32,
-        SHA256_FINGERPRINT_LENGTH = SHA256_FINGERPRINT_BYTES * 3 - 1
-    };
-    size_t i;
-
-    if (!fingerprint || strlen(fingerprint) != SHA256_FINGERPRINT_LENGTH) {
-        return 0;
-    }
-    for (i = 0; i < SHA256_FINGERPRINT_BYTES; ++i) {
-        size_t offset = i * 3;
-        unsigned char high = (unsigned char)fingerprint[offset];
-        unsigned char low = (unsigned char)fingerprint[offset + 1];
-        int high_is_hex = (high >= '0' && high <= '9') ||
-                          (high >= 'a' && high <= 'f') ||
-                          (high >= 'A' && high <= 'F');
-        int low_is_hex = (low >= '0' && low <= '9') ||
-                         (low >= 'a' && low <= 'f') ||
-                         (low >= 'A' && low <= 'F');
-
-        if (!high_is_hex || !low_is_hex ||
-            (i + 1 < SHA256_FINGERPRINT_BYTES &&
-             fingerprint[offset + 2] != ':')) {
-            return 0;
-        }
-    }
-    return 1;
+static int dc_hex_nibble(unsigned char ch) {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+    return -1;
 }
 
-static int dc_peer_set_remote_fingerprint_impl(
-    turbo_dc_peer_t *peer,
-    const char *hash,
-    const char *fingerprint
-) {
-    tstr new_hash;
-    tstr new_fingerprint;
-    char *p;
-
-    if (!peer || !hash || !fingerprint) return -1;
+static int dc_parse_remote_fingerprint(const char *hash, const char *fingerprint,
+                                       uint8_t sha256[TURBO_DC_SHA256_BYTES]) {
+    if (!hash || !fingerprint) return -1;
     if (!dc_ascii_equal_ignore_case(hash, "sha-256")) return -2;
-    if (!dc_is_sha256_fingerprint(fingerprint)) return -3;
-    if (peer->dtls.started) {
-        return dc_ascii_equal_ignore_case(peer->remote_fingerprint, fingerprint) ? 0 : -3;
+    if (strlen(fingerprint) != TURBO_DC_SHA256_BYTES * 3u - 1u) return -3;
+    for (size_t i = 0; i < TURBO_DC_SHA256_BYTES; ++i) {
+        int high = dc_hex_nibble((unsigned char)fingerprint[3u * i]);
+        int low = dc_hex_nibble((unsigned char)fingerprint[3u * i + 1u]);
+        if (high < 0 || low < 0 || (i && fingerprint[3u * i - 1u] != ':'))
+            return -3;
+        sha256[i] = (uint8_t)((high << 4) | low);
     }
-
-    new_hash = tstr_dup("sha-256");
-    new_fingerprint = tstr_dup(fingerprint);
-    if (!new_hash || !new_fingerprint) {
-        tstr_free(new_hash);
-        tstr_free(new_fingerprint);
-        return -4;
-    }
-
-    for (p = new_fingerprint; *p; ++p) {
-        if (*p >= 'a' && *p <= 'f') *p = (char)(*p - ('a' - 'A'));
-    }
-
-    tstr_free(peer->remote_fingerprint_hash);
-    tstr_free(peer->remote_fingerprint);
-    peer->remote_fingerprint_hash = new_hash;
-    peer->remote_fingerprint = new_fingerprint;
     return 0;
 }
 
-typedef struct dc_peer_fingerprint_command_s {
-    turbo_dc_peer_t *peer;
-    const char *hash;
-    const char *fingerprint;
-    int status;
-} dc_peer_fingerprint_command_t;
+/* A standalone fingerprint setter retains the configured role. Negotiated
+ * SDP uses both parameters, and all paths use this same owner operation. */
+enum { DC_DTLS_KEEP_ROLE = -1 };
 
-static void dc_peer_set_fingerprint_owner_task(void *arg1, void *arg2) {
-    dc_peer_fingerprint_command_t *command =
-        (dc_peer_fingerprint_command_t *)arg1;
+typedef struct {
+    turbo_dc_peer_t *peer;
+    turbo_dc_remote_dtls_t *parameters;
+    int commit;
+    int status;
+    turbo_dc_remote_dtls_publish_cb publish;
+    void *publish_context;
+} dc_peer_remote_dtls_command_t;
+
+static void dc_peer_remote_dtls_owner_task(void *arg1, void *arg2) {
+    dc_peer_remote_dtls_command_t *command = arg1;
+    turbo_dc_peer_t *peer = command->peer;
+    turbo_dc_remote_dtls_t *parameters = command->parameters;
     (void)arg2;
-    if (!command) return;
-    command->status = dc_peer_set_remote_fingerprint_impl(
-        command->peer, command->hash, command->fingerprint);
+
+    command->status = -1;
+    if (!peer->dtls.flow || peer->state == TURBO_DC_STATE_DISCONNECTING ||
+        peer->state == TURBO_DC_STATE_CLOSED || peer->state == TURBO_DC_STATE_FAILED)
+        return;
+    if (parameters->is_server != DC_DTLS_KEEP_ROLE &&
+        peer->is_dtls_server != parameters->is_server &&
+        (peer->dtls.started || peer->state != TURBO_DC_STATE_NEW)) {
+        command->status = -2;
+        return;
+    }
+    if (peer->dtls.started &&
+        (!peer->have_remote_sha256 ||
+         memcmp(peer->remote_sha256, parameters->sha256, sizeof(peer->remote_sha256)) != 0)) {
+        command->status = -3;
+        return;
+    }
+    if (!command->commit) {
+        parameters->observed_state = peer->state;
+        parameters->handshake_started = peer->dtls.started != 0;
+    } else {
+        if (parameters->is_server != DC_DTLS_KEEP_ROLE &&
+            (parameters->observed_state != peer->state ||
+             parameters->handshake_started != (peer->dtls.started != 0)))
+            return;
+        if (parameters->is_server != DC_DTLS_KEEP_ROLE)
+            peer->is_dtls_server = parameters->is_server;
+        memcpy(peer->remote_sha256, parameters->sha256, sizeof(peer->remote_sha256));
+        peer->have_remote_sha256 = 1;
+        if (command->publish) command->publish(command->publish_context);
+    }
+    command->status = 0;
 }
 
-int turbo_dc_peer_set_remote_fingerprint(
-    turbo_dc_peer_t *peer,
-    const char *hash,
-    const char *fingerprint
-) {
-    dc_peer_fingerprint_command_t command;
-    int status;
-    if (!peer || !hash || !fingerprint || dc_peer_acquire(peer) != 0) {
-        return -1;
-    }
-    command.peer = peer;
-    command.hash = hash;
-    command.fingerprint = fingerprint;
-    command.status = -1;
-    status = dc_peer_post_owner_sync(peer, dc_peer_set_fingerprint_owner_task,
-                                     &command, NULL);
+static int dc_peer_apply_remote_dtls(turbo_dc_peer_t *peer,
+    turbo_dc_remote_dtls_t *parameters, int commit,
+    turbo_dc_remote_dtls_publish_cb publish, void *context) {
+    if (!peer || dc_peer_acquire(peer) != 0) return -1;
+    dc_peer_remote_dtls_command_t command = {
+        .peer = peer, .parameters = parameters, .commit = commit, .status = -1,
+        .publish = publish, .publish_context = context
+    };
+    int status = dc_peer_post_owner_sync(peer, dc_peer_remote_dtls_owner_task,
+                                         &command, NULL);
     dc_peer_release(peer);
     return status == SALTS_OK ? command.status : -1;
+}
+
+int turbo_dc_peer_set_remote_fingerprint(turbo_dc_peer_t *peer,
+    const char *hash, const char *fingerprint) {
+    if (!peer) return -1;
+    turbo_dc_remote_dtls_t parameters = {.is_server = DC_DTLS_KEEP_ROLE};
+    int status = dc_parse_remote_fingerprint(hash, fingerprint, parameters.sha256);
+    return status != 0 ? status : dc_peer_apply_remote_dtls(peer, &parameters, 1, NULL, NULL);
+}
+
+int turbo_dc_peer_prepare_remote_dtls(turbo_dc_peer_t *peer, int is_server,
+    const char *hash, const char *fingerprint, turbo_dc_remote_dtls_t *prepared) {
+    if (!peer || !prepared || (is_server != 0 && is_server != 1) ||
+        turbo_dc_peer_is_on_owner(peer)) return -1;
+    turbo_dc_remote_dtls_t parameters = {.is_server = is_server};
+    int status = dc_parse_remote_fingerprint(hash, fingerprint, parameters.sha256);
+    if (status != 0) return status;
+    status = dc_peer_apply_remote_dtls(peer, &parameters, 0, NULL, NULL);
+    if (status == 0) *prepared = parameters;
+    return status;
+}
+
+int turbo_dc_peer_commit_remote_dtls(turbo_dc_peer_t *peer,
+    const turbo_dc_remote_dtls_t *prepared,
+    turbo_dc_remote_dtls_publish_cb publish, void *context) {
+    if (!prepared || (prepared->is_server != 0 && prepared->is_server != 1))
+        return -1;
+    turbo_dc_remote_dtls_t parameters = *prepared;
+    return dc_peer_apply_remote_dtls(peer, &parameters, 1, publish, context);
 }
 
 typedef struct dc_peer_role_command_s {
@@ -1669,9 +1744,8 @@ static void dc_external_handshake_task(void *arg1, void *arg2) {
 }
 
 static void dc_peer_poll_task(void *arg1, void *arg2) {
-    turbo_dc_peer_t *peer = (turbo_dc_peer_t *)arg1;
     (void)arg2;
-    if (peer && peer->sctp.socket) sctp_poll_status(peer, "peer-poll");
+    dc_peer_progress_owner((turbo_dc_peer_t *)arg1);
 }
 
 int turbo_dc_peer_set_ice_agent(turbo_dc_peer_t *peer, struct salts_ice_agent_s *ice_agent) {
@@ -1732,13 +1806,15 @@ int turbo_dc_peer_connect(turbo_dc_peer_t *peer) {
     return status;
 }
 
-void turbo_dc_peer_poll(turbo_dc_peer_t *peer) {
-    if (!peer || dc_peer_acquire(peer) != 0) {
-        return;
-    }
+int turbo_dc_peer_poll(turbo_dc_peer_t *peer) {
+    /* Explicit progress is an external control operation, never recursive
+     * from a DataChannel owner that may still be executing callbacks. */
+    if (!peer || g_dc_transport_owner || dc_peer_acquire(peer) != 0)
+        return -1;
 
-    (void)dc_peer_post_owner_sync(peer, dc_peer_poll_task, peer, NULL);
+    const int status = dc_peer_post_owner_sync(peer, dc_peer_poll_task, peer, NULL);
     dc_peer_release(peer);
+    return status == SALTS_OK ? 0 : -1;
 }
 
 typedef struct dc_peer_state_query_s {
@@ -1775,12 +1851,7 @@ static void dc_peer_close_impl(turbo_dc_peer_t *peer) {
     dc_notify_state(peer, TURBO_DC_STATE_DISCONNECTING);
     dtls_session_stop(peer);
 
-    if (peer->sctp.socket) {
-        usrsctp_shutdown(peer->sctp.socket, SHUT_RDWR);
-        usrsctp_close(peer->sctp.socket);
-        peer->sctp.socket = NULL;
-    }
-
+    sctp_session_close(peer);
 
     if (peer->transport_ops && peer->transport_ops->close) {
         peer->transport_ops->close(peer);
@@ -1815,14 +1886,7 @@ static void dc_peer_destroy_resources_owner_task(void *arg1, void *arg2) {
 #endif
     dtls_session_cleanup(peer);
 
-    if (peer->sctp.socket) {
-        usrsctp_close(peer->sctp.socket);
-        peer->sctp.socket = NULL;
-    }
-    if (peer->sctp_address_registered) {
-        usrsctp_deregister_address(peer);
-        peer->sctp_address_registered = 0;
-    }
+    sctp_session_close(peer);
 
     if (peer->transport_ops && peer->transport_ops->destroy) {
         peer->transport_ops->destroy(peer);
@@ -1859,10 +1923,6 @@ static void dc_peer_destroy_resources_owner_task(void *arg1, void *arg2) {
 
     tstr_free(peer->remote_host);
     peer->remote_host = NULL;
-    tstr_free(peer->remote_fingerprint);
-    peer->remote_fingerprint = NULL;
-    tstr_free(peer->remote_fingerprint_hash);
-    peer->remote_fingerprint_hash = NULL;
 }
 
 void turbo_dc_peer_close(turbo_dc_peer_t *peer) {
@@ -2292,9 +2352,7 @@ static int dc_channel_send_owner_impl(
         peer->sctp.socket, wire_data, wire_len, NULL, 0, &spa, sizeof(spa),
         SCTP_SENDV_SPA, 0);
 #else
-    ssize_t sent = usrsctp_sendv(peer->sctp.socket, wire_data, wire_len,
-                                  NULL, 0, &spa, sizeof(spa),
-                                  SCTP_SENDV_SPA, 0);
+    ssize_t sent = sctp_send_message(peer, wire_data, wire_len, &spa);
 #endif
 
     if (sent < 0 || (size_t)sent != wire_len) {
@@ -2548,5 +2606,8 @@ turbo_dc_channel_config_t turbo_dc_default_channel_config(void) {
 }
 
 void turbo_dc_handle_timers(void) {
-    usrsctp_handle_timers(0);
+    /* A process-global SCTP timer can emit for any peer. Never pump from
+     * a DataChannel owner that another peer's callback might need. */
+    if (!g_dc_transport_owner)
+        sctp_global_handle_timers();
 }

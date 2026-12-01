@@ -220,7 +220,7 @@ TURBO_MEDIA_API void turbo_dc_peer_on_error(turbo_dc_peer_t *peer, turbo_dc_erro
  * Only SHA-256 fingerprints in colon-separated hexadecimal form are accepted.
  *
  * @return 0 on success, -1 for invalid arguments, -2 for an unsupported hash,
- *         -3 for a malformed fingerprint, or -4 on allocation failure
+ *         -3 for a malformed or incompatible fingerprint
  */
 TURBO_MEDIA_API int turbo_dc_peer_set_remote_fingerprint(
     turbo_dc_peer_t *peer,
@@ -239,6 +239,32 @@ TURBO_MEDIA_API int turbo_dc_peer_set_dtls_role(
     turbo_dc_peer_t *peer,
     int is_server
 );
+
+enum { TURBO_DC_SHA256_BYTES = 32 };
+
+/* Prepared remote DTLS parameters contain the canonical binary fingerprint
+ * and the observed handshake epoch. Preparation is read-only. Keep the peer
+ * alive, serialize negotiation on the external control thread, and do not
+ * invoke prepare from a DataChannel owner callback. Commit rejects a changed
+ * handshake state before publishing, without allocating. */
+typedef struct {
+    int is_server;
+    uint8_t sha256[TURBO_DC_SHA256_BYTES];
+    turbo_dc_state_t observed_state;
+    int handshake_started;
+} turbo_dc_remote_dtls_t;
+
+/* Optional allocation-free publication runs synchronously on the same
+ * DataChannel owner as DTLS and RTP/RTCP ingress. It must not invoke user
+ * callbacks, wait for ICE, or dispatch to another owner. */
+typedef void (*turbo_dc_remote_dtls_publish_cb)(void *context);
+
+TURBO_MEDIA_API int turbo_dc_peer_prepare_remote_dtls(
+    turbo_dc_peer_t *peer, int is_server, const char *hash,
+    const char *fingerprint, turbo_dc_remote_dtls_t *prepared);
+TURBO_MEDIA_API int turbo_dc_peer_commit_remote_dtls(
+    turbo_dc_peer_t *peer, const turbo_dc_remote_dtls_t *prepared,
+    turbo_dc_remote_dtls_publish_cb publish, void *context);
 
 /** Return 1 when the peer uses the DTLS server role, otherwise 0. */
 TURBO_MEDIA_API int turbo_dc_peer_is_dtls_server(const turbo_dc_peer_t *peer);
@@ -271,10 +297,33 @@ TURBO_MEDIA_API void turbo_dc_peer_feed_transport_data(
     const void *data,
     size_t len);
 
-TURBO_MEDIA_API void turbo_dc_peer_set_transport_data_handler(
+/* Removing the handler drains in-flight callbacks for an external caller.
+ * Self-detach revokes future callbacks without waiting for the current one.
+ * The peer must outlive the registered callback context. */
+TURBO_MEDIA_API int turbo_dc_peer_set_transport_data_handler(
     turbo_dc_peer_t *peer,
     turbo_dc_transport_data_cb callback,
     void *user_data);
+
+/* Pause and drain RTP/RTCP delivery without changing the registered handler
+ * or its user data. Resume uses that same registration, including NULL.
+ * The external control owner serializes pause/resume and registration;
+ * packets admitted while paused are dropped. Not callable on the transport
+ * owner itself. DTLS and SCTP progress are unaffected. */
+TURBO_MEDIA_API int turbo_dc_peer_set_transport_data_enabled(
+    turbo_dc_peer_t *peer, int enabled);
+
+/* Run one synchronous peer-owned operation on the existing DataChannel
+ * transport owner. Borrow context until return; the callback result is
+ * returned directly. An owner dispatch failure returns -1. Same-owner
+ * calls execute inline. The caller retains the peer and its borrowed
+ * context and must not wait for a different owner that waits for this one. */
+typedef int (*turbo_dc_owner_operation_fn)(void *context);
+TURBO_MEDIA_API int turbo_dc_peer_run_on_owner(turbo_dc_peer_t *peer,
+    turbo_dc_owner_operation_fn operation, void *context);
+
+/* True only on this peer's existing DataChannel transport owner. */
+TURBO_MEDIA_API int turbo_dc_peer_is_on_owner(const turbo_dc_peer_t *peer);
 
 /**
  * Set ICE agent for this peer (ICE transport mode only)
@@ -310,9 +359,13 @@ TURBO_MEDIA_API void turbo_dc_peer_feed_ice_data(turbo_dc_peer_t *peer, const vo
 TURBO_MEDIA_API int turbo_dc_peer_connect(turbo_dc_peer_t *peer);
 
 /**
- * Poll peer-internal state after transport/timer progress.
+ * Explicitly request one bounded progress pass on the peer's owner.
+ * The context owner also progresses every live peer between commands;
+ * an application need not poll to publish SCTP association state.
+ * Returns 0 after dispatch, -1 for rejected admission. Calling from
+ * any DataChannel owner is rejected rather than recursively polling.
  */
-TURBO_MEDIA_API void turbo_dc_peer_poll(turbo_dc_peer_t *peer);
+TURBO_MEDIA_API int turbo_dc_peer_poll(turbo_dc_peer_t *peer);
 
 /**
  * Get current state
@@ -441,13 +494,17 @@ TURBO_MEDIA_API void turbo_dc_channel_close(turbo_dc_channel_t *channel);
 TURBO_MEDIA_API turbo_dc_channel_config_t turbo_dc_default_channel_config(void);
 
 /**
- * Handle SCTP timers
+ * Advance process-global SCTP timers by elapsed monotonic milliseconds.
  *
- * IMPORTANT: When using usrsctp in "nothreads" mode, you must call this
- * function periodically (e.g., every 10ms) in your event loop to allow
- * SCTP to process internal timers and pending events.
- *
- * This is required for proper message delivery and retransmissions.
+ * Call periodically (e.g., every 10 ms) from an external control loop.
+ * PeerConnection poll already invokes this function. All callers share
+ * one clock; repeated calls do not multiply elapsed time. The pump
+ * may wait for an in-progress clock advance, socket creation or retirement,
+ * association connect, input, send, or stream reset. These operations
+ * advance the shared clock before entering native SCTP. An explicit pump
+ * on a DataChannel owner is rejected.
+ * All SCTP native callbacks are deferred to the owner poll path. Returning
+ * from this function does not imply application delivery.
  */
 TURBO_MEDIA_API void turbo_dc_handle_timers(void);
 

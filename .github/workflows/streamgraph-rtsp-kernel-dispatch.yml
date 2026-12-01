@@ -1,25 +1,41 @@
 name: Native RTSP real kernel completion and cancellation
 
-on:
+'on':
   pull_request:
     paths:
-      - 'streaming/rtsp/**'
-      - 'streaming/transport/**'
-      - 'CMakeLists.txt'
-      - 'cmake/**'
-      - '.github/actions/restore-native-sdks/**'
-      - '.github/actions/setup-native-generators/**'
-      - '.github/workflows/streamgraph-rtsp-kernel-dispatch.yml'
+      - 'streaming/rtsp/turbo_rtsp.c'
+      - 'streaming/rtsp/include/**/*.[ch]'
+      - 'streaming/rtsp/parser/**/*.[ch]'
+      - 'streaming/rtsp/parser/**/*.re'
+      - 'streaming/rtsp/parser/**/*.y'
+      - 'streaming/transport/*.[ch]'
+      - 'streaming/transport/include/**/*.[ch]'
+      - 'streaming/transport/internal/**/*.[ch]'
+      - 'sip/rtp/*.[ch]'
+      - 'sip/rtp/include/**/*.[ch]'
+      - 'sip/rtp/rtpext/**/*.[ch]'
+      - 'sip/rtp/payload/**/*.[ch]'
+      - 'media/codec/include/turbo_export.h'
+      - 'streaming/rtsp/tests/rtsp_nativeio_kernel_dispatch.c'
+      - 'streaming/rtsp/tests/rtsp_nativeio_iocp_dispatch.c'
   push:
     branches: [master]
     paths:
-      - 'streaming/rtsp/**'
-      - 'streaming/transport/**'
-      - 'CMakeLists.txt'
-      - 'cmake/**'
-      - '.github/actions/restore-native-sdks/**'
-      - '.github/actions/setup-native-generators/**'
-      - '.github/workflows/streamgraph-rtsp-kernel-dispatch.yml'
+      - 'streaming/rtsp/turbo_rtsp.c'
+      - 'streaming/rtsp/include/**/*.[ch]'
+      - 'streaming/rtsp/parser/**/*.[ch]'
+      - 'streaming/rtsp/parser/**/*.re'
+      - 'streaming/rtsp/parser/**/*.y'
+      - 'streaming/transport/*.[ch]'
+      - 'streaming/transport/include/**/*.[ch]'
+      - 'streaming/transport/internal/**/*.[ch]'
+      - 'sip/rtp/*.[ch]'
+      - 'sip/rtp/include/**/*.[ch]'
+      - 'sip/rtp/rtpext/**/*.[ch]'
+      - 'sip/rtp/payload/**/*.[ch]'
+      - 'media/codec/include/turbo_export.h'
+      - 'streaming/rtsp/tests/rtsp_nativeio_kernel_dispatch.c'
+      - 'streaming/rtsp/tests/rtsp_nativeio_iocp_dispatch.c'
   workflow_dispatch:
 
 permissions:

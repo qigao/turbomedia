@@ -105,26 +105,11 @@ static int deliver(turbo_dc_peer_t *peer) {
                                             peer->test_dtls_application_user_data);
     }
 #else
-    if (!peer->ctx->disable_sctp) {
-        usrsctp_conninput(peer, flow->application, flow->application_size, 0);
-        sctp_poll_status(peer, "post-conninput");
-    }
+    sctp_session_input(peer, flow->application, flow->application_size);
 #endif
     dc_secure_clear(flow->application, flow->application_size);
     flow->application_size = 0;
     return 1;
-}
-
-static int fingerprint(const tstr text, uint8_t output[CRYPTO_DTLS_FINGERPRINT_BYTES]) {
-    static const char hex[] = "0123456789ABCDEF";
-    if (!text || tstr_len(text) != CRYPTO_DTLS_FINGERPRINT_BYTES * 3u - 1u) return -1;
-    for (size_t i = 0; i < CRYPTO_DTLS_FINGERPRINT_BYTES; ++i) {
-        const char *hi = strchr(hex, text[3 * i]);
-        const char *lo = strchr(hex, text[3 * i + 1]);
-        if (!hi || !lo || (i && text[3 * i - 1] != ':')) return -1;
-        output[i] = (uint8_t)((hi - hex) * 16 + (lo - hex));
-    }
-    return 0;
 }
 
 static void on_retransmit(native_timer_t *timer) {
@@ -138,10 +123,11 @@ static void on_retransmit(native_timer_t *timer) {
 
 static int start(turbo_dc_peer_t *peer) {
     dc_dtls_flow_t *flow = peer->dtls.flow;
-    if (fingerprint(peer->remote_fingerprint, flow->peer_sha256) != 0) {
+    if (!peer->have_remote_sha256) {
         dc_fail_peer(peer, TURBO_DC_ERROR_DTLS_FINGERPRINT, "remote fingerprint is required");
         return -1;
     }
+    memcpy(flow->peer_sha256, peer->remote_sha256, sizeof(flow->peer_sha256));
     const crypto_tls_credentials credentials = {
         .size = sizeof(credentials), .object = peer->ctx->dtls_identity
     };
@@ -372,7 +358,7 @@ int dtls_write_application_data(turbo_dc_peer_t *peer, const void *data, size_t 
 #ifdef TURBO_MEDIA_TEST_C11_SCTP_BRIDGE
 int dtls_test_write_application_data(turbo_dc_peer_t *peer,
                                      const void *data, size_t len) {
-    if (!peer || !dc_peer_is_on_transport_owner(peer)) return -1;
+    if (!peer || !turbo_dc_peer_is_on_owner(peer)) return -1;
     return dtls_write_application_data(peer, data, len);
 }
 #endif

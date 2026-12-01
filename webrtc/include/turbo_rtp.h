@@ -203,7 +203,6 @@ typedef struct {
   uint32_t target_bitrate_bps; /* Recommended target bitrate */
   uint32_t estimated_bw_bps;   /* Estimated available bandwidth */
   float packet_loss_ratio;     /* 0.0 - 1.0 */
-  uint32_t rtt_ms;             /* Round-trip time */
   int congestion_detected;     /* 1 if congestion detected */
 } twcc_bwe_result_t;
 
@@ -261,8 +260,8 @@ typedef struct {
 
   /* Timing */
   uint32_t last_sr_ntp;  /* Last SR NTP timestamp (middle 32 bits) */
-  uint64_t last_sr_time; /* Local time when last SR received */
-  uint32_t rtt_ms;       /* Round-trip time estimate */
+  uint64_t last_sr_time; /* Monotonic time when last SR received */
+  uint32_t rtt_ms;       /* Fresh correlated SR/RR RTT; zero unavailable */
 } rtp_session_stats_t;
 
 /* =============================================================================
@@ -321,7 +320,10 @@ TURBO_MEDIA_API int rtcp_compound_add_twcc(rtcp_compound_t *compound, const rtcp
 TURBO_MEDIA_API size_t rtcp_compound_finish(rtcp_compound_t *compound);
 
 /**
- * Parse RTCP compound packet
+ * Parse RTCP compound packet. Validate complete framing, final padding and
+ * supported packet structural lengths and SDES/TWCC decoding before any
+ * callback. Callbacks borrow the individual wire packet, including its
+ * validated padding, until return.
  *
  * @param buffer    Buffer containing RTCP packet(s)
  * @param buffer_len Buffer length
@@ -405,10 +407,25 @@ TURBO_MEDIA_API int rtp_session_build_rr_block(rtp_session_t *session, uint32_t 
  */
 TURBO_MEDIA_API void rtp_session_process_sr(rtp_session_t *session, const rtcp_sr_t *sr);
 
-/**
- * Process received RTCP Receiver Report
- */
-TURBO_MEDIA_API void rtp_session_process_rr(rtp_session_t *session, const rtcp_rr_block_t *block);
+/* Record the final SR, after relay clock mapping and successful SRTCP
+ * protection, immediately before transport submission. Only the most
+ * recent forward compact LSR is tracked; zero/repeated/backward LSRs
+ * cannot qualify a new measurement. */
+TURBO_MEDIA_API void rtp_session_record_sent_sr(rtp_session_t *session,
+    const rtcp_sr_t *sr, uint64_t now_ms);
+
+/* Process an authenticated report block (from SR or RR) using local
+ * monotonic elapsed time minus DLSR. One observation per submitted SR. */
+TURBO_MEDIA_API void rtp_session_process_rr(rtp_session_t *session,
+    const rtcp_rr_block_t *block, uint64_t now_ms);
+
+/* Fresh RTT in ms, rounded up (minimum 1); zero if unavailable or age
+ * >= 30 s. The observation includes any local transport submission delay. */
+TURBO_MEDIA_API uint32_t rtp_session_get_rtt_ms(const rtp_session_t *session,
+    uint64_t now_ms);
+
+/* Invalidate outstanding correlation and sample without reusing old LSR. */
+TURBO_MEDIA_API void rtp_session_reset_rtt(rtp_session_t *session);
 
 /**
  * Get session statistics
@@ -531,7 +548,7 @@ TURBO_MEDIA_API int twcc_receiver_generate_feedback(twcc_receiver_t *receiver, r
  *
  * @param buffer    RTCP packet buffer
  * @param len       Buffer length
- * @param twcc      Output: parsed TWCC feedback
+ * @param twcc      Output: parsed TWCC feedback; NULL validates without storing it
  * @return          0 on success, -1 on error
  */
 TURBO_MEDIA_API int rtcp_parse_twcc(const uint8_t *buffer, size_t len, rtcp_twcc_t *twcc);

@@ -4,6 +4,8 @@
 #include "turbo_peer_connection.h"
 #include "turbo_rtp.h"
 #include <threads/threads.h>
+#include <core/clock.h>
+#include <stdatomic.h>
 
 enum {
   TEST_TOO_MANY_ICE_SERVERS = 5,
@@ -31,11 +33,17 @@ enum {
 typedef struct {
   int call_count;
   turbo_peer_state_t last_state;
+  atomic_uint candidate_count;
+  atomic_uint candidate_rejected;
 } test_peer_state_context_t;
 
 typedef struct {
   int call_count;
   turbo_media_track_t *last_track;
+  int first_visible_track_count;
+  int rejected_retirements;
+  const char *offer;
+  int rejected_control_reentry;
 } test_remote_track_context_t;
 
 static void on_test_peer_state(turbo_peer_connection_t *peer,
@@ -49,13 +57,60 @@ static void on_test_peer_state(turbo_peer_connection_t *peer,
   context->last_state = state;
 }
 
+/* Real host-candidate notification can run on the ICE owner rather than
+ * DataChannel. It must not synchronously retire either borrowed object. */
+static void on_test_ice_candidate(turbo_peer_connection_t *peer,
+    const char *candidate, void *user_data) {
+  test_peer_state_context_t *context = user_data;
+  turbo_media_context_t *media = turbo_peer_connection_get_media_context(peer);
+  if (candidate && media &&
+      turbo_peer_connection_destroy(peer) == -1 &&
+      turbo_media_destroy(media) == -1)
+    atomic_fetch_add_explicit(&context->candidate_rejected, 1u, memory_order_relaxed);
+  atomic_fetch_add_explicit(&context->candidate_count, 1u, memory_order_release);
+}
+
 static void on_test_remote_track(turbo_peer_connection_t *peer,
                                  turbo_media_track_t *track,
                                  void *user_data) {
   test_remote_track_context_t *context =
       (test_remote_track_context_t *)user_data;
-  (void)peer;
-
+  if (!context->call_count)
+    context->first_visible_track_count = turbo_media_get_track_count(
+        turbo_peer_connection_get_media_context(peer));
+  turbo_media_context_t *media = turbo_peer_connection_get_media_context(peer);
+  if (turbo_media_track_stop(track) == -1 &&
+      turbo_media_remove_track(track) == -1 &&
+      turbo_media_destroy(media) == -1 &&
+      turbo_peer_connection_destroy(peer) == -1)
+    ++context->rejected_retirements;
+  if (context->offer) {
+    char output[TEST_SDP_BUFFER_SIZE];
+    static const char fragment[] =
+        "m=video 9 UDP/TLS/RTP/SAVPF 120\r\na=mid:video-main\r\n"
+        "a=end-of-candidates\r\n";
+    const turbo_media_track_config_t config = {
+        .type = TURBO_RTC_MEDIA_TRACK_AUDIO,
+        .direction = TURBO_MEDIA_DIRECTION_SENDONLY,
+        .codec = TURBO_CODEC_PCMU,
+        .audio = {.sample_rate = 8000, .channels = 1, .frame_size_ms = 20}};
+    if (turbo_media_add_track(media, &config) == NULL &&
+        turbo_peer_connection_add_track_ex(peer, &config) == NULL &&
+        turbo_peer_connection_set_remote_description(peer, "offer", context->offer) == -1 &&
+        turbo_peer_connection_create_offer(peer, output, sizeof(output)) == -1 &&
+        turbo_peer_connection_create_answer(peer, output, sizeof(output)) == -1 &&
+        turbo_peer_connection_restart_ice(peer) == -1 &&
+        turbo_peer_connection_add_ice_candidate(peer,
+            "candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host") == -1 &&
+        turbo_peer_connection_apply_remote_ice_sdpfrag(peer, fragment,
+            sizeof(fragment) - 1u) == TURBO_ICE_SDPFRAG_REJECTED &&
+        turbo_peer_connection_create_local_ice_sdpfrag(peer, output, sizeof(output)) == -1 &&
+        turbo_peer_connection_poll(peer) == -1) {
+      turbo_media_track_set_user_data(track, context);
+      if (turbo_media_track_get_user_data(track) == context)
+        ++context->rejected_control_reentry;
+    }
+  }
   context->call_count++;
   context->last_track = track;
 }
@@ -84,6 +139,163 @@ static void count_transport_send(void *transport, const void *data, size_t len) 
   (void)data;
   (void)len;
   (*send_count)++;
+}
+
+/* An executing DataChannel command must observe the pre-publication
+ * registry and metadata even while a control caller is trying to change them. */
+typedef struct {
+  turbo_dc_peer_t *peer;
+  turbo_media_context_t *media;
+  turbo_media_track_t *first;
+  const turbo_media_track_config_t *config;
+  turbo_media_track_t *added;
+  atomic_int owner_entered;
+  atomic_int release_owner;
+  atomic_int control_entered;
+  atomic_int control_done;
+  int owner_result;
+  int observed_count;
+  uint8_t observed_payload;
+  uint32_t observed_ssrc;
+  int original_payload;
+} media_registry_owner_test_t;
+
+static int observe_blocked_registry(void *context) {
+  media_registry_owner_test_t *test = context;
+  atomic_store_explicit(&test->owner_entered, 1, memory_order_release);
+  while (!atomic_load_explicit(&test->release_owner, memory_order_acquire))
+    sleep_ms(1);
+  test->observed_count = turbo_media_get_track_count(test->media);
+  test->observed_payload = turbo_media_track_get_payload_type(test->first);
+  test->observed_ssrc = turbo_media_track_get_remote_ssrc(test->first);
+  return 0;
+}
+
+static void run_blocked_registry_owner(void *context) {
+  media_registry_owner_test_t *test = context;
+  test->owner_result = turbo_dc_peer_run_on_owner(test->peer,
+      observe_blocked_registry, test);
+}
+
+static void update_registry_control(void *context) {
+  media_registry_owner_test_t *test = context;
+  atomic_store_explicit(&test->control_entered, 1, memory_order_release);
+  turbo_media_track_set_payload_type(test->first, 112);
+  turbo_media_track_set_remote_ssrc(test->first, UINT32_C(0x12345678));
+  turbo_media_track_set_transport_cc_ext_id(test->first, 5);
+  turbo_media_track_set_user_data(test->first, test->media);
+  test->added = turbo_media_add_track(test->media, test->config);
+  atomic_store_explicit(&test->control_done, 1, memory_order_release);
+}
+
+static int qualify_registry_owner(turbo_dc_peer_t *peer, turbo_media_context_t *media,
+    turbo_media_track_t *track, const turbo_media_track_config_t *config) {
+  media_registry_owner_test_t test = {
+    .peer = peer, .media = media, .first = track, .config = config,
+    .owner_result = -1, .original_payload = turbo_media_track_get_payload_type(track)
+  };
+  atomic_init(&test.owner_entered, 0);
+  atomic_init(&test.release_owner, 0);
+  atomic_init(&test.control_entered, 0);
+  atomic_init(&test.control_done, 0);
+  sync_thread_t owner_thread, control_thread;
+  if (sync_thread_create(&owner_thread, run_blocked_registry_owner, &test) != 0)
+    return -1;
+  int control_started = 0, held = 0, result = -1;
+  uint64_t deadline = monotonic_ms() + 3000u;
+  while (!atomic_load_explicit(&test.owner_entered, memory_order_acquire) &&
+      monotonic_ms() < deadline) sleep_ms(1);
+  if (!atomic_load_explicit(&test.owner_entered, memory_order_acquire)) goto done;
+  if (sync_thread_create(&control_thread, update_registry_control, &test) != 0)
+    goto done;
+  control_started = 1;
+  deadline = monotonic_ms() + 3000u;
+  while (!atomic_load_explicit(&test.control_entered, memory_order_acquire) &&
+      monotonic_ms() < deadline) sleep_ms(1);
+  if (!atomic_load_explicit(&test.control_entered, memory_order_acquire)) goto done;
+  deadline = monotonic_ms() + 30u;
+  while (!atomic_load_explicit(&test.control_done, memory_order_acquire) &&
+      monotonic_ms() < deadline) sleep_ms(1);
+  held = !atomic_load_explicit(&test.control_done, memory_order_acquire);
+done:
+  atomic_store_explicit(&test.release_owner, 1, memory_order_release);
+  sync_thread_join(&owner_thread);
+  sync_thread_destroy(&owner_thread);
+  if (control_started) {
+    sync_thread_join(&control_thread);
+    sync_thread_destroy(&control_thread);
+  }
+  if (held && test.owner_result == 0 && test.observed_count == 1 &&
+      test.observed_payload == test.original_payload && test.observed_ssrc == 0 &&
+      test.added && turbo_media_get_track_count(media) == 2 &&
+      turbo_media_get_track(media, 1) == test.added &&
+      turbo_media_track_get_payload_type(track) == 112 &&
+      turbo_media_track_get_remote_ssrc(track) == UINT32_C(0x12345678) &&
+      turbo_media_track_get_transport_cc_ext_id(track) == 5 &&
+      turbo_media_track_get_user_data(track) == media)
+    result = 0;
+  if (test.added) turbo_media_remove_track(test.added);
+  if (turbo_media_get_track_count(media) != 1 || turbo_media_get_track(media, 0) != track)
+    result = -1;
+  return result;
+}
+
+typedef struct {
+  turbo_dc_peer_t *peer;
+  turbo_media_context_t *media;
+  unsigned active_count;
+  unsigned stopped_count;
+  unsigned rejected_retirements;
+  int wrong_owner;
+} media_codec_lifecycle_test_t;
+
+static void on_codec_lifecycle_state(turbo_media_track_t *track,
+    turbo_media_state_t state, void *context) {
+  media_codec_lifecycle_test_t *test = context;
+  if (turbo_media_track_get_state(track) != state)
+    test->wrong_owner = 1;
+  if (state == TURBO_MEDIA_STATE_ACTIVE || state == TURBO_MEDIA_STATE_STOPPED) {
+    /* ACTIVE owns a runtime lease; STOPPED owns the retirement gate.
+     * Neither callback may synchronously acquire the same gate. */
+    if (turbo_media_track_stop(track) == -1 &&
+        turbo_media_remove_track(track) == -1 &&
+        turbo_media_destroy(test->media) == -1 &&
+        turbo_media_track_get_state(track) == state)
+      ++test->rejected_retirements;
+    else
+      test->wrong_owner = 1;
+  }
+  if (state == TURBO_MEDIA_STATE_ACTIVE) {
+    if (!turbo_dc_peer_is_on_owner(test->peer)) test->wrong_owner = 1;
+    ++test->active_count;
+  } else if (state == TURBO_MEDIA_STATE_STOPPED) {
+    if (turbo_dc_peer_is_on_owner(test->peer)) test->wrong_owner = 1;
+    ++test->stopped_count;
+  }
+}
+
+static void qualify_codec_lifecycle(turbo_dc_peer_t *peer, turbo_media_context_t *media,
+    turbo_media_track_t *track) {
+  media_codec_lifecycle_test_t test = {.peer = peer, .media = media};
+  turbo_media_track_set_user_data(track, &test);
+  turbo_media_track_on_state(track, on_codec_lifecycle_state);
+  check_equal(turbo_media_track_start(track), 0);
+  check_equal(turbo_media_track_get_state(track), TURBO_MEDIA_STATE_ACTIVE);
+  check_equal(turbo_media_track_start(track), 0);
+  check_equal(test.active_count, 1u);
+  check_equal(turbo_media_track_stop(track), 0);
+  check_equal(turbo_media_track_get_state(track), TURBO_MEDIA_STATE_STOPPED);
+  check_equal(turbo_media_get_track_count(media), 1);
+  check_true(turbo_media_get_track(media, 0) == track);
+  check_equal(turbo_media_track_start(track), 0);
+  check_equal(turbo_media_track_get_state(track), TURBO_MEDIA_STATE_ACTIVE);
+  check_equal(turbo_media_track_stop(track), 0);
+  check_equal(test.active_count, 2u);
+  check_equal(test.stopped_count, 2u);
+  check_equal(test.rejected_retirements, 4u);
+  check_equal(test.wrong_owner, 0);
+  turbo_media_track_on_state(track, NULL);
+  turbo_media_track_set_user_data(track, NULL);
 }
 
 static void test_media_context_attach_tracks_and_detach(void) {
@@ -122,8 +334,12 @@ static void test_media_context_attach_tracks_and_detach(void) {
   check_true(turbo_media_get_track(media, 0) == track);
   check_equal((int)(turbo_media_track_get_type(track)), (int)(TURBO_RTC_MEDIA_TRACK_AUDIO));
   check_equal((int)(turbo_media_setup_srtp(media)), (int)(-1));
+  check_equal(qualify_registry_owner(peer, media, track, &track_config), 0);
+  qualify_codec_lifecycle(peer, media, track);
+  check_equal(turbo_media_remove_track(track), 0);
+  check_equal(turbo_media_get_track_count(media), 0);
 
-  turbo_media_destroy(media);
+  check_equal(turbo_media_destroy(media), 0);
   turbo_dc_peer_destroy(peer);
   turbo_dc_context_destroy(dc);
 }
@@ -407,8 +623,11 @@ static void test_peer_connection_requires_valid_remote_fingerprint(void) {
 
 static void test_peer_connection_propagates_datachannel_close(void) {
   test_peer_state_context_t state_context = {0};
+  atomic_init(&state_context.candidate_count, 0);
+  atomic_init(&state_context.candidate_rejected, 0);
   turbo_peer_callbacks_t callbacks = {
-      .on_state_change = on_test_peer_state
+      .on_state_change = on_test_peer_state,
+      .on_ice_candidate = on_test_ice_candidate
   };
   turbo_peer_config_t config = {
       .allow_loopback = 1,
@@ -421,6 +640,13 @@ static void test_peer_connection_propagates_datachannel_close(void) {
   check_not_null(peer);
   dc_peer = turbo_peer_connection_get_dc_peer(peer);
   check_not_null(dc_peer);
+  char offer[TEST_SDP_BUFFER_SIZE];
+  check_greater(turbo_peer_connection_create_offer(peer, offer, sizeof(offer)), 0);
+  const unsigned candidates = atomic_load_explicit(&state_context.candidate_count,
+      memory_order_acquire);
+  check_greater(candidates, 0u);
+  check_equal(atomic_load_explicit(&state_context.candidate_rejected,
+      memory_order_acquire), candidates);
 
   turbo_dc_peer_close(dc_peer);
   check_equal((int)(state_context.call_count), (int)(1));
@@ -430,6 +656,108 @@ static void test_peer_connection_propagates_datachannel_close(void) {
   check_equal((int)(state_context.call_count), (int)(1));
 
   turbo_peer_connection_destroy(peer);
+}
+
+/* Block a real ICE candidate notification and retire the peer from the
+ * external control owner. The track's STOPPED callback is the witness that
+ * resource retirement did not start while the ICE callback was borrowed. */
+typedef struct {
+  turbo_peer_connection_t *peer;
+  atomic_int entered;
+  atomic_int release;
+  atomic_int callback_returning;
+  atomic_int destroy_entered;
+  atomic_int destroy_done;
+  atomic_int stopped;
+  atomic_int wrong_order;
+  int destroy_result;
+} ice_peer_retirement_test_t;
+
+static void on_blocked_ice_candidate(turbo_peer_connection_t *peer,
+    const char *candidate, void *context) {
+  ice_peer_retirement_test_t *test = context;
+  (void)peer;
+  (void)candidate;
+  atomic_store_explicit(&test->entered, 1, memory_order_release);
+  while (!atomic_load_explicit(&test->release, memory_order_acquire))
+    sleep_ms(1);
+  atomic_store_explicit(&test->callback_returning, 1, memory_order_release);
+}
+
+static void on_ice_retirement_track_state(turbo_media_track_t *track,
+    turbo_media_state_t state, void *context) {
+  ice_peer_retirement_test_t *test = context;
+  (void)track;
+  if (state != TURBO_MEDIA_STATE_STOPPED) return;
+  if (!atomic_load_explicit(&test->callback_returning, memory_order_acquire))
+    atomic_store_explicit(&test->wrong_order, 1, memory_order_release);
+  atomic_fetch_add_explicit(&test->stopped, 1, memory_order_release);
+}
+
+static void destroy_ice_peer(void *context) {
+  ice_peer_retirement_test_t *test = context;
+  atomic_store_explicit(&test->destroy_entered, 1, memory_order_release);
+  test->destroy_result = turbo_peer_connection_destroy(test->peer);
+  atomic_store_explicit(&test->destroy_done, 1, memory_order_release);
+}
+
+static void test_peer_connection_drains_ice_before_media_retirement(void) {
+  ice_peer_retirement_test_t test = {.destroy_result = -1};
+  atomic_init(&test.entered, 0);
+  atomic_init(&test.release, 0);
+  atomic_init(&test.callback_returning, 0);
+  atomic_init(&test.destroy_entered, 0);
+  atomic_init(&test.destroy_done, 0);
+  atomic_init(&test.stopped, 0);
+  atomic_init(&test.wrong_order, 0);
+  const turbo_peer_config_t config = {
+      .allow_loopback = 1, .disable_datachannel = 1, .user_data = &test};
+  const turbo_peer_callbacks_t callbacks = {.on_ice_candidate = on_blocked_ice_candidate};
+  test.peer = turbo_peer_connection_create(&config, &callbacks);
+  check_not_null(test.peer);
+  if (!test.peer) return;
+
+  sync_thread_t destroy_thread;
+  int started = 0, held = 0;
+  uint64_t deadline = monotonic_ms() + 3000u;
+  while (!atomic_load_explicit(&test.entered, memory_order_acquire) &&
+      monotonic_ms() < deadline) sleep_ms(1);
+  if (!atomic_load_explicit(&test.entered, memory_order_acquire)) goto done;
+
+  const turbo_media_track_config_t track_config = {
+      .type = TURBO_RTC_MEDIA_TRACK_AUDIO, .direction = TURBO_MEDIA_DIRECTION_RECVONLY,
+      .codec = TURBO_CODEC_PCMU,
+      .audio = {.sample_rate = 8000, .channels = 1, .frame_size_ms = 20}};
+  turbo_media_track_t *track = turbo_peer_connection_add_track_ex(test.peer, &track_config);
+  if (!track) goto done;
+  turbo_media_track_set_user_data(track, &test);
+  turbo_media_track_on_state(track, on_ice_retirement_track_state);
+  if (turbo_media_track_start(track) != 0) goto done;
+
+  if (sync_thread_create(&destroy_thread, destroy_ice_peer, &test) != 0) goto done;
+  started = 1;
+  deadline = monotonic_ms() + 3000u;
+  while (!atomic_load_explicit(&test.destroy_entered, memory_order_acquire) &&
+      monotonic_ms() < deadline) sleep_ms(1);
+  if (!atomic_load_explicit(&test.destroy_entered, memory_order_acquire)) goto done;
+  deadline = monotonic_ms() + 50u;
+  while (!atomic_load_explicit(&test.stopped, memory_order_acquire) &&
+      !atomic_load_explicit(&test.destroy_done, memory_order_acquire) &&
+      monotonic_ms() < deadline) sleep_ms(1);
+  held = !atomic_load_explicit(&test.stopped, memory_order_acquire) &&
+      !atomic_load_explicit(&test.destroy_done, memory_order_acquire);
+done:
+  atomic_store_explicit(&test.release, 1, memory_order_release);
+  if (started) {
+    sync_thread_join(&destroy_thread);
+    sync_thread_destroy(&destroy_thread);
+  }
+  if (!started || test.destroy_result != 0)
+    turbo_peer_connection_destroy(test.peer);
+  check_true(held);
+  check_equal(test.destroy_result, 0);
+  check_equal(atomic_load_explicit(&test.stopped, memory_order_acquire), 1);
+  check_equal(atomic_load_explicit(&test.wrong_order, memory_order_acquire), 0);
 }
 
 static turbo_peer_connection_t *create_test_peer(void) {
@@ -469,10 +797,34 @@ static void test_peer_connection_negotiates_dtls_setup_role(void) {
   turbo_peer_connection_t *peer = create_test_peer();
 
   check_not_null(peer);
+  turbo_dc_peer_t *dc_peer = turbo_peer_connection_get_dc_peer(peer);
+  check_false(turbo_dc_peer_is_dtls_server(dc_peer));
+  char invalid_offer[TEST_SDP_BUFFER_SIZE];
+  int length = snprintf(invalid_offer, sizeof(invalid_offer),
+      "%sa=candidate:bad 1 UDP 2130706431 127.0.0.1 65536 typ host\r\n",
+      offer_actpass);
+  check_true(length > 0 && (size_t)length < sizeof(invalid_offer));
+  check_equal(turbo_peer_connection_set_remote_description(
+      peer, "offer", invalid_offer), -1);
+  check_false(turbo_dc_peer_is_dtls_server(dc_peer));
+  check_equal(turbo_media_get_track_count(
+      turbo_peer_connection_get_media_context(peer)), 0);
+  check_equal(turbo_peer_connection_create_answer(
+      peer, invalid_offer, sizeof(invalid_offer)), -1);
+
   check_equal((int)(turbo_peer_connection_set_remote_description(
              peer, "offer", offer_actpass)), (int)(0));
-  check_true(turbo_dc_peer_is_dtls_server(
-      turbo_peer_connection_get_dc_peer(peer)));
+  check_true(turbo_dc_peer_is_dtls_server(dc_peer));
+  /* The hash is validated even when the fingerprint text is unchanged. */
+  static const char wrong_hash_offer[] =
+      TEST_PEER_SDP_PREFIX
+      "a=fingerprint:sha-1 " TEST_SHA256_FINGERPRINT "\r\n"
+      "a=setup:actpass\r\n"
+      "a=sendonly\r\n"
+      "a=rtpmap:96 VP8/90000\r\n";
+  check_equal(turbo_peer_connection_set_remote_description(
+      peer, "offer", wrong_hash_offer), -1);
+  check_true(turbo_dc_peer_is_dtls_server(dc_peer));
   turbo_peer_connection_destroy(peer);
 
   peer = create_test_peer();
@@ -511,7 +863,7 @@ static void test_peer_connection_answer_uses_offered_payload_type(void) {
       "a=setup:actpass\r\n"
       "a=sendonly\r\n"
       "a=rtpmap:120 VP8/90000\r\n";
-  test_remote_track_context_t track_context = {0};
+  test_remote_track_context_t track_context = {.offer = offer};
   turbo_peer_config_t peer_config = {
       .allow_loopback = 1,
       .disable_datachannel = 1,
@@ -538,6 +890,9 @@ static void test_peer_connection_answer_uses_offered_payload_type(void) {
   check_equal((int)(turbo_media_get_track_count(media)), (int)(1));
   check_equal((int)(track_context.call_count), (int)(1));
   check_true(track_context.last_track == receive_track);
+  check_equal(track_context.rejected_retirements, 1);
+  check_equal(track_context.rejected_control_reentry, 1);
+  check_true(turbo_media_track_get_user_data(receive_track) == &track_context);
   check_equal((int)(turbo_peer_connection_set_remote_description(peer, "offer", offer)), (int)(0));
   check_equal((int)(track_context.call_count), (int)(1));
   check_equal((int)(turbo_media_get_track_count(media)), (int)(1));
@@ -546,6 +901,101 @@ static void test_peer_connection_answer_uses_offered_payload_type(void) {
       answer, "m=video 9 UDP/TLS/RTP/SAVPF 120\r\n"));
   check_not_null(strstr(answer, "a=rtpmap:120 VP8/90000\r\n"));
 
+  check_equal(turbo_peer_connection_poll(peer), 0);
+  /* A normal external registry operation is still admitted after notification. */
+  turbo_media_track_t *added = turbo_peer_connection_add_track(
+      peer, TURBO_RTC_MEDIA_TRACK_AUDIO, TURBO_MEDIA_DIRECTION_SENDONLY);
+  check_not_null(added);
+  check_equal(turbo_media_get_track_count(media), 2);
+  check_equal(turbo_media_remove_track(added), 0);
+  check_equal(turbo_media_get_track_count(media), 1);
+  turbo_peer_connection_destroy(peer);
+}
+
+static void test_peer_connection_prepares_remote_track_batch(void) {
+  static const char offer_prefix[] =
+      "v=0\r\n"
+      "o=- 1 1 IN IP4 127.0.0.1\r\n"
+      "s=-\r\n"
+      "t=0 0\r\n";
+  static const char video[] =
+      "m=video 9 UDP/TLS/RTP/SAVPF 120\r\n"
+      "a=mid:0\r\n"
+      "a=ice-ufrag:test\r\n"
+      "a=ice-pwd:test-remote-password-123\r\n"
+      "a=fingerprint:sha-256 " TEST_SHA256_FINGERPRINT "\r\n"
+      "a=setup:actpass\r\n"
+      "a=sendonly\r\n"
+      "a=rtpmap:120 VP8/90000\r\n";
+  static const char audio[] =
+      "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+      "a=mid:1\r\n"
+      "a=ice-ufrag:test\r\n"
+      "a=ice-pwd:test-remote-password-123\r\n"
+      "a=fingerprint:sha-256 " TEST_SHA256_FINGERPRINT "\r\n"
+      "a=setup:actpass\r\n"
+      "a=sendonly\r\n"
+      "a=rtpmap:111 opus/48000/2\r\n";
+  static const char extra_audio[] =
+      "m=audio 9 UDP/TLS/RTP/SAVPF 112\r\n"
+      "a=mid:2\r\n"
+      "a=ice-ufrag:test\r\n"
+      "a=ice-pwd:test-remote-password-123\r\n"
+      "a=fingerprint:sha-256 " TEST_SHA256_FINGERPRINT "\r\n"
+      "a=setup:actpass\r\n"
+      "a=sendonly\r\n"
+      "a=rtpmap:112 opus/48000/2\r\n";
+  test_remote_track_context_t observed = {0};
+  turbo_peer_config_t config = {
+      .allow_loopback = 1, .disable_datachannel = 1, .user_data = &observed
+  };
+  turbo_peer_callbacks_t callbacks = {.on_track = on_test_remote_track};
+  turbo_peer_connection_t *peer = turbo_peer_connection_create(&config, &callbacks);
+  char offer[TEST_SDP_BUFFER_SIZE];
+  check_not_null(peer);
+  turbo_media_context_t *media = turbo_peer_connection_get_media_context(peer);
+  turbo_media_track_t *existing = turbo_peer_connection_add_track(
+      peer, TURBO_RTC_MEDIA_TRACK_VIDEO, TURBO_MEDIA_DIRECTION_RECVONLY);
+  check_not_null(existing);
+  const uint8_t original_pt = turbo_media_track_get_payload_type(existing);
+
+  /* Leave exactly one slot. Two new receive tracks cannot be admitted. */
+  for (int i = 1; i < TURBO_MEDIA_MAX_TRACKS - 1; ++i)
+    check_not_null(turbo_peer_connection_add_track(
+        peer, TURBO_RTC_MEDIA_TRACK_AUDIO, TURBO_MEDIA_DIRECTION_SENDONLY));
+  check_equal(turbo_media_get_track_count(media), TURBO_MEDIA_MAX_TRACKS - 1);
+  int length = snprintf(offer, sizeof(offer), "%sa=group:BUNDLE 0 1 2\r\n%s%s%s",
+      offer_prefix, video, audio, extra_audio);
+  check_true(length > 0 && (size_t)length < sizeof(offer));
+  check_equal(turbo_peer_connection_set_remote_description(peer, "offer", offer), -1);
+  check_equal(turbo_media_get_track_count(media), TURBO_MEDIA_MAX_TRACKS - 1);
+  check_equal(turbo_media_track_get_payload_type(existing), original_pt);
+  check_equal(observed.call_count, 0);
+  check_equal(turbo_peer_connection_create_answer(peer, offer, sizeof(offer)), -1);
+
+  /* An ICE rejection after preparation must discard the detached track. */
+  length = snprintf(offer, sizeof(offer), "%sa=group:BUNDLE 0 1\r\n%s"
+      "a=candidate:bad 1 UDP 2130706431 127.0.0.1 65536 typ host\r\n%s",
+      offer_prefix, video, audio);
+  check_true(length > 0 && (size_t)length < sizeof(offer));
+  check_equal(turbo_peer_connection_set_remote_description(peer, "offer", offer), -1);
+  check_equal(turbo_media_get_track_count(media), TURBO_MEDIA_MAX_TRACKS - 1);
+  check_equal(turbo_media_track_get_payload_type(existing), original_pt);
+  check_equal(observed.call_count, 0);
+
+  /* A valid retry publishes both updates before the first track callback. */
+  length = snprintf(offer, sizeof(offer), "%sa=group:BUNDLE 0 1\r\n%s%s",
+      offer_prefix, video, audio);
+  check_true(length > 0 && (size_t)length < sizeof(offer));
+  check_equal(turbo_peer_connection_set_remote_description(peer, "offer", offer), 0);
+  check_equal(turbo_media_get_track_count(media), TURBO_MEDIA_MAX_TRACKS);
+  check_equal((int)turbo_media_track_get_payload_type(existing), 120);
+  check_equal(observed.call_count, 2);
+  check_equal(observed.first_visible_track_count, TURBO_MEDIA_MAX_TRACKS);
+  check_equal(observed.rejected_retirements, 2);
+  check_equal(turbo_peer_connection_set_remote_description(peer, "offer", offer), 0);
+  check_equal(observed.call_count, 2);
+  check_equal(turbo_media_get_track_count(media), TURBO_MEDIA_MAX_TRACKS);
   turbo_peer_connection_destroy(peer);
 }
 
@@ -698,6 +1148,11 @@ static void test_peer_connection_answers_remote_ice_restart(void) {
   char restart_answer[TEST_SDP_BUFFER_SIZE];
   char first_ufrag[TEST_ICE_CREDENTIAL_SIZE];
   char restart_ufrag[TEST_ICE_CREDENTIAL_SIZE];
+  char invalid_offer[TEST_SDP_BUFFER_SIZE];
+  static const char *const invalid_candidates[] = {
+      "a=candidate:2 1 UDP 2130706431 127.0.0.1 65536 typ host\r\n",
+      "a=candidate:2 1 UDP 2130706431 127.0.0.1 41001 typ host ufrag test\r\n"
+  };
 
   check_not_null(peer);
   check_not_null(turbo_peer_connection_add_track(
@@ -710,6 +1165,22 @@ static void test_peer_connection_answers_remote_ice_restart(void) {
              first_answer, "a=ice-ufrag:", first_ufrag, sizeof(first_ufrag))), (int)(0));
 
   pump_test_peer(peer);
+  for (size_t i = 0; i < sizeof(invalid_candidates) / sizeof(invalid_candidates[0]); ++i) {
+    int length = snprintf(invalid_offer, sizeof(invalid_offer),
+        "%sa=candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host ufrag remote-restart\r\n%s"
+        "a=end-of-candidates\r\n", restart_offer, invalid_candidates[i]);
+    check_true(length > 0 && (size_t)length < sizeof(invalid_offer));
+    check_equal(turbo_peer_connection_set_remote_description(peer, "offer", invalid_offer), -1);
+    check_greater(turbo_peer_connection_create_local_ice_sdpfrag(
+        peer, restart_answer, sizeof(restart_answer)), 0);
+    check_equal(copy_sdp_attribute(restart_answer, "a=ice-ufrag:", restart_ufrag,
+                                  sizeof(restart_ufrag)), 0);
+    check_equal(strcmp(first_ufrag, restart_ufrag), 0);
+    static const char old_credentials[] =
+        "a=ice-ufrag:test\r\na=ice-pwd:test-remote-password-123\r\n";
+    check_equal(turbo_peer_connection_apply_remote_ice_sdpfrag(
+        peer, old_credentials, sizeof(old_credentials) - 1u), 0);
+  }
   check_equal((int)(turbo_peer_connection_set_remote_description(
              peer, "offer", restart_offer)), (int)(0));
   check_greater(turbo_peer_connection_create_answer(
@@ -740,6 +1211,26 @@ static void test_peer_connection_applies_trickle_ice_sdpfrag_restart(void) {
       "a=end-of-candidates\r\n";
   static const char incomplete_restart_fragment[] =
       "a=ice-ufrag:missing-password\r\n";
+  static const char bad_batch[] =
+      "a=ice-ufrag:bad-restart\r\n"
+      "a=ice-pwd:bad-restart-password-123\r\n"
+      "a=candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host ufrag bad-restart\r\n"
+      "a=candidate:2 1 UDP 2130706431 127.0.0.1 65536 typ host\r\n";
+  static const char *const invalid_scopes[] = {
+      "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:unknown\r\na=end-of-candidates\r\n",
+      "m=audio 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\na=end-of-candidates\r\n",
+      "m=video 9 UDP/DTLS/SCTP 96\r\na=mid:0\r\na=end-of-candidates\r\n",
+      "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=end-of-candidates\r\n",
+      "a=mid:0\r\na=end-of-candidates\r\n",
+      "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\n"
+      "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\na=end-of-candidates\r\n",
+      "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\na=end-of-candidates\r\n"
+      "a=candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host\r\n"
+  };
+  static const char stale_candidate[] =
+      "a=candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host ufrag test\r\n";
+  static const char untagged_candidate[] =
+      "a=candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host\r\n";
   turbo_peer_connection_t *peer = create_test_peer();
   char first_answer[TEST_SDP_BUFFER_SIZE];
   char local_fragment[TEST_SDP_BUFFER_SIZE];
@@ -761,6 +1252,24 @@ static void test_peer_connection_applies_trickle_ice_sdpfrag_restart(void) {
   check_equal((int)(turbo_peer_connection_apply_remote_ice_sdpfrag(
               peer, incomplete_restart_fragment,
               strlen(incomplete_restart_fragment))), (int)(-1));
+  check_equal(turbo_peer_connection_apply_remote_ice_sdpfrag(
+             peer, bad_batch, sizeof(bad_batch) - 1u), TURBO_ICE_SDPFRAG_REJECTED);
+  for (size_t i = 0; i < sizeof(invalid_scopes) / sizeof(invalid_scopes[0]); ++i) {
+    char invalid_fragment[1024];
+    int length = snprintf(invalid_fragment, sizeof(invalid_fragment),
+        "a=ice-ufrag:bad-scope\r\na=ice-pwd:bad-scope-password-123\r\n%s",
+        invalid_scopes[i]);
+    check_true(length > 0 && (size_t)length < sizeof(invalid_fragment));
+    check_equal(turbo_peer_connection_apply_remote_ice_sdpfrag(
+        peer, invalid_fragment, (size_t)length), TURBO_ICE_SDPFRAG_REJECTED);
+  }
+  check_greater(turbo_peer_connection_create_local_ice_sdpfrag(
+             peer, local_fragment, sizeof(local_fragment)), 0);
+  check_equal(copy_sdp_attribute(local_fragment, "a=ice-ufrag:", restart_ufrag,
+             sizeof(restart_ufrag)), 0);
+  check_equal(strcmp(first_ufrag, restart_ufrag), 0);
+  check_equal(turbo_peer_connection_apply_remote_ice_sdpfrag(
+             peer, same_generation_fragment, sizeof(same_generation_fragment) - 1u), 0);
   check_equal((int)(turbo_peer_connection_apply_remote_ice_sdpfrag(
              peer, restart_fragment, strlen(restart_fragment))), (int)(1));
   check_greater(turbo_peer_connection_create_local_ice_sdpfrag(
@@ -771,6 +1280,16 @@ static void test_peer_connection_applies_trickle_ice_sdpfrag_restart(void) {
   check_true(strcmp(first_ufrag, restart_ufrag) != 0);
   check_not_null(strstr(local_fragment, "m=video 9 UDP/TLS/RTP/SAVPF 96"));
   check_not_null(strstr(local_fragment, "a=mid:0\r\n"));
+  check_equal(turbo_peer_connection_apply_remote_ice_sdpfrag(
+      peer, stale_candidate, sizeof(stale_candidate) - 1u), TURBO_ICE_SDPFRAG_REJECTED);
+  check_equal(turbo_peer_connection_apply_remote_ice_sdpfrag(
+      peer, restart_fragment, sizeof(restart_fragment) - 1u), 0);
+  check_equal(turbo_peer_connection_restart_ice(peer), 0);
+  check_equal(turbo_peer_connection_apply_remote_ice_sdpfrag(
+      peer, untagged_candidate, sizeof(untagged_candidate) - 1u), TURBO_ICE_SDPFRAG_REJECTED);
+  check_equal(turbo_peer_connection_add_ice_candidate(peer, untagged_candidate + 2), -1);
+  check_equal(turbo_peer_connection_apply_remote_ice_sdpfrag(
+      peer, restart_fragment, sizeof(restart_fragment) - 1u), TURBO_ICE_SDPFRAG_REJECTED);
 
   turbo_peer_connection_destroy(peer);
 }
@@ -785,8 +1304,10 @@ spec("test_media_engine") {
   it("test_peer_connection_accepts_turbonet_turn_configuration") { test_peer_connection_accepts_turbonet_turn_configuration(); };
   it("test_peer_connection_requires_valid_remote_fingerprint") { test_peer_connection_requires_valid_remote_fingerprint(); };
   it("test_peer_connection_propagates_datachannel_close") { test_peer_connection_propagates_datachannel_close(); };
+  it("test_peer_connection_drains_ice_before_media_retirement") { test_peer_connection_drains_ice_before_media_retirement(); };
   it("test_peer_connection_negotiates_dtls_setup_role") { test_peer_connection_negotiates_dtls_setup_role(); };
   it("test_peer_connection_answer_uses_offered_payload_type") { test_peer_connection_answer_uses_offered_payload_type(); };
+  it("test_peer_connection_prepares_remote_track_batch") { test_peer_connection_prepares_remote_track_batch(); };
   it("test_peer_connection_answer_preserves_rejected_media_sections") { test_peer_connection_answer_preserves_rejected_media_sections(); };
   it("test_peer_connection_local_ice_restart_changes_credentials") { test_peer_connection_local_ice_restart_changes_credentials(); };
   it("test_peer_connection_completes_local_ice_restart_with_new_answer") { test_peer_connection_completes_local_ice_restart_with_new_answer(); };

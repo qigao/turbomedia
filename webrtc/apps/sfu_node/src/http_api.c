@@ -580,7 +580,9 @@ static int parse_media_etag(const char *value, uint64_t *version_out) {
         return -1;
     }
     length = strlen(value);
-    if (length < 3 || value[0] != '"' || value[length - 1] != '"') {
+    /* Strong validators are opaque, exact strings. "01" is not "1". */
+    if (length < 3 || value[0] != '"' || value[length - 1] != '"' ||
+        value[1] == '0') {
         return -1;
     }
     for (size_t i = 1; i + 1 < length; ++i) {
@@ -1117,7 +1119,8 @@ static void handle_get_webrtc_session(Req *req, Res *res) {
 }
 
 static void handle_media_session_post(Req *req, Res *res,
-                                      const char *resource_kind) {
+                                      sfu_node_media_resource_kind_t kind) {
+    const char *resource_kind = kind == SFU_NODE_MEDIA_RESOURCE_WHIP ? "whip" : "whep";
     sfu_node_app_server_t *server = sfu_node_http_server_from_req(req);
     const sfu_node_app_config_t *config;
     turbo_sfu_node_t *node;
@@ -1133,7 +1136,7 @@ static void handle_media_session_post(Req *req, Res *res,
     int created = 0;
     int location_length;
 
-    if (!server || !resource_kind) {
+    if (!server) {
         send_text(res, INTERNAL_SERVER_ERROR, "SFU node is unavailable");
         return;
     }
@@ -1193,7 +1196,7 @@ static void handle_media_session_post(Req *req, Res *res,
     }
 
     if (sfu_node_app_server_create_owned_media_session(
-            server, room_id, participant_id, session_id) != 0) {
+            server, room_id, participant_id, session_id, kind) != 0) {
         send_text(res, CONFLICT,
                   "Participant already has an active WebRTC media session");
         goto cleanup;
@@ -1208,7 +1211,7 @@ static void handle_media_session_post(Req *req, Res *res,
         server, room_id, participant_id, session_id);
     if (!answer ||
         sfu_node_app_server_get_media_session_version(
-            server, room_id, participant_id, session_id, &version) != 0) {
+            server, room_id, participant_id, session_id, kind, &version) != 0) {
         send_text(res, INTERNAL_SERVER_ERROR,
                   "Failed to create the SDP answer");
         goto cleanup;
@@ -1233,21 +1236,22 @@ static void handle_media_session_post(Req *req, Res *res,
 cleanup:
     if (created) {
         sfu_node_app_server_remove_media_session(
-            server, room_id, participant_id, session_id);
+            server, room_id, participant_id, session_id, kind);
     }
     free(answer);
     free(offer);
 }
 
 static void handle_whip_post(Req *req, Res *res) {
-    handle_media_session_post(req, res, "whip");
+    handle_media_session_post(req, res, SFU_NODE_MEDIA_RESOURCE_WHIP);
 }
 
 static void handle_whep_post(Req *req, Res *res) {
-    handle_media_session_post(req, res, "whep");
+    handle_media_session_post(req, res, SFU_NODE_MEDIA_RESOURCE_WHEP);
 }
 
-static void handle_media_session_patch(Req *req, Res *res) {
+static void handle_media_session_patch(Req *req, Res *res,
+                                       sfu_node_media_resource_kind_t kind) {
     sfu_node_app_server_t *server = sfu_node_http_server_from_req(req);
     const sfu_node_app_config_t *config;
     const char *room_id = get_params(req, "room_id");
@@ -1281,7 +1285,8 @@ static void handle_media_session_patch(Req *req, Res *res) {
         return;
     }
     if (!req->body || req->body_len == 0 ||
-        req->body_len > SFU_NODE_MEDIA_SDP_MAX_LENGTH) {
+        req->body_len > SFU_NODE_MEDIA_SDP_MAX_LENGTH ||
+        memchr(req->body, '\0', req->body_len) != NULL) {
         send_text(res, BAD_REQUEST, "Invalid ICE SDP fragment body");
         return;
     }
@@ -1302,13 +1307,15 @@ static void handle_media_session_patch(Req *req, Res *res) {
         return;
     }
     result = sfu_node_app_server_apply_remote_ice_sdpfrag(
-        server, room_id, participant_id, session_id, expected_version,
+        server, room_id, participant_id, session_id, kind, expected_version,
         req->body, req->body_len, local_fragment,
         SFU_NODE_MEDIA_SDP_MAX_LENGTH + 1, &current_version);
     if (result == SFU_NODE_MEDIA_SESSION_NOT_FOUND) {
         send_text(res, NOT_FOUND, "Media session not found");
     } else if (result == SFU_NODE_MEDIA_SESSION_PRECONDITION_FAILED) {
         send_text(res, PRECONDITION_FAILED, "Media resource ETag is stale");
+    } else if (result == SFU_NODE_MEDIA_SESSION_TERMINAL) {
+        send_text(res, INTERNAL_SERVER_ERROR, "ICE session cannot continue");
     } else if (result < 0) {
         send_text(res, BAD_REQUEST, "Invalid ICE SDP fragment");
     } else {
@@ -1325,7 +1332,8 @@ static void handle_media_session_patch(Req *req, Res *res) {
     free(local_fragment);
 }
 
-static void handle_media_session_delete(Req *req, Res *res) {
+static void handle_media_session_delete(Req *req, Res *res,
+                                        sfu_node_media_resource_kind_t kind) {
     sfu_node_app_server_t *server = sfu_node_http_server_from_req(req);
     const sfu_node_app_config_t *config;
     const char *room_id = get_params(req, "room_id");
@@ -1349,7 +1357,7 @@ static void handle_media_session_delete(Req *req, Res *res) {
         return;
     }
     result = sfu_node_app_server_remove_media_session(
-        server, room_id, participant_id, session_id);
+        server, room_id, participant_id, session_id, kind);
     if (result == SFU_NODE_MEDIA_SESSION_NOT_FOUND) {
         send_text(res, NOT_FOUND, "Media session not found");
         return;
@@ -1361,6 +1369,24 @@ static void handle_media_session_delete(Req *req, Res *res) {
     }
     set_header(res, "Cache-Control", "no-store");
     reply(res, NO_CONTENT, "text/plain", "", 0);
+}
+
+/* Route registration supplies the resource kind; no request path parsing
+ * or user-controlled kind override in the common handlers. */
+static void handle_whip_patch(Req *req, Res *res) {
+    handle_media_session_patch(req, res, SFU_NODE_MEDIA_RESOURCE_WHIP);
+}
+
+static void handle_whep_patch(Req *req, Res *res) {
+    handle_media_session_patch(req, res, SFU_NODE_MEDIA_RESOURCE_WHEP);
+}
+
+static void handle_whip_delete(Req *req, Res *res) {
+    handle_media_session_delete(req, res, SFU_NODE_MEDIA_RESOURCE_WHIP);
+}
+
+static void handle_whep_delete(Req *req, Res *res) {
+    handle_media_session_delete(req, res, SFU_NODE_MEDIA_RESOURCE_WHEP);
 }
 
 static void handle_command(Req *req, Res *res) {
@@ -2132,8 +2158,10 @@ SFU_NODE_HTTP_ROUTE_ADAPTER(handle_tenant_quota_snapshot)
 SFU_NODE_HTTP_ROUTE_ADAPTER(handle_tenant_quota_update)
 SFU_NODE_HTTP_ROUTE_ADAPTER(handle_whip_post)
 SFU_NODE_HTTP_ROUTE_ADAPTER(handle_whep_post)
-SFU_NODE_HTTP_ROUTE_ADAPTER(handle_media_session_patch)
-SFU_NODE_HTTP_ROUTE_ADAPTER(handle_media_session_delete)
+SFU_NODE_HTTP_ROUTE_ADAPTER(handle_whip_patch)
+SFU_NODE_HTTP_ROUTE_ADAPTER(handle_whep_patch)
+SFU_NODE_HTTP_ROUTE_ADAPTER(handle_whip_delete)
+SFU_NODE_HTTP_ROUTE_ADAPTER(handle_whep_delete)
 
 CHTTP_ACTION(sfu_node_handle_options_route);
 int sfu_node_handle_options_route(void *user, const chttp_invocation *invocation) {
@@ -2239,16 +2267,16 @@ static int sfu_node_http_init(sfu_node_http_api_t *api, const char *host,
                         "/whep/:room_id/:participant_id", sfu_node_handle_whep_post_route),
          SFU_HTTP_ROUTE_ALWAYS},
         {CHTTP_MAPPING(CHTTP_METHOD_PATCH,
-                        "/whip/:room_id/:participant_id/sessions/:session_id", sfu_node_handle_media_session_patch_route),
+                        "/whip/:room_id/:participant_id/sessions/:session_id", sfu_node_handle_whip_patch_route),
          SFU_HTTP_ROUTE_ALWAYS},
         {CHTTP_MAPPING(CHTTP_METHOD_PATCH,
-                        "/whep/:room_id/:participant_id/sessions/:session_id", sfu_node_handle_media_session_patch_route),
+                        "/whep/:room_id/:participant_id/sessions/:session_id", sfu_node_handle_whep_patch_route),
          SFU_HTTP_ROUTE_ALWAYS},
         {CHTTP_MAPPING(CHTTP_METHOD_DELETE,
-                        "/whip/:room_id/:participant_id/sessions/:session_id", sfu_node_handle_media_session_delete_route),
+                        "/whip/:room_id/:participant_id/sessions/:session_id", sfu_node_handle_whip_delete_route),
          SFU_HTTP_ROUTE_ALWAYS},
         {CHTTP_MAPPING(CHTTP_METHOD_DELETE,
-                        "/whep/:room_id/:participant_id/sessions/:session_id", sfu_node_handle_media_session_delete_route),
+                        "/whep/:room_id/:participant_id/sessions/:session_id", sfu_node_handle_whep_delete_route),
          SFU_HTTP_ROUTE_ALWAYS},
     };
     static const char *const option_paths[] = {

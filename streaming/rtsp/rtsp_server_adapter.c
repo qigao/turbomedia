@@ -4,7 +4,9 @@
 
 #include "turbo_rtsp_sdp.h"
 #include "turbo_rtsp_rtp.h"
+#include <turbo_rtcp_cname.h>
 #include "core/uuid.h"
+#include <core/clock.h>
 #include <core/error_codes.h>
 
 #include <stdio.h>
@@ -15,6 +17,7 @@
 #define TURBO_MEDIA_RTSP_ADAPTER_MAX_TRACKS TURBO_RTSP_SDP_MAX_MEDIA
 #define TURBO_MEDIA_RTSP_ADAPTER_DEFAULT_SESSION_ID "00000001"
 #define TURBO_MEDIA_RTSP_ADAPTER_MAX_SDP 2048
+#define TURBO_MEDIA_RTSP_SR_INTERVAL_MS 5000u
 
 typedef enum {
     TURBO_MEDIA_RTSP_SESSION_INIT = 0,
@@ -31,6 +34,13 @@ typedef struct {
     int rtp_channel;
     int rtcp_channel;
     int setup;
+    /* Media owner only, from accepted RTP records for this subscription. */
+    uint32_t send_ssrc;
+    uint32_t send_packets;
+    uint32_t send_octets;
+    uint64_t last_sr_ms;
+    int has_send_ssrc;
+    int sr_sent;
 } turbo_media_rtsp_adapter_track_t;
 
 typedef struct {
@@ -40,6 +50,7 @@ typedef struct {
     turbo_rtsp_transport_mode_t mode;
     char presentation_uri[TURBO_RTSP_MAX_URI_LEN];
     char session_id[TURBO_RTSP_MAX_HEADER_VALUE_LEN];
+    char cname[SALTS_UUID_STRING_SIZE];
     char transport[TURBO_RTSP_MAX_HEADER_VALUE_LEN];
     char sdp[TURBO_MEDIA_RTSP_ADAPTER_MAX_SDP];
     turbo_media_rtsp_adapter_track_t tracks[TURBO_MEDIA_RTSP_ADAPTER_MAX_TRACKS];
@@ -127,7 +138,6 @@ static turbo_media_rtsp_adapter_session_t *turbo_media_rtsp_adapter_get_binding(
     size_t i;
     turbo_media_rtsp_adapter_session_t *binding;
     uuid_t uuid;
-    char uuid_text[SALTS_UUID_STRING_SIZE];
 
     binding = turbo_media_rtsp_adapter_find_binding(adapter, session);
     if (binding) return binding;
@@ -146,7 +156,7 @@ static turbo_media_rtsp_adapter_session_t *turbo_media_rtsp_adapter_get_binding(
                          uri);
             }
             if (uuid_v4_generate(uuid) != SALTS_OK ||
-                uuid_format(uuid, uuid_text, sizeof(uuid_text)) != SALTS_OK) {
+                uuid_format(uuid, binding->cname, sizeof(binding->cname)) != SALTS_OK) {
                 memset(binding, 0, sizeof(*binding));
                 return NULL;
             }
@@ -158,7 +168,7 @@ static turbo_media_rtsp_adapter_session_t *turbo_media_rtsp_adapter_get_binding(
                     adapter->session_id[0]
                         ? adapter->session_id
                         : TURBO_MEDIA_RTSP_ADAPTER_DEFAULT_SESSION_ID,
-                    uuid_text);
+                    binding->cname);
                 if (written < 0 || (size_t)written >= sizeof(binding->session_id)) {
                     memset(binding, 0, sizeof(*binding));
                     return NULL;
@@ -306,35 +316,94 @@ static int turbo_media_rtsp_adapter_format_transport(
     return TURBO_MEDIA_OK;
 }
 
+/* Both RTP and RTCP records consume the same bounded native transport
+ * budget. A report failure follows the existing endpoint retirement path;
+ * it is not silently dropped, retried or counted as publisher failure. */
+static int turbo_media_rtsp_adapter_send_record(
+    turbo_media_rtsp_adapter_session_t *binding, uint8_t channel,
+    const uint8_t *data, size_t size) {
+    const int status = turbo_rtsp_session_send_interleaved_frame(
+        binding->rtsp_session, channel, data, size);
+    switch (status) {
+    case SALTS_OK:
+        binding->delivery_admitted = 1;
+        return TURBO_MEDIA_OK;
+    case SALTS_ENOBUFS:
+    case SALTS_EBUSY:
+    case SALTS_EMSGSIZE: return TURBO_MEDIA_ERR_FULL;
+    case SALTS_ENOMEM: return TURBO_MEDIA_ERR_NOMEM;
+    case SALTS_EINVAL: return TURBO_MEDIA_ERR_INVALID;
+    default: return TURBO_MEDIA_ERR_STATE;
+    }
+}
+
+static int turbo_media_rtsp_adapter_send_media(
+    turbo_media_rtsp_adapter_session_t *binding,
+    turbo_media_rtsp_adapter_track_t *track, const turbo_media_frame_t *frame) {
+    turbo_rtsp_rtp_header_t rtp;
+    size_t header_len;
+    if (frame->size > UINT16_MAX) return TURBO_MEDIA_ERR_FULL;
+    if (turbo_rtsp_rtp_parse_header(frame->data, frame->size, &rtp, &header_len) != 0)
+        return TURBO_MEDIA_ERR_INVALID;
+
+    int rc = turbo_media_rtsp_adapter_send_record(
+        binding, (uint8_t)track->rtp_channel, frame->data, frame->size);
+    if (rc != TURBO_MEDIA_OK) return rc;
+
+    /* RTSP preserves the wire SSRC. A new primary SSRC starts a new
+     * report/counter namespace. Auxiliary packets cannot switch it. */
+    const int primary = rtp.payload_type == track->info.payload_type;
+    if (primary && (!track->has_send_ssrc || track->send_ssrc != rtp.ssrc)) {
+        track->has_send_ssrc = 1;
+        track->send_ssrc = rtp.ssrc;
+        track->send_packets = 0;
+        track->send_octets = 0;
+        track->sr_sent = 0;
+    }
+    if (!track->has_send_ssrc || track->send_ssrc != rtp.ssrc)
+        return TURBO_MEDIA_OK;
+    ++track->send_packets;
+    track->send_octets += (uint32_t)rtp.payload_len;
+    if (!primary || !frame->has_sender_ntp) return TURBO_MEDIA_OK;
+
+    const uint64_t now = monotonic_ms();
+    if (track->sr_sent && now - track->last_sr_ms < TURBO_MEDIA_RTSP_SR_INTERVAL_MS)
+        return TURBO_MEDIA_OK;
+
+    /* Emit an exact source-clock pair for the admitted packet, not an
+     * arrival-time estimate. The per-player UUID CNAME is shared by every
+     * track of this subscription. Counts describe admitted RTP records. */
+    const turbo_rtsp_rtcp_sender_info_t sr = {
+        .ssrc = rtp.ssrc, .ntp_timestamp = frame->sender_ntp,
+        .rtp_timestamp = rtp.timestamp, .packet_count = track->send_packets,
+        .octet_count = track->send_octets
+    };
+    uint8_t report[128];
+    const int sr_len = turbo_rtsp_rtcp_write_sender_report(report, sizeof(report), &sr, NULL, 0);
+    if (sr_len < 0) return TURBO_MEDIA_ERR_INVALID;
+    const int sdes_len = rtcp_sdes_write_cname(
+        report + sr_len, sizeof(report) - (size_t)sr_len,
+        rtp.ssrc, binding->cname, strlen(binding->cname));
+    if (sdes_len < 0) return TURBO_MEDIA_ERR_INVALID;
+    rc = turbo_media_rtsp_adapter_send_record(
+        binding, (uint8_t)track->rtcp_channel, report, (size_t)sr_len + (size_t)sdes_len);
+    if (rc == TURBO_MEDIA_OK) {
+        track->sr_sent = 1;
+        track->last_sr_ms = now;
+    }
+    return rc;
+}
+
 static int turbo_media_rtsp_adapter_frame_to_rtsp(
     const turbo_media_frame_t *frame,
     void *user_data) {
-    turbo_media_rtsp_adapter_session_t *binding =
-        (turbo_media_rtsp_adapter_session_t *)user_data;
-    size_t i;
-
-    if (!binding || !binding->active || !binding->rtsp_session || !frame) {
+    turbo_media_rtsp_adapter_session_t *binding = user_data;
+    if (!binding || !binding->active || !binding->rtsp_session || !frame)
         return TURBO_MEDIA_ERR_INVALID;
-    }
-
-    for (i = 0; i < binding->track_count; ++i) {
-        const turbo_media_rtsp_adapter_track_t *track = &binding->tracks[i];
-        if (track->setup && track->info.track_id == frame->track_id) {
-            const int status = turbo_rtsp_session_send_interleaved_frame(
-                binding->rtsp_session, (uint8_t)track->rtp_channel,
-                frame->data, frame->size);
-            switch (status) {
-            case SALTS_OK:
-                binding->delivery_admitted = 1;
-                return TURBO_MEDIA_OK;
-            case SALTS_ENOBUFS:
-            case SALTS_EBUSY:
-            case SALTS_EMSGSIZE: return TURBO_MEDIA_ERR_FULL;
-            case SALTS_ENOMEM: return TURBO_MEDIA_ERR_NOMEM;
-            case SALTS_EINVAL: return TURBO_MEDIA_ERR_INVALID;
-            default: return TURBO_MEDIA_ERR_STATE;
-            }
-        }
+    for (size_t i = 0; i < binding->track_count; ++i) {
+        turbo_media_rtsp_adapter_track_t *track = &binding->tracks[i];
+        if (track->setup && track->info.track_id == frame->track_id)
+            return turbo_media_rtsp_adapter_send_media(binding, track, frame);
     }
     return TURBO_MEDIA_OK;
 }

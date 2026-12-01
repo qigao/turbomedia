@@ -270,7 +270,10 @@ int main(int argc, char **argv) {
   }
   if (atomic_load(&app.running)) {
     TLOG_INFO("Starting ICE connectivity checks...");
-    ice_integration_end_of_candidates(app.ice);
+    if (ice_integration_end_of_candidates(app.ice) != 0) {
+      TLOG_ERROR("Failed to complete remote ICE candidate admission");
+      atomic_store(&app.running, 0);
+    }
   }
 
   /* ========== Main Loop ========== */

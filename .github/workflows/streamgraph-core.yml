@@ -1,18 +1,21 @@
 name: StreamGraph typed core contracts
 
-on:
-  push:
-    paths:
-      - 'cmake/ci/m16-sdk-lock.json'
-      - 'streamgraph/**'
-      - '.github/workflows/streamgraph-core.yml'
-      - 'CMakeLists.txt'
+'on':
   pull_request:
     paths:
-      - 'cmake/ci/m16-sdk-lock.json'
-      - 'streamgraph/**'
-      - '.github/workflows/streamgraph-core.yml'
-      - 'CMakeLists.txt'
+      - 'streamgraph/src/**/*.[ch]'
+      - 'streamgraph/include/**/*.[ch]'
+      - 'media/codec/include/turbo_export.h'
+      - 'streamgraph/tests/test_*.c'
+      - 'streamgraph/tests/fixtures/**/*.[ch]'
+  push:
+    branches: [master]
+    paths:
+      - 'streamgraph/src/**/*.[ch]'
+      - 'streamgraph/include/**/*.[ch]'
+      - 'media/codec/include/turbo_export.h'
+      - 'streamgraph/tests/test_*.c'
+      - 'streamgraph/tests/fixtures/**/*.[ch]'
   workflow_dispatch:
 
 permissions:
