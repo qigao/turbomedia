@@ -1143,6 +1143,99 @@ static int rtc_restart_wait_connected(turbo_peer_connection_t *receiver,
     return -1;
 }
 
+/* Reuse the real connected restart peer and its negotiated SRTP sender.
+ * The transport callback blocks an admitted RTP handoff, not a fake codec. */
+typedef struct {
+    turbo_media_track_t *track;
+    atomic_int entered;
+    atomic_int release_send;
+    atomic_int stop_entered;
+    atomic_int stop_done;
+    int send_result;
+} rtc_retire_send_t;
+
+static void rtc_retire_block_send(void *arg, const void *data, size_t len) {
+    rtc_retire_send_t *test = arg;
+    const uint8_t *bytes = data;
+    if (!len || bytes[0] < 128u || bytes[0] >= 192u) return;
+    atomic_store_explicit(&test->entered, 1, memory_order_release);
+    while (!atomic_load_explicit(&test->release_send, memory_order_acquire))
+        sleep_ms(1);
+}
+
+static void rtc_retire_send_thread(void *arg) {
+    rtc_retire_send_t *test = arg;
+    static const uint8_t rtp[] = {
+        0x80, 0xef, 0, 4, 0, 3, 0xad, 0xc0, 1, 2, 3, 4, 0xf8, 0xff, 0xfe
+    };
+    test->send_result = turbo_media_track_send_rtp_packet(
+        test->track, rtp, sizeof(rtp), NULL);
+}
+
+static void rtc_retire_stop_thread(void *arg) {
+    rtc_retire_send_t *test = arg;
+    atomic_store_explicit(&test->stop_entered, 1, memory_order_release);
+    turbo_media_track_stop(test->track);
+    atomic_store_explicit(&test->stop_done, 1, memory_order_release);
+}
+
+static int rtc_qualify_send_retirement(turbo_peer_connection_t *peer,
+                                      turbo_media_track_t *track) {
+    rtc_retire_send_t test = {.track = track, .send_result = -1};
+    atomic_init(&test.entered, 0);
+    atomic_init(&test.release_send, 0);
+    atomic_init(&test.stop_entered, 0);
+    atomic_init(&test.stop_done, 0);
+    turbo_dc_peer_t *dc = turbo_peer_connection_get_dc_peer(peer);
+    turbo_media_context_t *ctx = turbo_peer_connection_get_media_context(peer);
+    sync_thread_t send_thread, stop_thread;
+    int send_started = 0, stop_started = 0, drained = 0;
+    int result = -1;
+
+    if (turbo_dc_peer_set_external_transport(dc, &test, rtc_retire_block_send) != 0)
+        return -1;
+    if (sync_thread_create(&send_thread, rtc_retire_send_thread, &test) != 0)
+        goto done;
+    send_started = 1;
+    uint64_t deadline = monotonic_ms() + 3000u;
+    while (!atomic_load_explicit(&test.entered, memory_order_acquire) &&
+           monotonic_ms() < deadline) sleep_ms(1);
+    if (!atomic_load_explicit(&test.entered, memory_order_acquire)) goto done;
+
+    if (sync_thread_create(&stop_thread, rtc_retire_stop_thread, &test) != 0)
+        goto done;
+    stop_started = 1;
+    deadline = monotonic_ms() + 3000u;
+    while (!atomic_load_explicit(&test.stop_done, memory_order_acquire) &&
+           turbo_media_track_get_state(track) != TURBO_MEDIA_STATE_STOPPING &&
+           monotonic_ms() < deadline) sleep_ms(1);
+    drained = atomic_load_explicit(&test.stop_entered, memory_order_acquire) &&
+        turbo_media_track_get_state(track) == TURBO_MEDIA_STATE_STOPPING &&
+        !atomic_load_explicit(&test.stop_done, memory_order_acquire);
+    /* The admitted sender is still blocked; new work cannot enter. */
+    if (drained && turbo_media_handle_timers(ctx) != 0) drained = 0;
+
+done:
+    atomic_store_explicit(&test.release_send, 1, memory_order_release);
+    if (send_started) {
+        sync_thread_join(&send_thread);
+        sync_thread_destroy(&send_thread);
+    }
+    if (stop_started) {
+        sync_thread_join(&stop_thread);
+        sync_thread_destroy(&stop_thread);
+    }
+    if (drained && test.send_result == 0 &&
+        atomic_load_explicit(&test.stop_done, memory_order_acquire) &&
+        turbo_media_track_get_state(track) == TURBO_MEDIA_STATE_STOPPED &&
+        turbo_media_get_track_count(ctx) == 1) {
+        turbo_media_remove_track(track);
+        if (turbo_media_get_track_count(ctx) == 0) result = 0;
+    }
+    turbo_dc_peer_set_external_transport(dc, NULL, NULL);
+    return result;
+}
+
 static int rtc_native_qualify_restart(void) {
     rtc_native_capture_t rcv = {0}, snd = {0};
     rtc_native_capture_init(&rcv);
@@ -1315,6 +1408,10 @@ static int rtc_native_qualify_restart(void) {
         }
         sleep_ms(1);
     } while (monotonic_ms() < deadline);
+    if (result == 0) {
+        stage = "admitted SRTP send drains before track retirement";
+        result = rtc_qualify_send_retirement(sender, send);
+    }
 done:
     if (dc) turbo_dc_peer_set_transport_data_handler(dc, NULL, NULL);
     if (recv) turbo_media_track_on_frame(recv, NULL);
