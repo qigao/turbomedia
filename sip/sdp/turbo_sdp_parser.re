@@ -34,7 +34,7 @@ static int parse_media_line(sdp_session_t *sdp, const char *line, sdp_media_t **
 static int parse_attribute_line(sdp_media_t *media, const char *line);
 static int parse_rtpmap(sdp_media_t *media, const char *value);
 static int parse_fmtp(sdp_media_t *media, const char *value);
-static int parse_candidate(sdp_media_t *media, const char *value);
+static int parse_candidate(sdp_media_t *media, const char *line);
 static int parse_fingerprint(sdp_media_t *media, const char *value);
 static int parse_extmap(sdp_media_t *media, const char *value);
 
@@ -495,7 +495,15 @@ static int parse_attribute_line(sdp_media_t *media, const char *line) {
 
         // candidate:1 1 udp 2130706431 192.168.1.1 54321 typ host
         "candidate:" {
-            return parse_candidate(media, YYCURSOR);
+            return parse_candidate(media, line);
+        }
+
+        "end-of-candidates" {
+            if ((*YYCURSOR != '\r' && *YYCURSOR != '\n' &&
+                 *YYCURSOR != '\0') || media->end_of_candidates)
+                return -1;
+            media->end_of_candidates = 1;
+            return 0;
         }
 
         // ice-ufrag:abcd
@@ -687,31 +695,13 @@ static int parse_fmtp(sdp_media_t *media, const char *value) {
     return 0;
 }
 
-static int parse_candidate(sdp_media_t *media, const char *value) {
-    if (media->candidate_count >= SDP_MAX_CANDIDATES)
-        return 0;
-
-    sdp_candidate_t *cand = &media->candidates[media->candidate_count];
-    memset(cand, 0, sizeof(*cand));
-
-    if (sscanf(value, "%31s %d %7s %u %63s %hu typ %15s",
-               cand->foundation, &cand->component, cand->transport,
-               &cand->priority, cand->address, &cand->port, cand->type) == 7) {
-
-        // Parse optional related address
-        const char *raddr = strstr(value, "raddr ");
-        const char *rport = strstr(value, "rport ");
-        if (raddr) {
-            sscanf(raddr + 6, "%63s", cand->rel_addr);
-        }
-        if (rport) {
-            sscanf(rport + 6, "%hu", &cand->rel_port);
-        }
-
-        media->candidate_count++;
-        return 0;
-    }
-    return -1;
+static int parse_candidate(sdp_media_t *media, const char *line) {
+    char candidate[SDP_CANDIDATE_CAPACITY];
+    size_t length = strcspn(line, "\r\n");
+    if (length >= sizeof(candidate)) return -1;
+    memcpy(candidate, line, length);
+    candidate[length] = '\0';
+    return sdp_media_add_candidate(media, candidate);
 }
 
 static int parse_fingerprint(sdp_media_t *media, const char *value) {

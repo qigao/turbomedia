@@ -698,6 +698,11 @@ static void test_peer_connection_answers_remote_ice_restart(void) {
   char restart_answer[TEST_SDP_BUFFER_SIZE];
   char first_ufrag[TEST_ICE_CREDENTIAL_SIZE];
   char restart_ufrag[TEST_ICE_CREDENTIAL_SIZE];
+  char invalid_offer[TEST_SDP_BUFFER_SIZE];
+  static const char *const invalid_candidates[] = {
+      "a=candidate:2 1 UDP 2130706431 127.0.0.1 65536 typ host\r\n",
+      "a=candidate:2 1 UDP 2130706431 127.0.0.1 41001 typ host ufrag test\r\n"
+  };
 
   check_not_null(peer);
   check_not_null(turbo_peer_connection_add_track(
@@ -710,6 +715,22 @@ static void test_peer_connection_answers_remote_ice_restart(void) {
              first_answer, "a=ice-ufrag:", first_ufrag, sizeof(first_ufrag))), (int)(0));
 
   pump_test_peer(peer);
+  for (size_t i = 0; i < sizeof(invalid_candidates) / sizeof(invalid_candidates[0]); ++i) {
+    int length = snprintf(invalid_offer, sizeof(invalid_offer),
+        "%sa=candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host ufrag remote-restart\r\n%s"
+        "a=end-of-candidates\r\n", restart_offer, invalid_candidates[i]);
+    check_true(length > 0 && (size_t)length < sizeof(invalid_offer));
+    check_equal(turbo_peer_connection_set_remote_description(peer, "offer", invalid_offer), -1);
+    check_greater(turbo_peer_connection_create_local_ice_sdpfrag(
+        peer, restart_answer, sizeof(restart_answer)), 0);
+    check_equal(copy_sdp_attribute(restart_answer, "a=ice-ufrag:", restart_ufrag,
+                                  sizeof(restart_ufrag)), 0);
+    check_equal(strcmp(first_ufrag, restart_ufrag), 0);
+    static const char old_credentials[] =
+        "a=ice-ufrag:test\r\na=ice-pwd:test-remote-password-123\r\n";
+    check_equal(turbo_peer_connection_apply_remote_ice_sdpfrag(
+        peer, old_credentials, sizeof(old_credentials) - 1u), 0);
+  }
   check_equal((int)(turbo_peer_connection_set_remote_description(
              peer, "offer", restart_offer)), (int)(0));
   check_greater(turbo_peer_connection_create_answer(

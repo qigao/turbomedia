@@ -705,8 +705,17 @@ static void ice_worker(void* context)
             /* Offer only relay candidates so host reachability cannot mask a TURN failure. */
             int relay_count = 0;
             for (int i = 0; i < media->candidate_count; ++i) {
-                if (!strcmp(media->candidates[i].type, "relay"))
-                    media->candidates[relay_count++] = media->candidates[i];
+                ice_candidate_t candidate;
+                if (ice_candidate_parse(media->candidates[i], &candidate) != 0) {
+                    r = SALTS_EPROTO;
+                    break;
+                }
+                if (candidate.type == ICE_CANDIDATE_TYPE_RELAY) {
+                    if (relay_count != i)
+                        memcpy(media->candidates[relay_count], media->candidates[i],
+                               sizeof(media->candidates[0]));
+                    ++relay_count;
+                }
             }
             media->candidate_count = relay_count;
             if (relay_count == 0) r = SALTS_EPROTO;
@@ -717,9 +726,17 @@ static void ice_worker(void* context)
         r = ice_wait_for(endpoint, &endpoint->remote_ready, NULL);
     }
     if (r == 0) {
-        sdp_media_t without_mux = *endpoint->remote;
-        without_mux.rtcp_mux = 0;
-        if (turbo_rtp_ice_set_remote(transport, &without_mux) != SALTS_ENOTSUP) r = SALTS_EPROTO;
+        sdp_media_t rejected = *endpoint->remote;
+        rejected.rtcp_mux = 0;
+        if (turbo_rtp_ice_set_remote(transport, &rejected) != SALTS_ENOTSUP) r = SALTS_EPROTO;
+        if (r == 0) {
+            rejected.rtcp_mux = 1;
+            rejected.candidate_count = 2;
+            strcpy(rejected.candidates[1],
+                "candidate:bad 1 UDP 2130706431 127.0.0.1 41000 typ host ufrag stale-generation");
+            if (turbo_rtp_ice_set_remote(transport, &rejected) != ICE_AGENT_ERROR_GENERATION)
+                r = SALTS_EPROTO;
+        }
     }
     if (r == 0) r = turbo_rtp_ice_set_remote(transport, endpoint->remote);
     if (r == 0) r = turbo_rtp_ice_connect(transport);
