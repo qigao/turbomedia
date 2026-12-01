@@ -456,6 +456,15 @@ static void on_dc_channel(turbo_dc_peer_t *peer, turbo_dc_channel_t *channel, vo
     }
 }
 
+/* Signaling transactions belong to the external control owner, not to an
+ * inline notification or the transport owner that an ICE operation may need.
+ * Configuration and observations of published tracks are separate APIs. */
+static int peer_control_allowed(const turbo_peer_connection_t *pc) {
+    return pc && !pc->destroying &&
+        !turbo_dc_peer_is_on_owner(pc->dc_peer) &&
+        !turbo_media_callback_contains(pc->media_ctx, pc);
+}
+
 static int configure_local_offer_roles(turbo_peer_connection_t *pc) {
     if (turbo_ice_owner_apply_remote_ice(pc->ice_owner, NULL, NULL, 0,
             ICE_ADMISSION_ROLE_CONTROLLING, NULL, 0u, 0, NULL) != 0) return -1;
@@ -478,7 +487,7 @@ static void retire_remote_negotiation(turbo_peer_connection_t *pc) {
 int turbo_peer_connection_restart_ice(turbo_peer_connection_t *pc) {
     ice_restart_options_t options;
 
-    if (!pc || pc->destroying || atomic_load(&pc->negotiation_terminal) ||
+    if (!peer_control_allowed(pc) || atomic_load(&pc->negotiation_terminal) ||
         !pc->ice_owner || pc->state == TURBO_PEER_STATE_CLOSED ||
         pc->checks_start_pending) {
         return -1;
@@ -1256,7 +1265,8 @@ turbo_media_track_t *turbo_peer_connection_add_track_ex(
     turbo_peer_connection_t *pc,
     const turbo_media_track_config_t *config
 ) {
-    if (!pc || atomic_load(&pc->negotiation_terminal) || !pc->media_ctx || !config) return NULL;
+    if (!peer_control_allowed(pc) || atomic_load(&pc->negotiation_terminal) ||
+        !pc->media_ctx || !config) return NULL;
     return turbo_media_add_track(pc->media_ctx, config);
 }
 
@@ -1278,7 +1288,8 @@ int turbo_peer_connection_create_offer(
     char mid[16];
     int media_mid = 0;
 
-    if (!pc || atomic_load(&pc->negotiation_terminal) || !sdp_out || max_len == 0) return -1;
+    if (!peer_control_allowed(pc) || atomic_load(&pc->negotiation_terminal) ||
+        !sdp_out || max_len == 0) return -1;
     if (configure_local_offer_roles(pc) != 0) return -1;
     if (wait_for_local_ice_gathering(pc) != 0) return -1;
     pump_ice_context(pc);
@@ -1329,8 +1340,8 @@ int turbo_peer_connection_create_answer(
     turbo_media_track_t *claimed_tracks[TURBO_MEDIA_MAX_TRACKS] = {0};
     int claimed_track_count = 0;
 
-    if (!pc || atomic_load(&pc->negotiation_terminal) || !sdp_out ||
-        max_len == 0 || !pc->have_remote_sdp) return -1;
+    if (!peer_control_allowed(pc) || atomic_load(&pc->negotiation_terminal) ||
+        !sdp_out || max_len == 0 || !pc->have_remote_sdp) return -1;
     if (wait_for_local_ice_gathering(pc) != 0) return -1;
     pump_ice_context(pc);
     maybe_start_checks(pc);
@@ -1533,8 +1544,8 @@ int turbo_peer_connection_set_remote_description(
     remote_track_plan_t track_plan[TURBO_MEDIA_MAX_TRACKS];
     int track_plan_count = 0;
 
-    if (!pc || !type || !sdp_str || !pc->ice_owner ||
-        pc->destroying || atomic_load(&pc->negotiation_terminal) ||
+    if (!peer_control_allowed(pc) || !type || !sdp_str || !pc->ice_owner ||
+        atomic_load(&pc->negotiation_terminal) ||
         pc->state == TURBO_PEER_STATE_CLOSED) return -1;
     if (strcmp(type, "offer") == 0) {
         ice_controlling = 0;
@@ -1673,7 +1684,7 @@ int turbo_peer_connection_add_ice_candidate(
     turbo_peer_connection_t *pc,
     const char *candidate
 ) {
-    if (!pc || atomic_load(&pc->negotiation_terminal) ||
+    if (!peer_control_allowed(pc) || atomic_load(&pc->negotiation_terminal) ||
         !pc->ice_owner || !candidate || pc->local_ice_restart_pending)
         return -1;
     if (turbo_ice_owner_apply_remote_ice(pc->ice_owner, NULL, NULL, 0,
@@ -1854,7 +1865,8 @@ int turbo_peer_connection_apply_remote_ice_sdpfrag(
     if (!pc || !pc->ice_owner) return TURBO_ICE_SDPFRAG_REJECTED;
     if (pc->destroying || atomic_load(&pc->negotiation_terminal) ||
         pc->state == TURBO_PEER_STATE_CLOSED) return TURBO_ICE_SDPFRAG_TERMINAL;
-    if (!pc->have_remote_sdp) return TURBO_ICE_SDPFRAG_REJECTED;
+    if (!peer_control_allowed(pc) || !pc->have_remote_sdp)
+        return TURBO_ICE_SDPFRAG_REJECTED;
     if (parse_ice_sdpfrag(&pc->remote_sdp, sdpfrag, sdpfrag_len, &parsed) != 0)
         return TURBO_ICE_SDPFRAG_REJECTED;
 
@@ -1952,7 +1964,7 @@ int turbo_peer_connection_create_local_ice_sdpfrag(
     size_t length = 0;
     int candidate_count;
 
-    if (!pc || atomic_load(&pc->negotiation_terminal) ||
+    if (!peer_control_allowed(pc) || atomic_load(&pc->negotiation_terminal) ||
         !pc->ice_owner || !pc->have_remote_sdp ||
         !pc->local_ice.ufrag[0] || !pc->local_ice.pwd[0] || !sdpfrag_out || max_len == 0) {
         return -1;

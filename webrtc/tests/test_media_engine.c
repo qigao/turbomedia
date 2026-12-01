@@ -42,6 +42,8 @@ typedef struct {
   turbo_media_track_t *last_track;
   int first_visible_track_count;
   int rejected_retirements;
+  const char *offer;
+  int rejected_control_reentry;
 } test_remote_track_context_t;
 
 static void on_test_peer_state(turbo_peer_connection_t *peer,
@@ -82,6 +84,32 @@ static void on_test_remote_track(turbo_peer_connection_t *peer,
       turbo_media_destroy(media) == -1 &&
       turbo_peer_connection_destroy(peer) == -1)
     ++context->rejected_retirements;
+  if (context->offer) {
+    char output[TEST_SDP_BUFFER_SIZE];
+    static const char fragment[] =
+        "m=video 9 UDP/TLS/RTP/SAVPF 120\r\na=mid:video-main\r\n"
+        "a=end-of-candidates\r\n";
+    const turbo_media_track_config_t config = {
+        .type = TURBO_RTC_MEDIA_TRACK_AUDIO,
+        .direction = TURBO_MEDIA_DIRECTION_SENDONLY,
+        .codec = TURBO_CODEC_PCMU,
+        .audio = {.sample_rate = 8000, .channels = 1, .frame_size_ms = 20}};
+    if (turbo_media_add_track(media, &config) == NULL &&
+        turbo_peer_connection_add_track_ex(peer, &config) == NULL &&
+        turbo_peer_connection_set_remote_description(peer, "offer", context->offer) == -1 &&
+        turbo_peer_connection_create_offer(peer, output, sizeof(output)) == -1 &&
+        turbo_peer_connection_create_answer(peer, output, sizeof(output)) == -1 &&
+        turbo_peer_connection_restart_ice(peer) == -1 &&
+        turbo_peer_connection_add_ice_candidate(peer,
+            "candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host") == -1 &&
+        turbo_peer_connection_apply_remote_ice_sdpfrag(peer, fragment,
+            sizeof(fragment) - 1u) == TURBO_ICE_SDPFRAG_REJECTED &&
+        turbo_peer_connection_create_local_ice_sdpfrag(peer, output, sizeof(output)) == -1) {
+      turbo_media_track_set_user_data(track, context);
+      if (turbo_media_track_get_user_data(track) == context)
+        ++context->rejected_control_reentry;
+    }
+  }
   context->call_count++;
   context->last_track = track;
 }
@@ -834,7 +862,7 @@ static void test_peer_connection_answer_uses_offered_payload_type(void) {
       "a=setup:actpass\r\n"
       "a=sendonly\r\n"
       "a=rtpmap:120 VP8/90000\r\n";
-  test_remote_track_context_t track_context = {0};
+  test_remote_track_context_t track_context = {.offer = offer};
   turbo_peer_config_t peer_config = {
       .allow_loopback = 1,
       .disable_datachannel = 1,
@@ -862,6 +890,8 @@ static void test_peer_connection_answer_uses_offered_payload_type(void) {
   check_equal((int)(track_context.call_count), (int)(1));
   check_true(track_context.last_track == receive_track);
   check_equal(track_context.rejected_retirements, 1);
+  check_equal(track_context.rejected_control_reentry, 1);
+  check_true(turbo_media_track_get_user_data(receive_track) == &track_context);
   check_equal((int)(turbo_peer_connection_set_remote_description(peer, "offer", offer)), (int)(0));
   check_equal((int)(track_context.call_count), (int)(1));
   check_equal((int)(turbo_media_get_track_count(media)), (int)(1));
@@ -870,6 +900,13 @@ static void test_peer_connection_answer_uses_offered_payload_type(void) {
       answer, "m=video 9 UDP/TLS/RTP/SAVPF 120\r\n"));
   check_not_null(strstr(answer, "a=rtpmap:120 VP8/90000\r\n"));
 
+  /* A normal external registry operation is still admitted after notification. */
+  turbo_media_track_t *added = turbo_peer_connection_add_track(
+      peer, TURBO_RTC_MEDIA_TRACK_AUDIO, TURBO_MEDIA_DIRECTION_SENDONLY);
+  check_not_null(added);
+  check_equal(turbo_media_get_track_count(media), 2);
+  check_equal(turbo_media_remove_track(added), 0);
+  check_equal(turbo_media_get_track_count(media), 1);
   turbo_peer_connection_destroy(peer);
 }
 

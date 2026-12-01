@@ -319,6 +319,8 @@ TURBO_MEDIA_API turbo_media_track_t *turbo_media_get_track(turbo_media_context_t
 /**
  * Add media track on the media owner, including allocation and SRTP readiness.
  * The external control owner serializes additions, negotiation and retirement.
+ * Calls from the DataChannel owner or a callback borrowing this context
+ * return NULL without publishing a track. Internal SDP preparation is separate.
  *
  * @param ctx       Media context
  * @param config    Track configuration
