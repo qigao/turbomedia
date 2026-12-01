@@ -1473,6 +1473,25 @@ static int rtc_native_qualify_restart(void) {
         sleep_ms(1);
     } while (monotonic_ms() < deadline);
     if (result == 0) {
+        /* A live track addition must not rebuild the original receive
+         * SRTP context or clear its authenticated packet replay window. */
+        stage = "late track preserves established SRTP replay window";
+        turbo_media_track_t *late = turbo_media_add_track(ctx, &receive_config);
+        result = -1;
+        if (!late) goto done;
+        if (turbo_media_get_track_count(ctx) != 2 ||
+            turbo_media_get_track(ctx, 0) != recv ||
+            turbo_media_get_track(ctx, 1) != late)
+            goto done;
+        if (turbo_media_feed_data(ctx, original[0]->bytes, original[0]->len) != -1 ||
+            pcm.received != 3u || pcm.frames != 3u || pcm.error)
+            goto done;
+        turbo_media_remove_track(late);
+        if (turbo_media_get_track_count(ctx) != 1 ||
+            turbo_media_get_track(ctx, 0) != recv ||
+            turbo_media_feed_data(ctx, original[1]->bytes, original[1]->len) != -1 ||
+            pcm.received != 3u || pcm.error)
+            goto done;
         stage = "admitted SRTP send drains before track retirement";
         result = rtc_qualify_send_retirement(sender, send);
     }
