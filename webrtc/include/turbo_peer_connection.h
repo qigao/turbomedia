@@ -26,6 +26,9 @@ typedef enum {
     TURBO_PEER_STATE_CLOSED
 } turbo_peer_state_t;
 
+/* Notifications borrow the peer and its media registry until return.
+ * They may configure published tracks, but cannot synchronously retire
+ * the peer, media context or tracks it owns. */
 typedef struct {
     void (*on_state_change)(turbo_peer_connection_t *pc, turbo_peer_state_t state, void *user_data);
     void (*on_track)(turbo_peer_connection_t *pc, turbo_media_track_t *track, void *user_data);
@@ -60,7 +63,8 @@ TURBO_MEDIA_API turbo_peer_connection_t *turbo_peer_connection_create(
 /**
  * Destroy PeerConnection on the external control owner.
  * Returns 0 after destruction (or NULL), -1 if called on the DataChannel
- * owner or during an existing media/peer retirement. Rejected retirement
+ * owner, from a synchronous notification borrowing this peer, or during
+ * an existing media/peer retirement. Rejected retirement
  * leaves peer ownership with the caller.
  */
 TURBO_MEDIA_API int turbo_peer_connection_destroy(turbo_peer_connection_t *pc);

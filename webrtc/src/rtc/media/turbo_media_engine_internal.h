@@ -8,6 +8,22 @@
  * context before the borrowed ICE owner. Standalone media has no path. */
 void turbo_media_bind_ice_owner(turbo_media_context_t *ctx, turbo_ice_owner_t *owner);
 
+/* Application notifications borrow the peer and media context until return,
+ * even when delivered outside the DataChannel owner. A stack scope also
+ * preserves an outer borrow across nested notifications for another peer. */
+struct turbo_peer_connection_s;
+typedef struct turbo_media_callback_scope_s {
+  const turbo_media_context_t *media;
+  const struct turbo_peer_connection_s *peer;
+  struct turbo_media_callback_scope_s *previous;
+} turbo_media_callback_scope_t;
+
+void turbo_media_callback_enter(turbo_media_callback_scope_t *scope,
+    const turbo_media_context_t *media, const struct turbo_peer_connection_s *peer);
+void turbo_media_callback_leave(turbo_media_callback_scope_t *scope);
+int turbo_media_callback_contains(const turbo_media_context_t *media,
+    const struct turbo_peer_connection_s *peer);
+
 /* The public destroy and enclosing PeerConnection use the same exclusive
  * retirement transaction. The latter drains its own callbacks between begin
  * and finish, while the media context is still alive and admission closed.

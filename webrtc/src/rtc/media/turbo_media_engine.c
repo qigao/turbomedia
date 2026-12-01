@@ -16,6 +16,7 @@
 #include "turbo_rtp.h"
 #include "turbo_srtp.h"
 #include <core/clock.h>
+#include <core/platform.h>
 #include <core/uuid.h>
 #include <core/error_codes.h>
 #include <turbo_rtcp_cname.h>
@@ -144,6 +145,30 @@ struct turbo_media_context_s {
 
 #define MEDIA_RTP_PAYLOAD_MTU 1100
 
+static SALTS_THREAD_LOCAL turbo_media_callback_scope_t *media_callback_scope;
+
+void turbo_media_callback_enter(turbo_media_callback_scope_t *scope,
+    const turbo_media_context_t *media, const struct turbo_peer_connection_s *peer) {
+  scope->media = media;
+  scope->peer = peer;
+  scope->previous = media_callback_scope;
+  media_callback_scope = scope;
+}
+
+void turbo_media_callback_leave(turbo_media_callback_scope_t *scope) {
+  media_callback_scope = scope->previous;
+}
+
+int turbo_media_callback_contains(const turbo_media_context_t *media,
+    const struct turbo_peer_connection_s *peer) {
+  for (const turbo_media_callback_scope_t *scope = media_callback_scope;
+       scope; scope = scope->previous) {
+    if ((media && scope->media == media) || (peer && scope->peer == peer))
+      return 1;
+  }
+  return 0;
+}
+
 static int media_work_enter(turbo_media_context_t *ctx) {
   sync_mutex_lock(&ctx->work_mutex);
   if (ctx->work_paused) {
@@ -175,7 +200,8 @@ static int media_run_on_owner(turbo_media_context_t *ctx,
  * including one attempted by a STOPPED callback, cannot take over the
  * closed admission gate. The external control caller retains all handles. */
 static int media_work_quiesce(turbo_media_context_t *ctx, turbo_media_track_t *track) {
-  if (turbo_dc_peer_is_on_owner(ctx->peer)) return -1;
+  if (turbo_dc_peer_is_on_owner(ctx->peer) ||
+      turbo_media_callback_contains(ctx, NULL)) return -1;
   sync_mutex_lock(&ctx->work_mutex);
   if (ctx->work_paused) {
     sync_mutex_unlock(&ctx->work_mutex);

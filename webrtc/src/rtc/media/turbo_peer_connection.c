@@ -185,7 +185,10 @@ static void on_ice_candidate(salts_ice_agent_t *agent, const ice_candidate_t *ca
     if (pc->callbacks.on_ice_candidate) {
         char sdp_line[512];
         ice_candidate_to_sdp(candidate, sdp_line, sizeof(sdp_line));
+        turbo_media_callback_scope_t scope;
+        turbo_media_callback_enter(&scope, pc->media_ctx, pc);
         pc->callbacks.on_ice_candidate(pc, sdp_line, pc->config.user_data);
+        turbo_media_callback_leave(&scope);
     }
 }
 
@@ -200,7 +203,10 @@ static void notify_state_change(turbo_peer_connection_t *pc, turbo_peer_state_t 
     }
     pc->state = state;
     if (pc->callbacks.on_state_change) {
+        turbo_media_callback_scope_t scope;
+        turbo_media_callback_enter(&scope, pc->media_ctx, pc);
         pc->callbacks.on_state_change(pc, state, pc->config.user_data);
+        turbo_media_callback_leave(&scope);
     }
 }
 
@@ -443,7 +449,10 @@ static void on_dc_channel(turbo_dc_peer_t *peer, turbo_dc_channel_t *channel, vo
     }
 
     if (pc->callbacks.on_datachannel) {
+        turbo_media_callback_scope_t scope;
+        turbo_media_callback_enter(&scope, pc->media_ctx, pc);
         pc->callbacks.on_datachannel(pc, channel, pc->config.user_data);
+        turbo_media_callback_leave(&scope);
     }
 }
 
@@ -1145,7 +1154,8 @@ turbo_peer_connection_t *turbo_peer_connection_create(
 
 int turbo_peer_connection_destroy(turbo_peer_connection_t *pc) {
     if (!pc) return 0;
-    if (pc->destroying || turbo_dc_peer_is_on_owner(pc->dc_peer))
+    if (pc->destroying || turbo_dc_peer_is_on_owner(pc->dc_peer) ||
+        turbo_media_callback_contains(NULL, pc))
         return -1;
 
     /* Acquire the media retirement transaction before changing the peer
@@ -1623,10 +1633,13 @@ int turbo_peer_connection_set_remote_description(
     /* Publish only after the SDP and all track metadata are visible. */
     if (remote_restart) notify_state_change(pc, TURBO_PEER_STATE_CONNECTING);
     if (pc->callbacks.on_track) {
+        turbo_media_callback_scope_t scope;
+        turbo_media_callback_enter(&scope, pc->media_ctx, pc);
         for (int i = 0; i < track_plan_count; ++i) {
             if (track_plan[i].notify)
                 pc->callbacks.on_track(pc, track_plan[i].track, pc->config.user_data);
         }
+        turbo_media_callback_leave(&scope);
     }
     if (turbo_dc_peer_set_transport_data_enabled(pc->dc_peer, 1) != 0 ||
         maybe_start_checks(pc) != 0) {
