@@ -59,7 +59,7 @@ struct ice_integration_ctx_s {
     /* State */
     int gathering_complete;
     int gathering_start_pending;
-    int remote_candidate_count;
+    int have_remote_candidates;
     int remote_candidates_complete;
     int checks_started;
     int checks_start_pending;
@@ -297,9 +297,10 @@ int ice_integration_get_local_credentials(ice_integration_ctx_t *ctx,
 int ice_integration_set_remote_credentials(ice_integration_ctx_t *ctx,
                                             const char *ufrag,
                                             const char *pwd) {
-    if (!ctx || !ctx->ice_owner) return -1;
-    
-    return turbo_ice_owner_set_remote_credentials(ctx->ice_owner, ufrag, pwd);
+    if (!ctx || !ctx->ice_owner || !ufrag || !pwd) return -1;
+
+    return turbo_ice_owner_apply_remote_ice(ctx->ice_owner,
+        ufrag, pwd, 0, NULL, 0u, 0, NULL);
 }
 
 /**
@@ -339,35 +340,32 @@ int ice_integration_add_remote_candidate(ice_integration_ctx_t *ctx,
     
     TLOG_DEBUGF("Adding remote candidate: {}", candidate_sdp);
     
-    int result = turbo_ice_owner_add_remote_candidate(
-        ctx->ice_owner, candidate_sdp);
-    if (result == 0) {
-        sync_mutex_lock(&ctx->worker_mutex);
-        ctx->remote_candidate_count++;
-        sync_mutex_unlock(&ctx->worker_mutex);
-    }
-    
-    /* Try to start checks if ready */
-    start_connectivity_checks_if_ready(ctx);
-    
-    return result;
+    const int result = turbo_ice_owner_apply_remote_ice(ctx->ice_owner,
+        NULL, NULL, 0, &candidate_sdp, 1u, 0, NULL);
+    if (result != 0) return result;
+
+    sync_mutex_lock(&ctx->worker_mutex);
+    ctx->have_remote_candidates = 1;
+    sync_mutex_unlock(&ctx->worker_mutex);
+
+    return start_connectivity_checks_if_ready(ctx);
 }
 
 /**
  * Signal end of remote candidates
  */
-void ice_integration_end_of_candidates(ice_integration_ctx_t *ctx) {
-    if (!ctx || !ctx->ice_owner) return;
-    
+int ice_integration_end_of_candidates(ice_integration_ctx_t *ctx) {
+    if (!ctx || !ctx->ice_owner) return -1;
+
+    const int result = turbo_ice_owner_apply_remote_ice(ctx->ice_owner,
+        NULL, NULL, 0, NULL, 0u, 1, NULL);
+    if (result != 0) return result;
+
     TLOG_INFO("End of remote candidates signaled");
-    
     sync_mutex_lock(&ctx->worker_mutex);
     ctx->remote_candidates_complete = 1;
     sync_mutex_unlock(&ctx->worker_mutex);
-    (void)turbo_ice_owner_end_of_candidates(ctx->ice_owner);
-    
-    /* Try to start checks if ready */
-    start_connectivity_checks_if_ready(ctx);
+    return start_connectivity_checks_if_ready(ctx);
 }
 
 void ice_integration_poll(ice_integration_ctx_t *ctx) {
@@ -685,7 +683,7 @@ static int start_connectivity_checks_if_ready(ice_integration_ctx_t *ctx) {
 
     /* Connectivity checks start only after the local set and the signaled
      * remote set are complete. This keeps both peers able to service checks. */
-    if (!ctx->gathering_complete || ctx->remote_candidate_count == 0 ||
+    if (!ctx->gathering_complete || !ctx->have_remote_candidates ||
         !ctx->remote_candidates_complete) {
         sync_mutex_unlock(&ctx->worker_mutex);
         return 0;

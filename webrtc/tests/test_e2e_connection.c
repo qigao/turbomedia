@@ -592,8 +592,12 @@ void test_e2e_p2p_connection(void) {
         check_equal(rc, 0);
         if (rc != 0) return;
     }
-    ice_integration_end_of_candidates(g_ctx.ice_a);
-    ice_integration_end_of_candidates(g_ctx.ice_b);
+    rc = ice_integration_end_of_candidates(g_ctx.ice_a);
+    check_equal(rc, 0);
+    if (rc != 0) return;
+    rc = ice_integration_end_of_candidates(g_ctx.ice_b);
+    check_equal(rc, 0);
+    if (rc != 0) return;
     
     fprintf(stderr, "WebRTC E2E: ICE checks / DTLS / SCTP / messages\n");
     /* Completion is observed by the controller only after both directions'

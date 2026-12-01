@@ -137,8 +137,10 @@ TURBO_MEDIA_API int ice_integration_add_remote_candidate(
  * Called when remote peer has finished sending candidates
  *
  * @param ctx ICE integration context
+ * @return 0 on success, negative on owner admission or scheduling error.
+ *         The completion flag is published only after ICE admission succeeds.
  */
-TURBO_MEDIA_API void ice_integration_end_of_candidates(ice_integration_ctx_t *ctx);
+TURBO_MEDIA_API int ice_integration_end_of_candidates(ice_integration_ctx_t *ctx);
 
 /**
  * Wake the internal SaltsNet ICE progress worker without blocking.
