@@ -2,7 +2,7 @@
  * Private source-level DCEP ACK admission failure fixture.
  *
  * The exact production dcep_protocol.c is compiled into this test translation
- * unit. Only its usrsctp_sendv call is redirected to a deterministic
+ * unit. Its SCTP send call is redirected to a deterministic
  * -1/EAGAIN result. The production library, ABI and native SCTP provider are
  * unchanged, and the fixture never fabricates a successful ACK. The private
  * stream-reset call is observed locally because that symbol is not exported
@@ -21,21 +21,15 @@ static unsigned g_reset_calls;
 static unsigned g_invalid_reset_shape;
 static int g_injected_errno;
 
-static ssize_t tm_test_sendv_eagain(struct socket *socket,
-                                    const void *data, size_t length,
-                                    struct sockaddr *address, int address_count,
-                                    void *info, socklen_t info_length,
-                                    unsigned int info_type, int flags) {
+static ssize_t tm_test_sctp_send_eagain(turbo_dc_peer_t *peer,
+                                        const void *data, size_t length,
+                                        struct sctp_sendv_spa *spa) {
     ++g_send_calls;
-    if (!socket || !data || length != 1u ||
+    if (!peer || !peer->sctp.socket || !data || length != 1u ||
         ((const uint8_t *)data)[0] != DCEP_DATA_CHANNEL_ACK ||
-        address != NULL || address_count != 0 || !info ||
-        info_length != sizeof(struct sctp_sendv_spa) ||
-        info_type != SCTP_SENDV_SPA || flags != 0) {
+        !spa) {
         ++g_invalid_send_shape;
     } else {
-        const struct sctp_sendv_spa *spa =
-            (const struct sctp_sendv_spa *)info;
         if (!(spa->sendv_flags & SCTP_SEND_SNDINFO_VALID) ||
             spa->sendv_sndinfo.snd_sid != 0 ||
             ntohl(spa->sendv_sndinfo.snd_ppid) != SCTP_PPID_DCEP) {
@@ -57,11 +51,11 @@ static int tm_test_reset_stream(turbo_dc_peer_t *peer, uint16_t stream_id) {
 /* These macros apply only to this test's compilation of production DCEP.
  * The ACK admission is rejected, while the internal reset call is observed
  * without requiring a private non-exported Windows DLL symbol. */
-#define usrsctp_sendv tm_test_sendv_eagain
+#define sctp_send_message tm_test_sctp_send_eagain
 #define sctp_reset_channel_stream tm_test_reset_stream
 #include "../src/dcep_protocol.c"
 #undef sctp_reset_channel_stream
-#undef usrsctp_sendv
+#undef sctp_send_message
 
 typedef struct tm_dcep_fault_observer {
     unsigned on_channel;
