@@ -198,36 +198,6 @@ static const char *sctp_assoc_state_name(uint16_t state) {
     }
 }
 
-void sctp_poll_status(turbo_dc_peer_t *peer, const char *reason) {
-    struct sctp_status status;
-    socklen_t status_len = sizeof(status);
-
-    if (!peer || !peer->sctp.socket || !peer->dtls.handshake_done) {
-        return;
-    }
-
-    memset(&status, 0, sizeof(status));
-    if (usrsctp_getsockopt(peer->sctp.socket, IPPROTO_SCTP, SCTP_STATUS,
-                           &status, &status_len) != 0) {
-        TLOG_WARNF("SCTP status poll failed reason='{}' errno={}",
-                  reason ? reason : "", errno);
-        return;
-    }
-
-    /* Some usrsctp builds keep SCTP_STATUS at COOKIE_ECHOED while the stream
-     * negotiation is already complete and the socket is usable for DCEP/data.
-     * Promote the peer once the association is established or the socket has
-     * negotiated both stream directions. */
-    if (!peer->sctp.connected &&
-        (status.sstat_state == SCTP_ESTABLISHED ||
-         (status.sstat_state == SCTP_COOKIE_ECHOED &&
-          status.sstat_outstrms > 0 &&
-          status.sstat_instrms > 0))) {
-        peer->sctp.connected = 1;
-        dc_notify_state(peer, TURBO_DC_STATE_CONNECTED);
-    }
-}
-
 int sctp_global_init(void) {
     atomic_fetch_add_explicit(&g_context_count, 1, memory_order_relaxed);
     sync_once(&g_sctp_once, sctp_global_init_once);
@@ -539,16 +509,22 @@ static void sctp_receive_owner(turbo_dc_peer_t *peer, void *data, size_t datalen
                       assoc->sac_outbound_streams,
                       assoc->sac_inbound_streams,
                       assoc->sac_error);
+            /* The native association notification is the only SCTP state
+             * publication path. Never promote COOKIE_ECHOED from a status
+             * query ahead of this ordered callback stream. */
             if (assoc->sac_state == SCTP_COMM_UP) {
-                peer->sctp.connected = 1;
                 dc_notify_state(peer, TURBO_DC_STATE_CONNECTED);
             } else if (assoc->sac_state == SCTP_RESTART) {
                 sctp_reassembly_clear_all(peer);
+            } else if (assoc->sac_state == SCTP_SHUTDOWN_COMP) {
+                turbo_dc_peer_close(peer);
             } else if (assoc->sac_state == SCTP_COMM_LOST ||
-                       assoc->sac_state == SCTP_SHUTDOWN_COMP ||
                        assoc->sac_state == SCTP_CANT_STR_ASSOC) {
                 sctp_reassembly_clear_all(peer);
-                peer->sctp.connected = 0;
+                dc_fail_peer(peer, TURBO_DC_ERROR_SCTP_CONNECT,
+                             assoc->sac_state == SCTP_CANT_STR_ASSOC
+                                 ? "SCTP association establishment failed"
+                                 : "SCTP association lost");
             }
         } else if (notif->sn_header.sn_type ==
                    SCTP_PARTIAL_DELIVERY_EVENT) {
@@ -793,7 +769,6 @@ int sctp_reset_channel_stream(turbo_dc_peer_t *peer, uint16_t stream_id) {
 void sctp_session_cleanup(turbo_dc_peer_t *peer) {
     if (!peer) return;
     sctp_reassembly_clear_all(peer);
-    peer->sctp.connected = 0;
 }
 
 void sctp_session_close(turbo_dc_peer_t *peer) {
@@ -879,9 +854,7 @@ int sctp_start_association(turbo_dc_peer_t *peer) {
         return -1;
     }
 
-    peer->sctp.connected = 0;
-    /* Some usrsctp builds are unstable if SCTP_STATUS is queried immediately
-     * after connect() while the association is still being instantiated.
-     * Let notifications or later explicit polls observe readiness instead. */
+    /* COMM_UP is published by the owner when its queued notification is
+     * delivered, not by a status probe of this in-progress connect. */
     return 0;
 }

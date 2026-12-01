@@ -359,9 +359,13 @@ TURBO_MEDIA_API void turbo_dc_peer_feed_ice_data(turbo_dc_peer_t *peer, const vo
 TURBO_MEDIA_API int turbo_dc_peer_connect(turbo_dc_peer_t *peer);
 
 /**
- * Poll peer-internal state after transport/timer progress.
+ * Explicitly request one bounded progress pass on the peer's owner.
+ * The context owner also progresses every live peer between commands;
+ * an application need not poll to publish SCTP association state.
+ * Returns 0 after dispatch, -1 for rejected admission. Calling from
+ * any DataChannel owner is rejected rather than recursively polling.
  */
-TURBO_MEDIA_API void turbo_dc_peer_poll(turbo_dc_peer_t *peer);
+TURBO_MEDIA_API int turbo_dc_peer_poll(turbo_dc_peer_t *peer);
 
 /**
  * Get current state
