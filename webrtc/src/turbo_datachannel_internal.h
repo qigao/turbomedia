@@ -346,7 +346,6 @@ int dcep_text_valid(const uint8_t *text, size_t length);
 int dc_peer_post_owner_sync(turbo_dc_peer_t *peer,
                             dc_transport_task_fn task,
                             void *arg1, void *arg2);
-int dc_peer_is_on_transport_owner(const turbo_dc_peer_t *peer);
 #ifdef TURBO_MEDIA_TEST_C11_SCTP_BRIDGE
 int dc_peer_set_test_dtls_application_handler(
     turbo_dc_peer_t *peer,

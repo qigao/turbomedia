@@ -72,8 +72,10 @@ struct turbo_media_track_s {
   void *decoder;
 
 #if defined(TURBO_MEDIA_PRODUCT_CLIENT)
-  /* Capture is a Client adapter owned by SaltsUtils. */
+  /* The external control owner owns the device; the atomic delivery gate
+   * stays closed until both device start and media-owner activation succeed. */
   void *capture;
+  atomic_int capture_running;
 #endif
   turbo_asr_t *asr; /* Borrowed; owner detaches before destroying the ASR. */
   turbo_voice_detector_t *voice_detector; /* Borrowed while the track is quiescent. */
@@ -194,7 +196,7 @@ static void media_work_resume(turbo_media_context_t *ctx) {
 
 static void media_remove_track(turbo_media_track_t *track);
 static void media_stop_track(turbo_media_track_t *track);
-static int media_start_track(turbo_media_track_t *track);
+static int media_start_track(void *context);
 static int media_send_frame(turbo_media_track_t *track, const uint8_t *data,
                             size_t len, uint64_t timestamp);
 static int media_send_speech_frame(turbo_media_track_t *track,
@@ -393,9 +395,6 @@ static void handle_rtcp_psfb(turbo_media_context_t *ctx, const void *data, size_
 static void handle_rtcp_remb(turbo_media_context_t *ctx, const void *data, size_t len);
 static int init_encoder(turbo_media_track_t *track);
 static int init_decoder(turbo_media_track_t *track);
-#if defined(TURBO_MEDIA_PRODUCT_CLIENT)
-static int start_capture_if_present(turbo_media_track_t *track);
-#endif
 
 /* libsrtp contexts carry rollover and replay state. Keep both their state
  * transitions and their lifetime under the media context lock. */
@@ -1489,8 +1488,10 @@ static void on_audio_captured(capture_t *capture, const uint8_t *samples, size_t
   turbo_media_track_t *track = (turbo_media_track_t *)user_data;
   turbo_speech_audio_frame_t speech_frame;
   turbo_recognition_audio_frame_t recognition_frame;
-  if (!track || media_work_enter(track->ctx) != 0) return;
-  if (atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE) {
+  if (!track || !atomic_load(&track->capture_running) ||
+      media_work_enter(track->ctx) != 0) return;
+  if (!atomic_load(&track->capture_running) ||
+      atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE) {
     media_work_leave(track->ctx);
     return;
   }
@@ -1529,8 +1530,10 @@ static void on_audio_captured(capture_t *capture, const uint8_t *samples, size_t
 static void on_video_captured(capture_t *capture, const uint8_t *frame, size_t len, int width,
                               int height, uint64_t timestamp, void *user_data) {
   turbo_media_track_t *track = (turbo_media_track_t *)user_data;
-  if (!track || media_work_enter(track->ctx) != 0) return;
-  if (atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE) {
+  if (!track || !atomic_load(&track->capture_running) ||
+      media_work_enter(track->ctx) != 0) return;
+  if (!atomic_load(&track->capture_running) ||
+      atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE) {
     media_work_leave(track->ctx);
     return;
   }
@@ -1589,7 +1592,10 @@ static turbo_media_track_t *media_prepare_track(turbo_media_context_t *ctx,
   track->direction = config->direction;
   track->codec_type = config->codec;
   track->payload_type = (uint8_t)config->codec;
-  atomic_store(&track->state, TURBO_MEDIA_STATE_IDLE);
+  atomic_init(&track->state, TURBO_MEDIA_STATE_IDLE);
+#if defined(TURBO_MEDIA_PRODUCT_CLIENT)
+  atomic_init(&track->capture_running, 0);
+#endif
 
   /* Copy config */
   if (config->type == TURBO_RTC_MEDIA_TRACK_AUDIO) {
@@ -1705,7 +1711,10 @@ turbo_media_track_t *turbo_media_add_screen_track(turbo_media_context_t *ctx, in
   if (track) {
     turbo_capture_config_t cap_cfg = {
         .type = TURBO_MEDIA_CAPTURE_SCREEN, .device_index = screen_index, .video = config.video};
-    turbo_media_track_set_capture(track, &cap_cfg);
+    if (turbo_media_track_set_capture(track, &cap_cfg) != 0) {
+      turbo_media_remove_track(track);
+      return NULL;
+    }
   }
   return track;
 }
@@ -1722,7 +1731,10 @@ turbo_media_track_t *turbo_media_add_audio_track(turbo_media_context_t *ctx, int
     turbo_capture_config_t cap_cfg = {.type = TURBO_MEDIA_CAPTURE_MICROPHONE,
                                       .device_index = device_index,
                                       .audio = config.audio};
-    turbo_media_track_set_capture(track, &cap_cfg);
+    if (turbo_media_track_set_capture(track, &cap_cfg) != 0) {
+      turbo_media_remove_track(track);
+      return NULL;
+    }
   }
   return track;
 }
@@ -1741,7 +1753,10 @@ turbo_media_track_t *turbo_media_add_video_track(turbo_media_context_t *ctx, int
   if (track) {
     turbo_capture_config_t cap_cfg = {
         .type = TURBO_MEDIA_CAPTURE_CAMERA, .device_index = device_index, .video = config.video};
-    turbo_media_track_set_capture(track, &cap_cfg);
+    if (turbo_media_track_set_capture(track, &cap_cfg) != 0) {
+      turbo_media_remove_track(track);
+      return NULL;
+    }
   }
   return track;
 }
@@ -1757,6 +1772,15 @@ void turbo_media_remove_track(turbo_media_track_t *track) {
 
 static void media_remove_track(turbo_media_track_t *track) {
   media_stop_track(track);
+
+#if defined(TURBO_MEDIA_PRODUCT_CLIENT)
+  /* This path runs only after the external control owner drains work.
+   * Detached SDP tracks never own a device. */
+  if (track->capture) {
+    capture_destroy((capture_t *)track->capture);
+    track->capture = NULL;
+  }
+#endif
 
   /* Remove from context */
   turbo_media_context_t *ctx = track->ctx;
@@ -1799,12 +1823,6 @@ void turbo_media_discard_prepared_track(turbo_media_track_t *track) {
   if (track->twcc_receiver) {
     twcc_receiver_destroy(track->twcc_receiver);
   }
-#if defined(TURBO_MEDIA_PRODUCT_CLIENT)
-  if (track->capture) {
-    capture_destroy((capture_t *)track->capture);
-  }
-#endif
-
   if (track->history) {
     rtp_history_destroy(track->history);
   }
@@ -1814,9 +1832,24 @@ void turbo_media_discard_prepared_track(turbo_media_track_t *track) {
 #if defined(TURBO_MEDIA_PRODUCT_CLIENT)
 int turbo_media_track_set_capture(turbo_media_track_t *track,
                                   const turbo_capture_config_t *config) {
-  if (!track || !config) return -1;
+  if (!track || !config ||
+      turbo_dc_peer_is_on_owner(track->ctx->peer) ||
+      !(track->direction & TURBO_MEDIA_DIRECTION_SENDONLY))
+    return -1;
+  const turbo_media_state_t state = atomic_load(&track->state);
+  if (state != TURBO_MEDIA_STATE_IDLE && state != TURBO_MEDIA_STATE_STOPPED)
+    return -1;
+  if (config->type == TURBO_MEDIA_CAPTURE_MICROPHONE) {
+    if (track->type != TURBO_RTC_MEDIA_TRACK_AUDIO) return -1;
+  } else if (config->type == TURBO_MEDIA_CAPTURE_CAMERA ||
+             config->type == TURBO_MEDIA_CAPTURE_SCREEN) {
+    if (track->type != TURBO_RTC_MEDIA_TRACK_VIDEO) return -1;
+  } else {
+    return -1;
+  }
 
-  /* Destroy existing capture if any */
+  /* Only the external control owner replaces a stopped device. Its
+   * callbacks cannot enter media work while capture_running is false. */
   if (track->capture) {
     capture_destroy((capture_t *)track->capture);
     track->capture = NULL;
@@ -2134,39 +2167,62 @@ void * turbo_media_track_get_user_data(turbo_media_track_t *track) {
 
 int turbo_media_track_start(turbo_media_track_t *track) {
   if (!track || media_work_enter(track->ctx) != 0) return -1;
-  int result = media_start_track(track);
-  media_work_leave(track->ctx);
+  turbo_media_context_t *ctx = track->ctx;
+  int result;
+#if defined(TURBO_MEDIA_PRODUCT_CLIENT)
+  int started_capture = 0;
+  if (track->capture && !atomic_load(&track->capture_running)) {
+    /* Never start a device from the transport owner: capture APIs may
+     * wait for a producer callback. That callback may submit to this owner.
+     * Keep delivery disabled until the owner has activated the codecs. */
+    if (turbo_dc_peer_is_on_owner(ctx->peer) ||
+        capture_start((capture_t *)track->capture) != 0) {
+      media_work_leave(ctx);
+      return -1;
+    }
+    started_capture = 1;
+  }
+#endif
+  result = turbo_dc_peer_run_on_owner(ctx->peer, media_start_track, track);
+#if defined(TURBO_MEDIA_PRODUCT_CLIENT)
+  if (started_capture) {
+    if (result == 0)
+      atomic_store(&track->capture_running, 1);
+    else
+      capture_stop((capture_t *)track->capture);
+  }
+#endif
+  media_work_leave(ctx);
   return result;
 }
 
-static int media_start_track(turbo_media_track_t *track) {
-  if (!track) return -1;
-  if (atomic_load(&track->state) == TURBO_MEDIA_STATE_ACTIVE) return 0;
+static void media_release_codecs(turbo_media_track_t *track) {
+  if (track->encoder) {
+    turbo_codec_destroy((turbo_codec_t *)track->encoder);
+    track->encoder = NULL;
+  }
+  if (track->decoder) {
+    turbo_codec_destroy((turbo_codec_t *)track->decoder);
+    track->decoder = NULL;
+  }
+}
+
+/* Canonical codec activation, including DTLS-driven receive activation.
+ * This owner operation never starts a microphone, camera or screen. */
+static int media_start_track(void *context) {
+  turbo_media_track_t *track = context;
+  const turbo_media_state_t state = atomic_load(&track->state);
+  if (state == TURBO_MEDIA_STATE_ACTIVE) return 0;
+  if (state != TURBO_MEDIA_STATE_IDLE && state != TURBO_MEDIA_STATE_STOPPED)
+    return -1;
 
   atomic_store(&track->state, TURBO_MEDIA_STATE_STARTING);
 
-  /* Initialize encoder if not already done */
-  if (track->direction & TURBO_MEDIA_DIRECTION_SENDONLY) {
-    if (init_encoder(track) != 0) {
-      atomic_store(&track->state, TURBO_MEDIA_STATE_ERROR);
-      return -1;
-    }
-
-#if defined(TURBO_MEDIA_PRODUCT_CLIENT)
-    /* Client capture is optional; raw-frame senders do not attach one. */
-    if (start_capture_if_present(track) != 0) {
-      atomic_store(&track->state, TURBO_MEDIA_STATE_ERROR);
-      return -1;
-    }
-#endif
-  }
-
-  /* Initialize decoder if not already done */
-  if (track->direction & TURBO_MEDIA_DIRECTION_RECVONLY) {
-    if (init_decoder(track) != 0) {
-      atomic_store(&track->state, TURBO_MEDIA_STATE_ERROR);
-      return -1;
-    }
+  if (((track->direction & TURBO_MEDIA_DIRECTION_SENDONLY) && init_encoder(track) != 0) ||
+      ((track->direction & TURBO_MEDIA_DIRECTION_RECVONLY) && init_decoder(track) != 0)) {
+    media_release_codecs(track);
+    atomic_store(&track->state, TURBO_MEDIA_STATE_ERROR);
+    return -1;
   }
 
   atomic_store(&track->state, TURBO_MEDIA_STATE_ACTIVE);
@@ -2253,15 +2309,6 @@ static int init_decoder(turbo_media_track_t *track) {
   return track->decoder ? 0 : -1;
 }
 
-#if defined(TURBO_MEDIA_PRODUCT_CLIENT)
-/* Start capture if present */
-static int start_capture_if_present(turbo_media_track_t *track) {
-  if (!track->capture) return 0;
-
-  return capture_start((capture_t *)track->capture);
-}
-#endif
-
 void turbo_media_track_stop(turbo_media_track_t *track) {
   if (!track) return;
   turbo_media_context_t *ctx = track->ctx;
@@ -2276,21 +2323,14 @@ static void media_stop_track(turbo_media_track_t *track) {
   atomic_store(&track->state, TURBO_MEDIA_STATE_STOPPING);
 
 #if defined(TURBO_MEDIA_PRODUCT_CLIENT)
-  /* Stop the Client-owned SaltsUtils capture source. */
-  if (track->capture) {
+  /* Admission is closed and all admitted work is drained. Revoke capture
+   * delivery before joining its producer, outside the DataChannel owner. */
+  if (atomic_exchange(&track->capture_running, 0))
     capture_stop((capture_t *)track->capture);
-  }
 #endif
 
-  /* Destroy encoder/decoder */
-  if (track->encoder) {
-    turbo_codec_destroy((turbo_codec_t *)track->encoder);
-    track->encoder = NULL;
-  }
-  if (track->decoder) {
-    turbo_codec_destroy((turbo_codec_t *)track->decoder);
-    track->decoder = NULL;
-  }
+  /* Exclusive ownership has transferred to the quiescent control owner. */
+  media_release_codecs(track);
 
   if (track->jitter) jitter_buffer_reset(track->jitter);
   /* Partial track construction may not own an RTP session yet. */

@@ -322,6 +322,9 @@ typedef int (*turbo_dc_owner_operation_fn)(void *context);
 TURBO_MEDIA_API int turbo_dc_peer_run_on_owner(turbo_dc_peer_t *peer,
     turbo_dc_owner_operation_fn operation, void *context);
 
+/* True only on this peer's existing DataChannel transport owner. */
+TURBO_MEDIA_API int turbo_dc_peer_is_on_owner(const turbo_dc_peer_t *peer);
+
 /**
  * Set ICE agent for this peer (ICE transport mode only)
  *

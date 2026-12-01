@@ -342,7 +342,7 @@ int dc_peer_post_owner_sync(turbo_dc_peer_t *peer,
     return dc_post_sync(peer->ctx, task, arg1, arg2);
 }
 
-int dc_peer_is_on_transport_owner(const turbo_dc_peer_t *peer) {
+int turbo_dc_peer_is_on_owner(const turbo_dc_peer_t *peer) {
     return peer && peer->ctx && g_dc_transport_owner == peer->ctx;
 }
 
@@ -1056,7 +1056,7 @@ TURBO_MEDIA_C_API int turbo_dc_peer_set_transport_data_handler(
 }
 
 int turbo_dc_peer_set_transport_data_enabled(turbo_dc_peer_t *peer, int enabled) {
-    if (!peer || dc_peer_is_on_transport_owner(peer) || dc_peer_acquire(peer) != 0)
+    if (!peer || turbo_dc_peer_is_on_owner(peer) || dc_peer_acquire(peer) != 0)
         return -1;
 
     sync_mutex_lock(&peer->operation_mutex);
@@ -1526,7 +1526,7 @@ int turbo_dc_peer_set_remote_fingerprint(turbo_dc_peer_t *peer,
 int turbo_dc_peer_prepare_remote_dtls(turbo_dc_peer_t *peer, int is_server,
     const char *hash, const char *fingerprint, turbo_dc_remote_dtls_t *prepared) {
     if (!peer || !prepared || (is_server != 0 && is_server != 1) ||
-        dc_peer_is_on_transport_owner(peer)) return -1;
+        turbo_dc_peer_is_on_owner(peer)) return -1;
     turbo_dc_remote_dtls_t parameters = {.is_server = is_server};
     int status = dc_parse_remote_fingerprint(hash, fingerprint, parameters.sha256);
     if (status != 0) return status;
