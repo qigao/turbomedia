@@ -23,9 +23,7 @@
 #define TURBO_STUN_SCHEME "stun:"
 #define TURBO_TURN_SCHEME "turn:"
 #define TURBO_ICE_SDPFRAG_MAX_LENGTH 65536u
-#define TURBO_ICE_WORKER_POLL_INTERVAL_MS 10u
-#define TURBO_ICE_WORKER_POLL_INTERVAL_NS \
-    ((uint64_t)TURBO_ICE_WORKER_POLL_INTERVAL_MS * UINT64_C(1000000))
+#define TURBO_ICE_DEFAULT_GATHER_WAIT_MS 10u
 
 struct turbo_peer_connection_s {
     turbo_peer_config_t config;
@@ -218,10 +216,9 @@ static void ice_worker_main(void *arg) {
         int checks;
         int rc;
         sync_mutex_lock(&pc->ice_mutex);
-        if (!pc->ice_stop_requested && !pc->ice_gather_requested &&
-            !pc->ice_checks_requested) {
-            (void)sync_cond_timedwait(&pc->ice_cond, &pc->ice_mutex,
-                                       TURBO_ICE_WORKER_POLL_INTERVAL_NS);
+        while (!pc->ice_stop_requested && !pc->ice_gather_requested &&
+               !pc->ice_checks_requested) {
+            sync_cond_wait(&pc->ice_cond, &pc->ice_mutex);
         }
         if (pc->ice_stop_requested) {
             sync_mutex_unlock(&pc->ice_mutex);
@@ -281,13 +278,6 @@ static int wait_for_local_ice_gathering(turbo_peer_connection_t *pc) {
                : -1;
 }
 
-static void pump_ice_context(turbo_peer_connection_t *pc) {
-    if (!pc || !pc->ice_sync_initialized) return;
-    sync_mutex_lock(&pc->ice_mutex);
-    sync_cond_signal(&pc->ice_cond);
-    sync_mutex_unlock(&pc->ice_mutex);
-}
-
 static int maybe_start_checks(turbo_peer_connection_t *pc) {
     ice_state_t ice_state;
 
@@ -316,7 +306,7 @@ static int maybe_start_checks(turbo_peer_connection_t *pc) {
     sync_mutex_lock(&pc->ice_mutex);
     pc->checks_start_pending = 1;
     pc->ice_checks_requested = 1;
-    sync_cond_signal(&pc->ice_cond);
+    sync_cond_broadcast(&pc->ice_cond);
     sync_mutex_unlock(&pc->ice_mutex);
     return 0;
 }
@@ -493,7 +483,6 @@ int turbo_peer_connection_restart_ice(turbo_peer_connection_t *pc) {
         return -1;
     }
 
-    pump_ice_context(pc);
     options = ice_restart_options_default();
     {
         int restart_result = turbo_ice_owner_restart(pc->ice_owner, &options);
@@ -1061,7 +1050,7 @@ turbo_peer_connection_t *turbo_peer_connection_create(
     pc->ice_gathering_timeout_ms =
         ice_cfg.gathering_timeout_ms > 0
             ? (uint32_t)ice_cfg.gathering_timeout_ms
-            : TURBO_ICE_WORKER_POLL_INTERVAL_MS;
+            : TURBO_ICE_DEFAULT_GATHER_WAIT_MS;
 
 
     
@@ -1155,9 +1144,8 @@ turbo_peer_connection_t *turbo_peer_connection_create(
     pc->gathering_start_pending = 1;
     sync_mutex_lock(&pc->ice_mutex);
     pc->ice_gather_requested = 1;
-    sync_cond_signal(&pc->ice_cond);
+    sync_cond_broadcast(&pc->ice_cond);
     sync_mutex_unlock(&pc->ice_mutex);
-    pump_ice_context(pc);
     
     return pc;
 }
@@ -1292,7 +1280,6 @@ int turbo_peer_connection_create_offer(
         !sdp_out || max_len == 0) return -1;
     if (configure_local_offer_roles(pc) != 0) return -1;
     if (wait_for_local_ice_gathering(pc) != 0) return -1;
-    pump_ice_context(pc);
     maybe_start_checks(pc);
 
     sdp_session_init(&sdp);
@@ -1343,7 +1330,6 @@ int turbo_peer_connection_create_answer(
     if (!peer_control_allowed(pc) || atomic_load(&pc->negotiation_terminal) ||
         !sdp_out || max_len == 0 || !pc->have_remote_sdp) return -1;
     if (wait_for_local_ice_gathering(pc) != 0) return -1;
-    pump_ice_context(pc);
     maybe_start_checks(pc);
 
     sdp_session_init(&sdp);
@@ -2012,7 +1998,6 @@ int turbo_peer_connection_create_local_ice_sdpfrag(
         }
     }
 
-    pump_ice_context(pc);
     candidate_count = turbo_ice_owner_get_local_candidate_count(pc->ice_owner);
     for (int i = 0; i < candidate_count; ++i) {
         ice_candidate_t candidate;
@@ -2034,12 +2019,10 @@ int turbo_peer_connection_create_local_ice_sdpfrag(
     return (int)length;
 }
 
-void turbo_peer_connection_poll(turbo_peer_connection_t *pc) {
-    if (!pc || atomic_load(&pc->negotiation_terminal)) {
-        return;
-    }
+int turbo_peer_connection_poll(turbo_peer_connection_t *pc) {
+    if (!peer_control_allowed(pc) || atomic_load(&pc->negotiation_terminal))
+        return -1;
 
-    pump_ice_context(pc);
     maybe_start_dtls(pc);
     if (pc->dc_peer) {
         turbo_dc_peer_poll(pc->dc_peer);
@@ -2048,7 +2031,7 @@ void turbo_peer_connection_poll(turbo_peer_connection_t *pc) {
         turbo_media_handle_timers(pc->media_ctx);
     }
     turbo_dc_handle_timers();
-    maybe_start_checks(pc);
+    return maybe_start_checks(pc);
 }
 
 turbo_media_context_t *turbo_peer_connection_get_media_context(turbo_peer_connection_t *pc) {

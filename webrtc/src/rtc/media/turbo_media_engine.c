@@ -677,7 +677,9 @@ int turbo_media_get_path_rtt(const turbo_media_context_t *ctx, uint32_t *rtt_ms,
 
 static int media_handle_timers_owner(void *context) {
   turbo_media_context_t *ctx = context;
-  if (ctx->timer_running) return 0;
+  /* A callback inside ingress or send cannot interleave a playout pass
+   * with that still-active owner operation. */
+  if (ctx->timer_running || ctx->receive_running || ctx->send_running) return 0;
   ctx->timer_running = 1;
 
   uint64_t now = get_time_ms();

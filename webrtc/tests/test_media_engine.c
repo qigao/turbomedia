@@ -104,7 +104,8 @@ static void on_test_remote_track(turbo_peer_connection_t *peer,
             "candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host") == -1 &&
         turbo_peer_connection_apply_remote_ice_sdpfrag(peer, fragment,
             sizeof(fragment) - 1u) == TURBO_ICE_SDPFRAG_REJECTED &&
-        turbo_peer_connection_create_local_ice_sdpfrag(peer, output, sizeof(output)) == -1) {
+        turbo_peer_connection_create_local_ice_sdpfrag(peer, output, sizeof(output)) == -1 &&
+        turbo_peer_connection_poll(peer) == -1) {
       turbo_media_track_set_user_data(track, context);
       if (turbo_media_track_get_user_data(track) == context)
         ++context->rejected_control_reentry;
@@ -900,6 +901,7 @@ static void test_peer_connection_answer_uses_offered_payload_type(void) {
       answer, "m=video 9 UDP/TLS/RTP/SAVPF 120\r\n"));
   check_not_null(strstr(answer, "a=rtpmap:120 VP8/90000\r\n"));
 
+  check_equal(turbo_peer_connection_poll(peer), 0);
   /* A normal external registry operation is still admitted after notification. */
   turbo_media_track_t *added = turbo_peer_connection_add_track(
       peer, TURBO_RTC_MEDIA_TRACK_AUDIO, TURBO_MEDIA_DIRECTION_SENDONLY);
