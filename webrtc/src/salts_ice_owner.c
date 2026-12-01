@@ -24,7 +24,6 @@ typedef enum turbo_ice_command_e {
     TURBO_ICE_COMMAND_START_CHECKS,
     TURBO_ICE_COMMAND_SEND,
     TURBO_ICE_COMMAND_SET_ALLOW_LOOPBACK,
-    TURBO_ICE_COMMAND_SET_ROLE,
     TURBO_ICE_COMMAND_DETACH_CALLBACKS
 } turbo_ice_command_t;
 
@@ -40,6 +39,7 @@ typedef struct turbo_ice_command_args_s {
     const char *const *candidates;
     size_t candidate_count;
     int restart;
+    ice_admission_role_t role;
     int end_of_candidates;
     turbo_ice_credentials_t *local_credentials;
     const void *data;
@@ -186,8 +186,8 @@ static int turbo_ice_owner_execute(
             return 0;
         case TURBO_ICE_COMMAND_APPLY_REMOTE_ICE: {
             const int rc = ice_agent_apply_remote_ice(owner->agent,
-                args->text_a, args->text_b, args->restart, args->candidates,
-                args->candidate_count, args->end_of_candidates);
+                args->text_a, args->text_b, args->restart, args->role,
+                args->candidates, args->candidate_count, args->end_of_candidates);
             if (rc == 0 && args->local_credentials) {
                 turbo_ice_credentials_t *local = args->local_credentials;
                 ice_agent_get_local_credentials(owner->agent,
@@ -209,8 +209,6 @@ static int turbo_ice_owner_execute(
             }
             ice_agent_set_allow_loopback(owner->agent, args->int_value);
             return 0;
-        case TURBO_ICE_COMMAND_SET_ROLE:
-            return ice_agent_set_role(owner->agent, args->int_value);
         case TURBO_ICE_COMMAND_DETACH_CALLBACKS:
             ice_agent_set_callbacks(owner->agent, &empty_callbacks);
             return 0;
@@ -247,7 +245,6 @@ static int turbo_ice_owner_execute_command(
         command == TURBO_ICE_COMMAND_RESTART ||
         command == TURBO_ICE_COMMAND_START_CHECKS ||
         command == TURBO_ICE_COMMAND_SET_ALLOW_LOOPBACK ||
-        command == TURBO_ICE_COMMAND_SET_ROLE ||
         command == TURBO_ICE_COMMAND_GATHER;
     if (changes_path) {
         sync_mutex_lock(&owner->mutex);
@@ -498,12 +495,14 @@ int turbo_ice_owner_get_local_credentials(
 
 int turbo_ice_owner_apply_remote_ice(
     turbo_ice_owner_t *owner, const char *ufrag, const char *pwd, int restart,
-    const char *const *candidates, size_t candidate_count, int end_of_candidates,
+    ice_admission_role_t role, const char *const *candidates,
+    size_t candidate_count, int end_of_candidates,
     turbo_ice_credentials_t *local) {
     turbo_ice_command_args_t args = {0};
     args.text_a = ufrag;
     args.text_b = pwd;
     args.restart = restart;
+    args.role = role;
     args.candidates = candidates;
     args.candidate_count = candidate_count;
     args.end_of_candidates = end_of_candidates;
@@ -663,8 +662,3 @@ int turbo_ice_owner_set_allow_loopback(turbo_ice_owner_t *owner, int allow) {
         owner, TURBO_ICE_COMMAND_SET_ALLOW_LOOPBACK, &args);
 }
 
-int turbo_ice_owner_set_role(turbo_ice_owner_t *owner, int is_controlling) {
-    turbo_ice_command_args_t args = {0};
-    args.int_value = is_controlling ? 1 : 0;
-    return turbo_ice_owner_submit(owner, TURBO_ICE_COMMAND_SET_ROLE, &args);
-}

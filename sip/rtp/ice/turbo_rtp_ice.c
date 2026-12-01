@@ -179,7 +179,7 @@ int turbo_rtp_ice_set_remote(turbo_rtp_ice_t *transport, const sdp_media_t *medi
      * Preserve the original candidate attributes, including explicit ufrag,
      * and let SaltsNet validate and commit the entire generation together. */
     status = ice_agent_apply_remote_ice(transport->agent, media->ice_ufrag,
-        media->ice_pwd, 0, lines, (size_t)used, 1);
+        media->ice_pwd, 0, ICE_ADMISSION_ROLE_KEEP, lines, (size_t)used, 1);
     if (status != 0) {
         if (status == ICE_AGENT_ERROR_CLOSED) transport->closing = 1;
         return status;

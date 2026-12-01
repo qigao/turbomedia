@@ -300,7 +300,7 @@ int ice_integration_set_remote_credentials(ice_integration_ctx_t *ctx,
     if (!ctx || !ctx->ice_owner || !ufrag || !pwd) return -1;
 
     return turbo_ice_owner_apply_remote_ice(ctx->ice_owner,
-        ufrag, pwd, 0, NULL, 0u, 0, NULL);
+        ufrag, pwd, 0, ICE_ADMISSION_ROLE_KEEP, NULL, 0u, 0, NULL);
 }
 
 /**
@@ -341,7 +341,7 @@ int ice_integration_add_remote_candidate(ice_integration_ctx_t *ctx,
     TLOG_DEBUGF("Adding remote candidate: {}", candidate_sdp);
     
     const int result = turbo_ice_owner_apply_remote_ice(ctx->ice_owner,
-        NULL, NULL, 0, &candidate_sdp, 1u, 0, NULL);
+        NULL, NULL, 0, ICE_ADMISSION_ROLE_KEEP, &candidate_sdp, 1u, 0, NULL);
     if (result != 0) return result;
 
     sync_mutex_lock(&ctx->worker_mutex);
@@ -358,7 +358,7 @@ int ice_integration_end_of_candidates(ice_integration_ctx_t *ctx) {
     if (!ctx || !ctx->ice_owner) return -1;
 
     const int result = turbo_ice_owner_apply_remote_ice(ctx->ice_owner,
-        NULL, NULL, 0, NULL, 0u, 1, NULL);
+        NULL, NULL, 0, ICE_ADMISSION_ROLE_KEEP, NULL, 0u, 1, NULL);
     if (result != 0) return result;
 
     TLOG_INFO("End of remote candidates signaled");

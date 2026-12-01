@@ -31,7 +31,8 @@ typedef struct {
  * output, when requested, is captured on the same owner after commit. */
 int turbo_ice_owner_apply_remote_ice(
     turbo_ice_owner_t *owner, const char *ufrag, const char *pwd, int restart,
-    const char *const *candidates, size_t candidate_count, int end_of_candidates,
+    ice_admission_role_t role, const char *const *candidates,
+    size_t candidate_count, int end_of_candidates,
     turbo_ice_credentials_t *local);
 int turbo_ice_owner_restart(
     turbo_ice_owner_t *owner, const ice_restart_options_t *options);
@@ -62,7 +63,6 @@ int turbo_ice_owner_get_local_candidate_count(turbo_ice_owner_t *owner);
 int turbo_ice_owner_get_local_candidate(
     turbo_ice_owner_t *owner, int index, ice_candidate_t *candidate);
 int turbo_ice_owner_set_allow_loopback(turbo_ice_owner_t *owner, int allow);
-int turbo_ice_owner_set_role(turbo_ice_owner_t *owner, int is_controlling);
 
 #ifdef __cplusplus
 }
