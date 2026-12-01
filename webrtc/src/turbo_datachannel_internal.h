@@ -110,7 +110,7 @@ typedef struct {
     void *address; /* Unique AF_CONN identity; publication under operation_mutex. */
     int connected;
     int reassembly_blocked;
-    /* One bounded foreign-callback handoff; operation_mutex protects publication. */
+    /* One bounded native-callback handoff; operation_mutex protects publication. */
     struct sctp_callback_record_s *callback_head;
     struct sctp_callback_record_s *callback_tail;
     size_t callback_count;
