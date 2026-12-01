@@ -106,10 +106,10 @@ TURBO_MEDIA_API int turbo_media_webrtc_session_add_ice_candidate(
  * the local restart answer fragment (NUL terminated). Negative values
  * indicate failure. Supply a buffer large enough for the current local
  * ICE fragment, even for candidate-only requests. The backend checks
- * response capacity before applying credentials. Invalid arguments or
- * insufficient answer space return TURBO_MEDIA_ERR_INVALID without
- * changing the session. Once application fails after admission, the
- * session reports its terminal error;
+ * response capacity before applying credentials. Invalid arguments,
+ * insufficient answer space or rejected atomic admission return
+ * TURBO_MEDIA_ERR_INVALID without changing the admitted session.
+ * Terminal close or failure after commit reports a terminal session error;
  * no rollback or replacement source/subscription is attempted.
  * Retain the same media tracks, DTLS/SRTP and bounded player queue.
  * The caller handles HTTP authentication, ETags and resource identity. */

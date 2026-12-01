@@ -22,14 +22,20 @@ void turbo_ice_owner_destroy(turbo_ice_owner_t *owner);
 int turbo_ice_owner_get_local_credentials(
     turbo_ice_owner_t *owner, char *ufrag, size_t ufrag_len,
     char *pwd, size_t pwd_len);
-int turbo_ice_owner_set_remote_credentials(
-    turbo_ice_owner_t *owner, const char *ufrag, const char *pwd);
+typedef struct {
+    char ufrag[32];
+    char pwd[64];
+} turbo_ice_credentials_t;
+
+/* Borrow all inputs until this owner transaction returns. Local credential
+ * output, when requested, is captured on the same owner after commit. */
+int turbo_ice_owner_apply_remote_ice(
+    turbo_ice_owner_t *owner, const char *ufrag, const char *pwd, int restart,
+    const char *const *candidates, size_t candidate_count, int end_of_candidates,
+    turbo_ice_credentials_t *local);
 int turbo_ice_owner_restart(
     turbo_ice_owner_t *owner, const ice_restart_options_t *options);
 int turbo_ice_owner_gather_candidates(turbo_ice_owner_t *owner);
-int turbo_ice_owner_add_remote_candidate(
-    turbo_ice_owner_t *owner, const char *candidate);
-int turbo_ice_owner_end_of_candidates(turbo_ice_owner_t *owner);
 int turbo_ice_owner_start_checks(turbo_ice_owner_t *owner);
 int turbo_ice_owner_send(
     turbo_ice_owner_t *owner, const void *data, size_t len);

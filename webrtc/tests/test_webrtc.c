@@ -1416,6 +1416,16 @@ static int rtc_session_restart_offer(turbo_peer_connection_t *client,
         turbo_media_webrtc_session_state(session) != TURBO_MEDIA_WEBRTC_PEER_CONNECTED ||
         turbo_media_webrtc_session_last_error(session) != TURBO_MEDIA_OK)
         return -1;
+    static const char rejected_batch[] =
+        "a=ice-ufrag:bad-restart\r\n"
+        "a=ice-pwd:bad-restart-password-123\r\n"
+        "a=candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host ufrag bad-restart\r\n"
+        "a=candidate:2 1 UDP 2130706431 127.0.0.1 65536 typ host\r\n";
+    if (turbo_media_webrtc_session_apply_ice_sdpfrag(session, rejected_batch,
+            sizeof(rejected_batch) - 1u, answer, capacity) != TURBO_MEDIA_ERR_INVALID ||
+        answer[0] || turbo_media_webrtc_session_state(session) != TURBO_MEDIA_WEBRTC_PEER_CONNECTED ||
+        turbo_media_webrtc_session_last_error(session) != TURBO_MEDIA_OK)
+        return -1;
     return turbo_media_webrtc_session_apply_ice_sdpfrag(session, offer,
         (size_t)size, answer, capacity);
 }
