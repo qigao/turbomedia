@@ -43,6 +43,7 @@ struct turbo_media_track_s {
   _Atomic turbo_media_state_t state;
   turbo_codec_type_t codec_type;
   uint8_t payload_type;
+  int remote_notified;
 
   /* RTP/SRTP */
   rtp_session_t *rtp_session;
@@ -1330,11 +1331,10 @@ static void on_video_captured(capture_t *capture, const uint8_t *frame, size_t l
  * Track Functions
  * ============================================================================= */
 
-turbo_media_track_t *turbo_media_add_track(turbo_media_context_t *ctx,
-                                           const turbo_media_track_config_t *config) {
+turbo_media_track_t *turbo_media_prepare_track(turbo_media_context_t *ctx,
+    const turbo_media_track_config_t *config) {
   int audio_rtp_clock_rate = 0;
   if (!ctx || !config) return NULL;
-  if (ctx->track_count >= TURBO_MEDIA_MAX_TRACKS) return NULL;
   if (config->type != TURBO_RTC_MEDIA_TRACK_AUDIO && config->type != TURBO_RTC_MEDIA_TRACK_VIDEO)
     return NULL;
   if (config->direction < TURBO_MEDIA_DIRECTION_SENDONLY ||
@@ -1422,14 +1422,30 @@ turbo_media_track_t *turbo_media_add_track(turbo_media_context_t *ctx,
 
   if (media_setup_new_track_srtp_if_ready(track) != 0) goto fail;
 
-  /* Add to context */
-  ctx->tracks[ctx->track_count++] = track;
-
   return track;
 
 fail:
-  turbo_media_remove_track(track);
+  turbo_media_discard_prepared_track(track);
   return NULL;
+}
+
+void turbo_media_commit_prepared_track(turbo_media_track_t *track) {
+  turbo_media_context_t *ctx = track->ctx;
+  ctx->tracks[ctx->track_count++] = track;
+}
+
+int turbo_media_mark_remote_track_notified(turbo_media_track_t *track) {
+  if (track->remote_notified) return 0;
+  track->remote_notified = 1;
+  return 1;
+}
+
+turbo_media_track_t *turbo_media_add_track(turbo_media_context_t *ctx,
+                                           const turbo_media_track_config_t *config) {
+  if (!ctx || ctx->track_count >= TURBO_MEDIA_MAX_TRACKS) return NULL;
+  turbo_media_track_t *track = turbo_media_prepare_track(ctx, config);
+  if (track) turbo_media_commit_prepared_track(track);
+  return track;
 }
 
 #if defined(TURBO_MEDIA_PRODUCT_CLIENT)
@@ -1509,7 +1525,12 @@ void turbo_media_remove_track(turbo_media_track_t *track) {
     }
   }
 
-  /* Cleanup */
+  turbo_media_discard_prepared_track(track);
+}
+
+/* Shared release for unpublished tracks and stopped, detached live tracks. */
+void turbo_media_discard_prepared_track(turbo_media_track_t *track) {
+  turbo_media_context_t *ctx = track->ctx;
   if (track->rtp_session) {
     rtp_session_destroy(track->rtp_session);
   }
