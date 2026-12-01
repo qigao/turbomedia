@@ -1261,6 +1261,7 @@ int turbo_peer_connection_create_offer(
 
     if (pc->media_ctx) {
         int track_count = turbo_media_get_track_count(pc->media_ctx);
+        if (track_count < 0) return -1;
 
         for (int i = 0; i < track_count; i++) {
             turbo_media_track_t *track = turbo_media_get_track(pc->media_ctx, i);
@@ -1392,8 +1393,10 @@ static void discard_remote_track_plan(remote_track_plan_t *plan, int count) {
 static int prepare_remote_track_plan(turbo_peer_connection_t *pc,
     const sdp_session_t *remote_sdp, remote_track_plan_t *plan, int *plan_count) {
     turbo_media_track_t *claimed[TURBO_MEDIA_MAX_TRACKS] = {0};
-    int remaining = TURBO_MEDIA_MAX_TRACKS - turbo_media_get_track_count(pc->media_ctx);
     if (!pc->media_ctx) return 0;
+    const int registered = turbo_media_get_track_count(pc->media_ctx);
+    if (registered < 0) return -1;
+    int remaining = TURBO_MEDIA_MAX_TRACKS - registered;
 
     for (int i = 0; i < remote_sdp->media_count; ++i) {
         const sdp_media_t *media = &remote_sdp->media[i];
@@ -1441,12 +1444,9 @@ static int prepare_remote_track_plan(turbo_peer_connection_t *pc,
 static void commit_remote_track_plan(remote_track_plan_t *plan, int count) {
     for (int i = 0; i < count; ++i) {
         remote_track_plan_t *entry = &plan[i];
-        turbo_media_track_set_payload_type(entry->track, entry->payload_type);
-        turbo_media_track_set_transport_cc_ext_id(entry->track, entry->transport_cc_ext_id);
-        if (entry->remote_ssrc)
-            turbo_media_track_set_remote_ssrc(entry->track, entry->remote_ssrc);
-        if (entry->prepared) turbo_media_commit_prepared_track(entry->track);
-        entry->notify = entry->notify && turbo_media_mark_remote_track_notified(entry->track);
+        entry->notify = turbo_media_publish_remote_track(entry->track,
+            entry->payload_type, entry->transport_cc_ext_id, entry->remote_ssrc,
+            entry->prepared, entry->notify);
     }
 }
 

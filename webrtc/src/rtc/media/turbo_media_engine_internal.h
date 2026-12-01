@@ -16,10 +16,12 @@ int turbo_media_activate_receive_tracks(turbo_media_context_t *ctx);
  * Commit does not allocate or invoke application callbacks. */
 turbo_media_track_t *turbo_media_prepare_track(turbo_media_context_t *ctx,
     const turbo_media_track_config_t *config);
-void turbo_media_commit_prepared_track(turbo_media_track_t *track);
 void turbo_media_discard_prepared_track(turbo_media_track_t *track);
 
-/* Notification belongs to the track lifetime, not a borrowed pointer history. */
-int turbo_media_mark_remote_track_notified(turbo_media_track_t *track);
+/* Called inside the DataChannel owner's SDP commit. Apply metadata,
+ * publish the detached track, and claim notification without nested
+ * dispatch, allocation or application callbacks. */
+int turbo_media_publish_remote_track(turbo_media_track_t *track, uint8_t payload_type,
+    int transport_cc_ext_id, uint32_t remote_ssrc, int prepared, int notify);
 
 #endif
