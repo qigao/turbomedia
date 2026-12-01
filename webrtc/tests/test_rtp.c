@@ -440,6 +440,13 @@ void test_rtcp_compound_nack(void) {
   check_greater(total_len, 0);
 }
 
+static void count_rtcp_test_packet(int type, const void *data, size_t len, void *context) {
+  (void)type;
+  (void)data;
+  (void)len;
+  ++*(int *)context;
+}
+
 void test_rtcp_compound_pli(void) {
   uint8_t buffer[256];
 
@@ -451,6 +458,51 @@ void test_rtcp_compound_pli(void) {
 
   size_t total_len = rtcp_compound_finish(&compound);
   check_equal((size_t)(total_len), (size_t)(12)); /* Fixed size for PLI */
+  int callbacks = 0;
+  check_equal(rtcp_compound_parse(buffer, total_len, count_rtcp_test_packet, &callbacks), 1);
+  check_equal(callbacks, 1);
+
+  /* A complete common header alone does not establish a valid feedback body. */
+  const uint8_t truncated_pli[] = {0x81, RTCP_PSFB, 0, 1, 0, 0, 0, 1};
+  const uint8_t truncated_fir[] = {0x84, RTCP_PSFB, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0};
+  const uint8_t truncated_rr[] = {0x81, RTCP_RR, 0, 1, 0, 0, 0, 1};
+  const uint8_t truncated_remb[] = {
+    0x8f, RTCP_PSFB, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0,
+    'R', 'E', 'M', 'B', 1, 0, 0, 1
+  };
+  callbacks = 0;
+  check_equal(rtcp_compound_parse(truncated_pli, sizeof(truncated_pli),
+      count_rtcp_test_packet, &callbacks), -1);
+  check_equal(rtcp_compound_parse(truncated_fir, sizeof(truncated_fir),
+      count_rtcp_test_packet, &callbacks), -1);
+  check_equal(rtcp_compound_parse(truncated_rr, sizeof(truncated_rr),
+      count_rtcp_test_packet, &callbacks), -1);
+  check_equal(rtcp_compound_parse(truncated_remb, sizeof(truncated_remb),
+      count_rtcp_test_packet, &callbacks), -1);
+  check_equal(callbacks, 0);
+
+  memcpy(buffer + total_len, truncated_fir, sizeof(truncated_fir));
+  check_equal(rtcp_compound_parse(buffer, total_len + sizeof(truncated_fir),
+      count_rtcp_test_packet, &callbacks), -1);
+  check_equal(rtcp_compound_parse(buffer, total_len + 1u,
+      count_rtcp_test_packet, &callbacks), -1);
+  check_equal(callbacks, 0);
+
+  /* The final packet may carry explicit padding, but padding may not
+   * manufacture missing fields or occur on a non-final packet. */
+  buffer[0] |= 0x20u;
+  buffer[3] = 3u;
+  memset(buffer + 12, 0, 4);
+  buffer[15] = 4u;
+  check_equal(rtcp_compound_parse(buffer, 16, NULL, NULL), 1);
+  memcpy(buffer + 16, truncated_pli, sizeof(truncated_pli));
+  check_equal(rtcp_compound_parse(buffer, 16 + sizeof(truncated_pli),
+      count_rtcp_test_packet, &callbacks), -1);
+  buffer[15] = 5u;
+  check_equal(rtcp_compound_parse(buffer, 16, NULL, NULL), -1);
+  buffer[15] = 0;
+  check_equal(rtcp_compound_parse(buffer, 16, NULL, NULL), -1);
+  check_equal(callbacks, 0);
 }
 
 void test_rtcp_compound_fir(void) {
@@ -463,7 +515,11 @@ void test_rtcp_compound_fir(void) {
   check_equal((int)(result), (int)(0));
 
   size_t total_len = rtcp_compound_finish(&compound);
-  check_greater(total_len, 0);
+  check_equal(total_len, (size_t)20);
+  check_equal(test_read_be32(buffer + 8), UINT32_C(0));
+  check_equal(test_read_be32(buffer + 12), UINT32_C(0x22222222));
+  check_equal(buffer[16], 5u);
+  check_equal(rtcp_compound_parse(buffer, total_len, NULL, NULL), 1);
 }
 
 void test_rtcp_compound_remb(void) {

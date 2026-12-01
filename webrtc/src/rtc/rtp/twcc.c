@@ -504,7 +504,13 @@ int rtcp_parse_twcc(const uint8_t *buffer, size_t len, rtcp_twcc_t *twcc) {
 
   uint16_t rtcp_length = read_u16(buffer + 2);
   size_t packet_len = ((size_t)rtcp_length + 1) * 4;
-  if (packet_len < 20 || packet_len > len) return -1;
+  if (packet_len != len) return -1;
+  if (buffer[0] & 0x20u) {
+    const size_t padding = buffer[packet_len - 1u];
+    if (!padding || padding > packet_len - 4u) return -1;
+    packet_len -= padding;
+  }
+  if (packet_len < 20u) return -1;
 
   memset(twcc, 0, sizeof(rtcp_twcc_t));
 

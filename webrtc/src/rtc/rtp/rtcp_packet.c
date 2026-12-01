@@ -5,6 +5,7 @@
  */
 #include "turbo_rtp.h"
 #include <stdlib.h>
+#include <limits.h>
 #include <string.h>
 
 /* Network byte order helpers */
@@ -210,7 +211,7 @@ int rtcp_compound_add_fir(rtcp_compound_t *compound, uint32_t sender_ssrc, uint3
 
   write_u32(p, sender_ssrc);
   p += 4;
-  write_u32(p, media_ssrc);
+  write_u32(p, 0); /* FIR targets are in the FCI, not the common media SSRC. */
   p += 4;
 
   /* FCI: SSRC (4) + Seq Nr (1) + Reserved (3) */
@@ -276,33 +277,72 @@ size_t rtcp_compound_finish(rtcp_compound_t *compound) {
   return compound->offset;
 }
 
+/* Structural bounds for the packet forms consumed by the media dispatcher.
+ * The format-specific SDES/TWCC readers still validate their variable fields.
+ * Unrecognized feedback formats are not dispatched as known formats. */
+static int rtcp_packet_body_valid(const uint8_t *p, size_t body) {
+  const unsigned count = p[0] & 0x1fu;
+  switch (p[1]) {
+  case RTCP_SR:
+    return body >= 28u + 24u * count;
+  case RTCP_RR:
+    return body >= 8u + 24u * count;
+  case RTCP_SDES:
+    return body >= 4u + 8u * count;
+  case RTCP_RTPFB:
+    if (count == RTCP_NACK)
+      return body >= 16u && (body - 12u) % 4u == 0;
+    if (count == 15u) /* TWCC */
+      return body >= 20u;
+    return body >= 12u;
+  case RTCP_PSFB:
+    if (body < 12u) return 0;
+    if (count == RTCP_PLI) return body == 12u;
+    if (count == RTCP_FIR) return body >= 20u && (body - 12u) % 8u == 0;
+    if (count == RTCP_REMB && body >= 16u && memcmp(p + 12, "REMB", 4) == 0)
+      return body >= 24u && p[16] != 0 && body == 20u + 4u * p[16];
+    return 1;
+  default:
+    return 1;
+  }
+}
+
 int rtcp_compound_parse(const uint8_t *buffer, size_t buffer_len, rtcp_parse_cb callback,
                         void *user_data) {
-  if (!buffer || buffer_len < 4) return -1;
+  if (!buffer || buffer_len < 4u) return -1;
 
+  /* Validate the whole compound's framing and supported structural bounds
+   * before publishing any packet to a state-mutating callback. */
   int packet_count = 0;
   size_t offset = 0;
-
-  while (offset + 4 <= buffer_len) {
+  while (offset < buffer_len) {
+    const size_t remaining = buffer_len - offset;
+    if (remaining < 4u || packet_count == INT_MAX) return -1;
     const uint8_t *p = buffer + offset;
+    const size_t length = ((size_t)read_u16(p + 2) + 1u) * 4u;
+    if (p[0] >> 6 != 2u || p[1] < 192u || p[1] > 223u || length > remaining)
+      return -1;
 
-    /* Parse common header */
-    uint8_t byte0 = p[0];
-    int version = (byte0 >> 6) & 0x03;
-    int type = p[1];
-    uint16_t length_words = read_u16(p + 2);
-    size_t length_bytes = (length_words + 1) * 4;
-
-    if (version != 2) break;
-    if (offset + length_bytes > buffer_len) break;
-
-    if (callback) {
-      callback(type, p, length_bytes, user_data);
+    size_t body = length;
+    if (p[0] & 0x20u) {
+      const size_t padding = p[length - 1u];
+      /* Only the final individual packet of a compound may be padded. */
+      if (length != remaining || padding == 0 || padding > length - 4u)
+        return -1;
+      body -= padding;
     }
-
-    offset += length_bytes;
-    packet_count++;
+    if (!rtcp_packet_body_valid(p, body)) return -1;
+    offset += length;
+    ++packet_count;
   }
 
+  if (callback) {
+    for (offset = 0; offset < buffer_len;) {
+      const uint8_t *p = buffer + offset;
+      const size_t length = ((size_t)read_u16(p + 2) + 1u) * 4u;
+      callback(p[1], p, length, user_data);
+      offset += length;
+    }
+  }
   return packet_count;
 }
