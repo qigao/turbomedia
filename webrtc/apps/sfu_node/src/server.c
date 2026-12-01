@@ -1180,6 +1180,21 @@ static void destroy_webrtc_session(sfu_node_app_server_t *server,
         if (session->resource_kind != SFU_NODE_MEDIA_RESOURCE_NONE) {
             turbo_sfu_node_remove_session(
                 server->node, session->room_id, session->session_id);
+            /* Core retirement removes every published stream of this
+               participant. Drop matching server metadata as well; desired
+               subscriptions remain policy for an explicitly reopened leg. */
+            for (int j = server->published_track_count - 1; j >= 0; --j) {
+                sfu_node_published_track_t *track = &server->published_tracks[j];
+                if (strcmp(track->room_id, session->room_id) != 0 ||
+                    strcmp(track->participant_id, session->participant_id) != 0)
+                    continue;
+                if (j + 1 < server->published_track_count) {
+                    memmove(track, track + 1,
+                            (size_t)(server->published_track_count - j - 1) *
+                                sizeof(*track));
+                }
+                --server->published_track_count;
+            }
         }
     }
 

@@ -2617,12 +2617,38 @@ void test_sfu_node_whip_whep_resources_auth_restart_and_delete(void) {
   sfu_test_http_response_free(response);
   response = NULL;
 
+  /* A valid session ID is insufficient: the media resource's participant
+     must match on the serialized owner before any session is removed. */
+  const char *session_id = strrchr(location, '/');
+  check_not_null(session_id);
+  char wrong_location[512];
+  int wrong_length = snprintf(wrong_location, sizeof(wrong_location),
+      "/whep/room-media-http/alice/sessions%s", session_id);
+  check_true(wrong_length > 0 && (size_t)wrong_length < sizeof(wrong_location));
+  response = http_media_request(
+      base_url, "DELETE", wrong_location, NULL, "test-media-token", NULL, NULL, 0);
+  check_not_null(response);
+  check_equal((int)response->status_code, 404);
+  sfu_test_http_response_free(response);
+  response = NULL;
+  turbo_sfu_node_room_stats_t before_delete;
+  check_equal(turbo_sfu_node_get_room_stats(node, "room-media-http",
+                                           &before_delete), 0);
+  check_equal(before_delete.session_count, 2);
+  check_equal(before_delete.participant_count, 2);
+
   response = http_media_request(
       base_url, "DELETE", location, NULL, "test-media-token", NULL, NULL, 0);
   check_not_null(response);
   check_equal((int)(response->status_code), (int)(204));
   sfu_test_http_response_free(response);
   response = NULL;
+  turbo_sfu_node_room_stats_t after_viewer;
+  check_equal(turbo_sfu_node_get_room_stats(node, "room-media-http",
+                                           &after_viewer), 0);
+  check_equal(after_viewer.session_count, 1);
+  check_equal(after_viewer.participant_count, 1);
+  check_equal(after_viewer.published_track_count, before_delete.published_track_count);
 
   response = http_media_request(
       base_url, "DELETE", publisher_location, NULL,
