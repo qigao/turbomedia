@@ -23,10 +23,9 @@ static atomic_int g_context_count = 0;
 static sync_once_t g_sctp_once = SALTS_ONCE_INIT;
 static int g_sctp_init_result = -1;
 /* The library is process-global, including its timer tick counter.
- * Serialize advancement with association creation: native INIT timers
- * must be installed against a current tick, not a previous idle epoch.
- * Native callbacks only publish records; no application/owner wait is
- * permitted inside the clock critical section. */
+ * Serialize timer advancement with native connect, input, send and reset.
+ * Native callbacks can acquire peer locks to enqueue records, so enter
+ * this critical section with no peer or identity lock held. */
 static atomic_int g_sctp_timer_ready = 0;
 static sync_mutex_t g_sctp_clock_mutex;
 static uint64_t g_sctp_timer_ms;
@@ -168,11 +167,11 @@ static void sctp_global_init_once(void) {
     atomic_store_explicit(&g_sctp_timer_ready, 1, memory_order_release);
 }
 
-/* g_sctp_clock_mutex held. Account for the entire elapsed interval
- * before a new association can install a timer. Native SCTP compares
- * wrapping 32-bit ticks using signed differences, so a single step
- * cannot exceed INT32_MAX. */
-static void sctp_advance_clock_locked(void) {
+/* Keep the lock held through the native operation so it installs timers
+ * against the current tick. Account for time owed to all associations.
+ * Native SCTP compares wrapping 32-bit ticks using signed differences. */
+static void sctp_lock_current_clock(void) {
+    sync_mutex_lock(&g_sctp_clock_mutex);
     const uint64_t now = monotonic_ms();
     while (now > g_sctp_timer_ms) {
         const uint64_t elapsed = now - g_sctp_timer_ms;
@@ -185,8 +184,7 @@ static void sctp_advance_clock_locked(void) {
 void sctp_global_handle_timers(void) {
     if (!atomic_load_explicit(&g_sctp_timer_ready, memory_order_acquire))
         return;
-    sync_mutex_lock(&g_sctp_clock_mutex);
-    sctp_advance_clock_locked();
+    sctp_lock_current_clock();
     sync_mutex_unlock(&g_sctp_clock_mutex);
 }
 
@@ -778,6 +776,24 @@ static int configure_sctp_socket(const turbo_dc_peer_t *peer, struct socket *soc
     return 0;
 }
 
+void sctp_session_input(turbo_dc_peer_t *peer, const void *data, size_t length) {
+    if (!peer->sctp.address) return;
+    sctp_lock_current_clock();
+    usrsctp_conninput(peer->sctp.address, data, length, 0);
+    sync_mutex_unlock(&g_sctp_clock_mutex);
+}
+
+ssize_t sctp_send_message(turbo_dc_peer_t *peer, const void *data, size_t length,
+                          struct sctp_sendv_spa *spa) {
+    sctp_lock_current_clock();
+    const ssize_t sent = usrsctp_sendv(peer->sctp.socket, data, length, NULL, 0,
+                                       spa, sizeof(*spa), SCTP_SENDV_SPA, 0);
+    const int send_error = sent < 0 ? errno : 0;
+    sync_mutex_unlock(&g_sctp_clock_mutex);
+    if (sent < 0) errno = send_error;
+    return sent;
+}
+
 int sctp_reset_channel_stream(turbo_dc_peer_t *peer, uint16_t stream_id) {
     uint8_t reset_buffer[sizeof(struct sctp_reset_streams) + sizeof(uint16_t)];
     struct sctp_reset_streams *reset_request =
@@ -793,8 +809,14 @@ int sctp_reset_channel_stream(turbo_dc_peer_t *peer, uint16_t stream_id) {
     reset_request->srs_number_streams = 1;
     reset_request->srs_stream_list[0] = stream_id;
 
-    return usrsctp_setsockopt(peer->sctp.socket, IPPROTO_SCTP, SCTP_RESET_STREAMS,
-                              reset_buffer, sizeof(reset_buffer));
+    sctp_lock_current_clock();
+    const int result = usrsctp_setsockopt(peer->sctp.socket, IPPROTO_SCTP,
+                                          SCTP_RESET_STREAMS, reset_buffer,
+                                          sizeof(reset_buffer));
+    const int reset_error = result < 0 ? errno : 0;
+    sync_mutex_unlock(&g_sctp_clock_mutex);
+    if (result < 0) errno = reset_error;
+    return result;
 }
 
 /* ============================================================================
@@ -882,12 +904,7 @@ int sctp_start_association(turbo_dc_peer_t *peer) {
         return -1;
     }
 
-    /* Synchronize to wall-clock time before installing native INIT
-     * timers, even if the application has not pumped SCTP for a while.
-     * Do not reset the global epoch: previously created associations
-     * must still receive the elapsed time. */
-    sync_mutex_lock(&g_sctp_clock_mutex);
-    sctp_advance_clock_locked();
+    sctp_lock_current_clock();
     const int ret = usrsctp_connect(peer->sctp.socket,
                                     (struct sockaddr *)&remote_addr, sizeof(remote_addr));
     const int connect_error = ret < 0 ? errno : 0;

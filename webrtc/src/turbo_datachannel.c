@@ -2352,9 +2352,7 @@ static int dc_channel_send_owner_impl(
         peer->sctp.socket, wire_data, wire_len, NULL, 0, &spa, sizeof(spa),
         SCTP_SENDV_SPA, 0);
 #else
-    ssize_t sent = usrsctp_sendv(peer->sctp.socket, wire_data, wire_len,
-                                  NULL, 0, &spa, sizeof(spa),
-                                  SCTP_SENDV_SPA, 0);
+    ssize_t sent = sctp_send_message(peer, wire_data, wire_len, &spa);
 #endif
 
     if (sent < 0 || (size_t)sent != wire_len) {

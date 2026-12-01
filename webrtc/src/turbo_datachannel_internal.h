@@ -328,6 +328,10 @@ int sctp_session_init(turbo_dc_peer_t *peer);
 void sctp_session_close(turbo_dc_peer_t *peer);
 void sctp_session_cleanup(turbo_dc_peer_t *peer);
 int sctp_start_association(turbo_dc_peer_t *peer);
+/* Owner calls these after releasing operation_mutex. */
+void sctp_session_input(turbo_dc_peer_t *peer, const void *data, size_t length);
+ssize_t sctp_send_message(turbo_dc_peer_t *peer, const void *data, size_t length,
+                          struct sctp_sendv_spa *spa);
 int sctp_reset_channel_stream(turbo_dc_peer_t *peer, uint16_t stream_id);
 
 /* SCTP callbacks (called by usrsctp) */
