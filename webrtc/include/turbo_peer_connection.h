@@ -133,8 +133,9 @@ TURBO_MEDIA_API int turbo_peer_connection_create_answer(
  * The application serializes PeerConnection control-plane operations on a
  * thread outside the DataChannel owner. Track callbacks may configure the
  * published tracks but must not reenter negotiation or destroy the peer.
- * Network RTP/RTCP is drained through publication and track notification;
- * packets arriving while the handler is disabled are dropped.
+ * Network RTP/RTCP delivery is paused and drained through publication and
+ * track notification without replacing the registered handler or its context.
+ * Packets arriving while delivery is paused are dropped.
  */
 TURBO_MEDIA_API int turbo_peer_connection_set_remote_description(
     turbo_peer_connection_t *pc,

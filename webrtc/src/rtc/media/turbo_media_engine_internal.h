@@ -8,10 +8,6 @@
  * context before the borrowed ICE owner. Standalone media has no path. */
 void turbo_media_bind_ice_owner(turbo_media_context_t *ctx, turbo_ice_owner_t *owner);
 
-/* Reuse the one transport handler; disabling drains admitted RTP/RTCP
- * callbacks. Only the external media/control owner changes registration. */
-int turbo_media_set_ingress_enabled(turbo_media_context_t *ctx, int enabled);
-
 /* Owner-only negotiation preparation: the track is not visible in ctx until
  * commit. The caller reserves capacity for the whole batch before preparing.
  * Commit does not allocate or invoke application callbacks. */

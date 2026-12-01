@@ -460,7 +460,8 @@ static void dc_handle_incoming_packet(turbo_dc_peer_t *peer, const void *data, s
         void *user_data = NULL;
 
         sync_mutex_lock(&peer->operation_mutex);
-        if (!peer->destroying && peer->on_transport_data) {
+        if (!peer->destroying && !peer->transport_data_paused &&
+            peer->on_transport_data) {
             callback = peer->on_transport_data;
             user_data = peer->transport_data_user_data;
             peer->transport_data_callbacks++;
@@ -1005,6 +1006,14 @@ void dc_send_transport_data(turbo_dc_peer_t *peer, const void *data, size_t len)
     turbo_dc_peer_send_transport_data(peer, data, len);
 }
 
+/* Called with operation_mutex held; the callback completion releases the
+ * lease and signals this same condition. Self-detach must not wait on itself. */
+static void dc_peer_drain_transport_data_locked(turbo_dc_peer_t *peer) {
+    if (g_dc_transport_data_callback_peer == peer) return;
+    while (peer->transport_data_callbacks != 0)
+        sync_cond_wait(&peer->operation_cond, &peer->operation_mutex);
+}
+
 TURBO_MEDIA_C_API int turbo_dc_peer_set_transport_data_handler(
     turbo_dc_peer_t *peer,
     turbo_dc_transport_data_cb cb,
@@ -1016,11 +1025,19 @@ TURBO_MEDIA_C_API int turbo_dc_peer_set_transport_data_handler(
     sync_mutex_lock(&peer->operation_mutex);
     peer->on_transport_data = cb;
     peer->transport_data_user_data = user_data;
-    if (!cb && g_dc_transport_data_callback_peer != peer) {
-        while (peer->transport_data_callbacks != 0) {
-            sync_cond_wait(&peer->operation_cond, &peer->operation_mutex);
-        }
-    }
+    if (!cb) dc_peer_drain_transport_data_locked(peer);
+    sync_mutex_unlock(&peer->operation_mutex);
+    dc_peer_release(peer);
+    return 0;
+}
+
+int turbo_dc_peer_set_transport_data_enabled(turbo_dc_peer_t *peer, int enabled) {
+    if (!peer || dc_peer_is_on_transport_owner(peer) || dc_peer_acquire(peer) != 0)
+        return -1;
+
+    sync_mutex_lock(&peer->operation_mutex);
+    peer->transport_data_paused = !enabled;
+    if (!enabled) dc_peer_drain_transport_data_locked(peer);
     sync_mutex_unlock(&peer->operation_mutex);
     dc_peer_release(peer);
     return 0;

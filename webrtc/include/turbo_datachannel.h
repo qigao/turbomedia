@@ -305,6 +305,14 @@ TURBO_MEDIA_API int turbo_dc_peer_set_transport_data_handler(
     turbo_dc_transport_data_cb callback,
     void *user_data);
 
+/* Pause and drain RTP/RTCP delivery without changing the registered handler
+ * or its user data. Resume uses that same registration, including NULL.
+ * The external control owner serializes pause/resume and registration;
+ * packets admitted while paused are dropped. Not callable on the transport
+ * owner itself. DTLS and SCTP progress are unaffected. */
+TURBO_MEDIA_API int turbo_dc_peer_set_transport_data_enabled(
+    turbo_dc_peer_t *peer, int enabled);
+
 /**
  * Set ICE agent for this peer (ICE transport mode only)
  *

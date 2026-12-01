@@ -1589,10 +1589,11 @@ int turbo_peer_connection_set_remote_description(
     if (!new_ufrag || !new_pwd ||
         prepare_remote_track_plan(pc, &remote_sdp, track_plan, &track_plan_count) != 0)
         goto reject;
-    /* A track plan is ready. Drain the registered media handler before
-     * admitting ICE and leave it disabled through application notification.
+    /* A track plan is ready. Pause and drain delivery before admitting ICE.
+     * Preserve the actual registered handler and its context: the application
+     * may have replaced or removed the media engine's original handler.
      * Never hold a media/transport mutex while waiting for another owner. */
-    if (turbo_media_set_ingress_enabled(pc->media_ctx, 0) != 0)
+    if (turbo_dc_peer_set_transport_data_enabled(pc->dc_peer, 0) != 0)
         goto reject;
     ingress_disabled = 1;
 
@@ -1635,7 +1636,7 @@ int turbo_peer_connection_set_remote_description(
                 pc->callbacks.on_track(pc, track_plan[i].track, pc->config.user_data);
         }
     }
-    if (turbo_media_set_ingress_enabled(pc->media_ctx, 1) != 0 ||
+    if (turbo_dc_peer_set_transport_data_enabled(pc->dc_peer, 1) != 0 ||
         maybe_start_checks(pc) != 0) {
         retire_remote_negotiation(pc);
         return -1;
@@ -1649,7 +1650,7 @@ reject:
         tstr_free(new_pwd);
     }
     if (!terminal_failure && ingress_disabled &&
-        turbo_media_set_ingress_enabled(pc->media_ctx, 1) != 0)
+        turbo_dc_peer_set_transport_data_enabled(pc->dc_peer, 1) != 0)
         terminal_failure = 1;
     if (terminal_failure) retire_remote_negotiation(pc);
     return -1;
