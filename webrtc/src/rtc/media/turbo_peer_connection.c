@@ -1917,9 +1917,9 @@ int turbo_peer_connection_apply_remote_ice_sdpfrag(
         pc->local_ice_restart_pending = 0;
         pc->ice_connected = 0;
         pc->dtls_connect_pending = 0;
-        notify_state_change(pc, TURBO_PEER_STATE_CONNECTING);
     }
     if (parsed.candidate_count) pc->have_remote_candidates = 1;
+    if (changed) notify_state_change(pc, TURBO_PEER_STATE_CONNECTING);
     if (maybe_start_checks(pc) != 0) {
         notify_state_change(pc, TURBO_PEER_STATE_FAILED);
         return TURBO_ICE_SDPFRAG_TERMINAL;

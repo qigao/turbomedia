@@ -2383,11 +2383,12 @@ static int apply_remote_ice_sdpfrag_impl(
         return -1;
     }
     if (result == TURBO_ICE_SDPFRAG_TERMINAL) {
-        sync_mutex_lock(&session->mutex);
-        session->state = TURBO_PEER_STATE_FAILED;
-        ++session->resource_version;
-        sync_mutex_unlock(&session->mutex);
+        /* A terminal peer cannot retain a usable HTTP resource. Retire
+         * this exact owned session on the same SFU owner, not just its
+         * cached state. No rollback or recreation. */
         sync_mutex_unlock(&server->mutex);
+        (void)remove_webrtc_session_impl(server, room_id, session_id,
+                                        participant_id, kind);
         return SFU_NODE_MEDIA_SESSION_TERMINAL;
     }
     sync_mutex_lock(&session->mutex);
@@ -2399,10 +2400,9 @@ static int apply_remote_ice_sdpfrag_impl(
     if (result > 0 && turbo_peer_connection_create_local_ice_sdpfrag(
             session->pc, local_sdpfrag_out, local_sdpfrag_capacity) < 0) {
         local_sdpfrag_out[0] = '\0';
-        sync_mutex_lock(&session->mutex);
-        session->state = TURBO_PEER_STATE_FAILED;
-        sync_mutex_unlock(&session->mutex);
         sync_mutex_unlock(&server->mutex);
+        (void)remove_webrtc_session_impl(server, room_id, session_id,
+                                        participant_id, kind);
         return SFU_NODE_MEDIA_SESSION_TERMINAL;
     }
     sync_mutex_unlock(&server->mutex);
