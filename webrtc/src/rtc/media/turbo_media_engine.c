@@ -439,7 +439,11 @@ turbo_media_context_t *turbo_media_create(turbo_dc_peer_t *peer, void *user_data
     return NULL;
   }
 
-  turbo_dc_peer_set_transport_data_handler(peer, on_transport_data, ctx);
+  if (turbo_dc_peer_set_transport_data_handler(peer, on_transport_data, ctx) != 0) {
+    sync_mutex_destroy(&ctx->srtp_mutex);
+    free(ctx);
+    return NULL;
+  }
   return ctx;
 }
 
@@ -449,7 +453,7 @@ void turbo_media_destroy(turbo_media_context_t *ctx) {
   /* Stop new transport callbacks before tearing down track state.
    * PeerConnection destroy can race with DTLS/SCTP/RTCP traffic still in flight. */
   if (ctx->peer) {
-    turbo_dc_peer_set_transport_data_handler(ctx->peer, NULL, NULL);
+    (void)turbo_dc_peer_set_transport_data_handler(ctx->peer, NULL, NULL);
   }
 
   /* Destroy all tracks */

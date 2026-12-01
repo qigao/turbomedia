@@ -228,6 +228,7 @@ struct turbo_dc_peer_s {
     void (*on_transport_data)(void *user_data, const uint8_t *data, size_t len);
     void *transport_data_user_data;
     uint32_t transport_data_callbacks;
+    int transport_data_paused;
 
     /* Callbacks */
     turbo_dc_state_cb on_state;

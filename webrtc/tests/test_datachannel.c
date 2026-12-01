@@ -188,7 +188,7 @@ void test_peer_remote_fingerprint_validation(void) {
     check_false(turbo_dc_peer_is_dtls_server(peer));
     for (int i = 0; i < TURBO_DC_SHA256_BYTES; ++i)
         check_equal((int)prepared.sha256[i], i);
-    check_equal(turbo_dc_peer_commit_remote_dtls(peer, &prepared), 0);
+    check_equal(turbo_dc_peer_commit_remote_dtls(peer, &prepared, NULL, NULL), 0);
     check_true(turbo_dc_peer_is_dtls_server(peer));
 
     turbo_dc_peer_destroy(peer);
@@ -218,6 +218,11 @@ typedef struct {
     int release_callback;
     int detach_entered;
     int detach_completed;
+    int pause_only;
+    int drain_status;
+    int callback_count;
+    int published;
+    int observed_publication;
     turbo_dc_peer_t *peer;
 } transport_detach_test_context_t;
 
@@ -229,6 +234,8 @@ static void blocking_transport_data_callback(void *user_data, const uint8_t *dat
 
     sync_mutex_lock(&context->mutex);
     context->callback_entered = 1;
+    context->callback_count++;
+    context->observed_publication = context->published;
     sync_cond_broadcast(&context->cond);
     while (!context->release_callback) {
         sync_cond_wait(&context->cond, &context->mutex);
@@ -254,20 +261,28 @@ static void detach_transport_data_thread(void *arg) {
     sync_cond_broadcast(&context->cond);
     sync_mutex_unlock(&context->mutex);
 
-    turbo_dc_peer_set_transport_data_handler(context->peer, NULL, NULL);
+    const int status = context->pause_only
+        ? turbo_dc_peer_set_transport_data_enabled(context->peer, 0)
+        : turbo_dc_peer_set_transport_data_handler(context->peer, NULL, NULL);
 
     sync_mutex_lock(&context->mutex);
+    context->drain_status = status;
     context->detach_completed = 1;
     sync_cond_broadcast(&context->cond);
     sync_mutex_unlock(&context->mutex);
 }
 
-void test_transport_data_handler_detach_waits_for_callback(void) {
+static void publish_transport_test_state(void *arg) {
+    transport_detach_test_context_t *context = arg;
+    context->published = 1;
+}
+
+static void qualify_transport_data_drain(int pause_only) {
     turbo_dc_config_t config = {
         .is_server = 0,
         .transport = TURBO_DC_TRANSPORT_ICE,
     };
-    transport_detach_test_context_t test_context = {0};
+    transport_detach_test_context_t test_context = {.pause_only = pause_only};
     turbo_dc_context_t *dc = turbo_dc_context_create(&config);
     sync_thread_t feed_thread;
     sync_thread_t detach_thread;
@@ -303,11 +318,52 @@ void test_transport_data_handler_detach_waits_for_callback(void) {
     check_equal((int)(sync_thread_join(&feed_thread)), (int)(0));
     check_equal((int)(sync_thread_join(&detach_thread)), (int)(0));
     check_equal((int)(test_context.detach_completed), (int)(1));
+    check_equal(test_context.drain_status, 0);
+    check_equal(test_context.callback_count, 1);
+    check_equal(test_context.observed_publication, 0);
+
+    /* A packet after either drain operation cannot reach the handler. */
+    feed_transport_data_thread(&test_context);
+    check_equal(test_context.callback_count, 1);
+
+    if (pause_only) {
+        /* Publish on the DataChannel owner while delivery is paused. Resume
+         * must deliver to the SAME callback and context without registration. */
+        turbo_dc_remote_dtls_t prepared;
+        check_equal(turbo_dc_peer_prepare_remote_dtls(test_context.peer,
+            1, "sha-256", TEST_SHA256_FINGERPRINT, &prepared), 0);
+        check_equal(turbo_dc_peer_commit_remote_dtls(test_context.peer, &prepared,
+            publish_transport_test_state, &test_context), 0);
+        check_equal(test_context.published, 1);
+        feed_transport_data_thread(&test_context);
+        check_equal(test_context.callback_count, 1);
+        check_equal(turbo_dc_peer_set_transport_data_enabled(test_context.peer, 1), 0);
+        feed_transport_data_thread(&test_context);
+        check_equal(test_context.callback_count, 2);
+        check_equal(test_context.observed_publication, 1);
+
+        /* An application-detached handler must remain detached on resume. */
+        check_equal(turbo_dc_peer_set_transport_data_enabled(test_context.peer, 0), 0);
+        check_equal(turbo_dc_peer_set_transport_data_handler(test_context.peer, NULL, NULL), 0);
+        check_equal(turbo_dc_peer_set_transport_data_enabled(test_context.peer, 1), 0);
+        feed_transport_data_thread(&test_context);
+        check_equal(test_context.callback_count, 2);
+    } else {
+        check_equal(turbo_dc_peer_set_transport_data_enabled(test_context.peer, 0), 0);
+        check_equal(turbo_dc_peer_set_transport_data_enabled(test_context.peer, 1), 0);
+        feed_transport_data_thread(&test_context);
+        check_equal(test_context.callback_count, 1);
+    }
 
     sync_cond_destroy(&test_context.cond);
     sync_mutex_destroy(&test_context.mutex);
     turbo_dc_peer_destroy(test_context.peer);
     turbo_dc_context_destroy(dc);
+}
+
+void test_transport_data_handler_detach_waits_for_callback(void) {
+    qualify_transport_data_drain(0);
+    qualify_transport_data_drain(1);
 }
 
 /* ============================================================================

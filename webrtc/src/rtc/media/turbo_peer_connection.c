@@ -1467,6 +1467,42 @@ static void commit_remote_track_plan(remote_track_plan_t *plan, int count) {
     }
 }
 
+/* This bounded, non-fallible publication runs on the DataChannel owner,
+ * serialized with RTP/RTCP demux and DTLS state/SRTP setup. Application
+ * callbacks remain on the external signaling owner, with ingress drained. */
+typedef struct {
+    turbo_peer_connection_t *pc;
+    const sdp_session_t *sdp;
+    remote_track_plan_t *tracks;
+    int track_count;
+    tstr ufrag;
+    tstr pwd;
+    int restart;
+    int have_candidates;
+    int published;
+} remote_description_commit_t;
+
+static void publish_remote_description(void *context) {
+    remote_description_commit_t *commit = context;
+    turbo_peer_connection_t *pc = commit->pc;
+    pc->have_dtls_role = 1;
+    tstr_free(pc->remote_ufrag);
+    tstr_free(pc->remote_pwd);
+    pc->remote_ufrag = commit->ufrag;
+    pc->remote_pwd = commit->pwd;
+    pc->remote_sdp = *commit->sdp;
+    pc->have_remote_sdp = 1;
+    if (commit->restart) {
+        pc->have_remote_candidates = 0;
+        pc->ice_connected = 0;
+        pc->dtls_connect_pending = 0;
+    }
+    if (commit->have_candidates) pc->have_remote_candidates = 1;
+    pc->local_ice_restart_pending = 0;
+    commit_remote_track_plan(commit->tracks, commit->track_count);
+    commit->published = 1;
+}
+
 int turbo_peer_connection_set_remote_description(
     turbo_peer_connection_t *pc,
     const char *type,
@@ -1477,6 +1513,8 @@ int turbo_peer_connection_set_remote_description(
     tstr new_pwd = NULL;
     turbo_dc_remote_dtls_t prepared_dtls;
     int terminal_failure = 0;
+    int ingress_disabled = 0;
+    remote_description_commit_t commit = {0};
     int ice_controlling;
     int dtls_server = 0;
     int remote_credentials_changed = 0;
@@ -1551,6 +1589,14 @@ int turbo_peer_connection_set_remote_description(
     if (!new_ufrag || !new_pwd ||
         prepare_remote_track_plan(pc, &remote_sdp, track_plan, &track_plan_count) != 0)
         goto reject;
+    /* A track plan is ready. Pause and drain delivery before admitting ICE.
+     * Preserve the actual registered handler and its context: the application
+     * may have replaced or removed the media engine's original handler.
+     * Never hold a media/transport mutex while waiting for another owner. */
+    if (turbo_dc_peer_set_transport_data_enabled(pc->dc_peer, 0) != 0)
+        goto reject;
+    ingress_disabled = 1;
+
     /* The selected BUNDLE tag (or single media section) owns this
      * transport. Do not mix candidate lists from separate offered transports.
      * Preserve the original attributes for the canonical SaltsNet parser. */
@@ -1570,26 +1616,17 @@ int turbo_peer_connection_set_remote_description(
 
     /* ICE is committed. Subsequent failure is terminal, not a rejected offer
      * that the application can retry on a partially committed transport. */
-    if (turbo_dc_peer_commit_remote_dtls(pc->dc_peer, &prepared_dtls) != 0) {
+    commit = (remote_description_commit_t){
+        .pc = pc, .sdp = &remote_sdp, .tracks = track_plan,
+        .track_count = track_plan_count, .ufrag = new_ufrag, .pwd = new_pwd,
+        .restart = remote_restart || completing_local_restart,
+        .have_candidates = transport_media->candidate_count != 0
+    };
+    if (turbo_dc_peer_commit_remote_dtls(pc->dc_peer, &prepared_dtls,
+            publish_remote_description, &commit) != 0) {
         terminal_failure = 1;
         goto reject;
     }
-    pc->have_dtls_role = 1;
-
-    tstr_free(pc->remote_ufrag);
-    tstr_free(pc->remote_pwd);
-    pc->remote_ufrag = new_ufrag;
-    pc->remote_pwd = new_pwd;
-    pc->remote_sdp = remote_sdp;
-    pc->have_remote_sdp = 1;
-    if (remote_restart || completing_local_restart) {
-        pc->have_remote_candidates = 0;
-        pc->ice_connected = 0;
-        pc->dtls_connect_pending = 0;
-    }
-    if (transport_media->candidate_count) pc->have_remote_candidates = 1;
-    pc->local_ice_restart_pending = 0;
-    commit_remote_track_plan(track_plan, track_plan_count);
 
     /* Publish only after the SDP and all track metadata are visible. */
     if (remote_restart) notify_state_change(pc, TURBO_PEER_STATE_CONNECTING);
@@ -1599,16 +1636,22 @@ int turbo_peer_connection_set_remote_description(
                 pc->callbacks.on_track(pc, track_plan[i].track, pc->config.user_data);
         }
     }
-    if (maybe_start_checks(pc) != 0) {
+    if (turbo_dc_peer_set_transport_data_enabled(pc->dc_peer, 1) != 0 ||
+        maybe_start_checks(pc) != 0) {
         retire_remote_negotiation(pc);
         return -1;
     }
     return 0;
 
 reject:
-    discard_remote_track_plan(track_plan, track_plan_count);
-    tstr_free(new_ufrag);
-    tstr_free(new_pwd);
+    if (!commit.published) {
+        discard_remote_track_plan(track_plan, track_plan_count);
+        tstr_free(new_ufrag);
+        tstr_free(new_pwd);
+    }
+    if (!terminal_failure && ingress_disabled &&
+        turbo_dc_peer_set_transport_data_enabled(pc->dc_peer, 1) != 0)
+        terminal_failure = 1;
     if (terminal_failure) retire_remote_negotiation(pc);
     return -1;
 }
