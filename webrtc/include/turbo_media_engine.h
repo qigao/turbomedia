@@ -450,8 +450,12 @@ TURBO_MEDIA_API void turbo_media_track_stop(turbo_media_track_t *track);
  * For video: YUV420 or RGB frame.
  *
  * An admitted call keeps resources alive through synchronous transport
- * handoff. New work is rejected while the context is retiring resources.
- * The caller keeps the borrowed track handle alive until admission.
+ * handoff. Encoding, RTP sequence/clock, SRTP and history are executed
+ * on the same DataChannel owner as RTCP feedback and receive timers.
+ * Input bytes are borrowed until return. New work is rejected during
+ * retirement; same-context reentrant send from a callback is rejected.
+ * The caller keeps the borrowed track handle alive until admission and
+ * does not hold application locks required by owner callbacks.
  *
  * @param track     Media track
  * @param data      Frame data
@@ -467,7 +471,7 @@ TURBO_MEDIA_API int turbo_media_track_send_frame(turbo_media_track_t *track, con
  *
  * The frame is borrowed for this call. Its format and sample count must match
  * the track's configured PCM input and frame_size_ms. RTP timestamp generation
- * remains owned by the track.
+ * remains owned by the track. Same synchronous owner contract as send_frame.
  */
 TURBO_MEDIA_API int turbo_media_track_send_speech_frame(turbo_media_track_t *track,
                                                   const turbo_speech_audio_frame_t *frame);
@@ -479,7 +483,7 @@ TURBO_MEDIA_API int turbo_media_track_send_speech_frame(turbo_media_track_t *tra
  * a plaintext RTP packet. The helper rewrites it to
  * the local track's send state, applies SRTP
  * when configured, and sends it on
- * the track transport.
+ * the track transport. Same synchronous owner/borrow contract as send_frame.
  *
  * @param track     Active send track
  * that owns the egress RTP/SRTP state
@@ -505,7 +509,9 @@ TURBO_MEDIA_API int turbo_media_track_send_rtp_packet(turbo_media_track_t *track
 TURBO_MEDIA_API void turbo_media_track_request_keyframe(turbo_media_track_t *track);
 
 /**
- * Get track statistics
+ * Get a coherent runtime snapshot on the DataChannel owner. Output is
+ * untouched if admission/dispatch is closed. The caller owns the handle
+ * until the synchronous call returns.
  */
 TURBO_MEDIA_API void turbo_media_track_get_stats(turbo_media_track_t *track, turbo_media_stats_t *stats);
 
