@@ -64,9 +64,7 @@ struct turbo_peer_connection_s {
     int gathering_start_pending;
     int checks_start_pending;
     int have_remote_candidates;
-    int have_ice_role;
     int have_dtls_role;
-    int ice_controlling;
     int local_ice_restart_pending;
     atomic_int negotiation_terminal;
     int destroying;
@@ -471,31 +469,14 @@ static void on_dc_channel(turbo_dc_peer_t *peer, turbo_dc_channel_t *channel, vo
     }
 }
 
-static int configure_ice_role(turbo_peer_connection_t *pc, int ice_controlling) {
-    if (pc->have_ice_role && pc->ice_controlling == ice_controlling) return 0;
-    if (turbo_ice_owner_set_role(pc->ice_owner, ice_controlling) != 0) return -1;
-    pc->have_ice_role = 1;
-    pc->ice_controlling = ice_controlling;
-    return 0;
-}
-
 static int configure_local_offer_roles(turbo_peer_connection_t *pc) {
-    if (configure_ice_role(pc, 1) != 0) return -1;
+    if (turbo_ice_owner_apply_remote_ice(pc->ice_owner, NULL, NULL, 0,
+            ICE_ADMISSION_ROLE_CONTROLLING, NULL, 0u, 0, NULL) != 0) return -1;
     if (!pc->have_dtls_role) {
         if (turbo_dc_peer_set_dtls_role(pc->dc_peer, 0) != 0) return -1;
         pc->have_dtls_role = 1;
     }
     return 0;
-}
-
-/* SaltsNet v0.1.5 has no combined role/admission transaction. Reject an
- * inadmissible role change before ICE commit, and retire the transport if
- * either owner subsequently fails. Never roll back a committed generation. */
-static int prepare_ice_role(turbo_peer_connection_t *pc, int ice_controlling) {
-    if (pc->have_ice_role && pc->ice_controlling == ice_controlling) return 0;
-    if (pc->checks_start_pending) return -1;
-    ice_state_t state = turbo_ice_owner_get_state(pc->ice_owner);
-    return state == ICE_STATE_NEW || state == ICE_STATE_GATHERING ? 0 : -1;
 }
 
 static void retire_remote_negotiation(turbo_peer_connection_t *pc) {
@@ -1561,7 +1542,6 @@ int turbo_peer_connection_set_remote_description(
     }
     remote_restart = remote_credentials_changed && !completing_local_restart;
     if ((remote_restart && pc->checks_start_pending) ||
-        prepare_ice_role(pc, ice_controlling) != 0 ||
         turbo_dc_peer_prepare_remote_dtls(pc->dc_peer, dtls_server,
             transport_media->fingerprint_hash, transport_media->fingerprint,
             &prepared_dtls) != 0) return -1;
@@ -1579,7 +1559,9 @@ int turbo_peer_connection_set_remote_description(
         candidates[i] = transport_media->candidates[i];
     const int ice_result = turbo_ice_owner_apply_remote_ice(
         pc->ice_owner, transport_media->ice_ufrag, transport_media->ice_pwd,
-        remote_restart, candidates, (size_t)transport_media->candidate_count,
+        remote_restart, ice_controlling ? ICE_ADMISSION_ROLE_CONTROLLING
+                                        : ICE_ADMISSION_ROLE_CONTROLLED,
+        candidates, (size_t)transport_media->candidate_count,
         transport_media->end_of_candidates, remote_restart ? &pc->local_ice : NULL);
     if (ice_result != 0) {
         terminal_failure = ice_result == ICE_AGENT_ERROR_CLOSED;
@@ -1588,8 +1570,7 @@ int turbo_peer_connection_set_remote_description(
 
     /* ICE is committed. Subsequent failure is terminal, not a rejected offer
      * that the application can retry on a partially committed transport. */
-    if (configure_ice_role(pc, ice_controlling) != 0 ||
-        turbo_dc_peer_commit_remote_dtls(pc->dc_peer, &prepared_dtls) != 0) {
+    if (turbo_dc_peer_commit_remote_dtls(pc->dc_peer, &prepared_dtls) != 0) {
         terminal_failure = 1;
         goto reject;
     }
@@ -1640,7 +1621,7 @@ int turbo_peer_connection_add_ice_candidate(
         !pc->ice_owner || !candidate || pc->local_ice_restart_pending)
         return -1;
     if (turbo_ice_owner_apply_remote_ice(pc->ice_owner, NULL, NULL, 0,
-            &candidate, 1u, 0, NULL) != 0) return -1;
+            ICE_ADMISSION_ROLE_KEEP, &candidate, 1u, 0, NULL) != 0) return -1;
     pc->have_remote_candidates = 1;
     return maybe_start_checks(pc);
 }
@@ -1848,7 +1829,8 @@ int turbo_peer_connection_apply_remote_ice_sdpfrag(
         candidates[i] = parsed.candidates[i];
     const int rc = turbo_ice_owner_apply_remote_ice(pc->ice_owner,
         parsed.have_ufrag ? parsed.ufrag : NULL,
-        parsed.have_pwd ? parsed.pwd : NULL, restart, candidates,
+        parsed.have_pwd ? parsed.pwd : NULL, restart,
+        ICE_ADMISSION_ROLE_KEEP, candidates,
         (size_t)parsed.candidate_count, parsed.end_of_candidates,
         restart ? &pc->local_ice : NULL);
     if (rc != 0) {

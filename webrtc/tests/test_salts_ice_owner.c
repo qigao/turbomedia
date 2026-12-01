@@ -31,33 +31,50 @@ suite("SaltsNet ICE owner") {
                   TURBO_ICE_PATH_UNAVAILABLE);
       check_equal(sample.rtt_ms, 123u);
       check_equal(turbo_ice_owner_apply_remote_ice(owner, NULL, NULL,
-                      0, NULL, 0u, 1, NULL),
+                      0, ICE_ADMISSION_ROLE_KEEP, NULL, 0u, 1, NULL),
                   ICE_AGENT_ERROR_CLOSED);
       check_equal(turbo_ice_owner_set_allow_loopback(owner, 1),
                   ICE_AGENT_ERROR_CLOSED);
-      check_equal(turbo_ice_owner_set_role(owner, 1),
+      check_equal(turbo_ice_owner_apply_remote_ice(owner, NULL, NULL,
+                      0, ICE_ADMISSION_ROLE_CONTROLLING, NULL, 0u, 0, NULL),
                   ICE_AGENT_ERROR_CLOSED);
       turbo_ice_owner_destroy(owner);
     }
 
-    it("executes restart and role changes on its owner thread") {
+    it("commits role and generation on its owner thread and returns the new credentials") {
       ice_config_t config = ice_default_config();
       turbo_ice_owner_t *owner = turbo_ice_owner_create(&config, NULL);
-      ice_restart_options_t options = ice_restart_options_default();
       char first_ufrag[32] = {0};
       char first_pwd[64] = {0};
+      turbo_ice_credentials_t snapshot = {0};
       char next_ufrag[32] = {0};
       char next_pwd[64] = {0};
+      const char *const invalid[] = {
+          "candidate:1 1 UDP 2130706431 127.0.0.1 65536 typ host"
+      };
+      const char *const valid[] = {
+          "candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host ufrag second"
+      };
 
       check_not_null(owner);
-      check_equal(turbo_ice_owner_set_role(owner, 0), 0);
+      check_equal(turbo_ice_owner_apply_remote_ice(owner, "first", "first-password",
+                      0, ICE_ADMISSION_ROLE_CONTROLLED, NULL, 0u, 0, NULL), 0);
       check_equal(turbo_ice_owner_set_allow_loopback(owner, 1), 0);
       check_equal(
           turbo_ice_owner_get_local_credentials(
               owner, first_ufrag, sizeof(first_ufrag),
               first_pwd, sizeof(first_pwd)),
           0);
-      check_equal(turbo_ice_owner_restart(owner, &options), 0);
+      check_equal(turbo_ice_owner_apply_remote_ice(owner, "second", "second-password",
+                      1, ICE_ADMISSION_ROLE_CONTROLLING, invalid, 1u, 1, &snapshot), -3);
+      check_equal(snapshot.ufrag[0], 0);
+      check_equal(snapshot.pwd[0], 0);
+      check_equal(turbo_ice_owner_get_local_credentials(owner,
+                      next_ufrag, sizeof(next_ufrag), next_pwd, sizeof(next_pwd)), 0);
+      check_equal(strcmp(first_ufrag, next_ufrag), 0);
+      check_equal(strcmp(first_pwd, next_pwd), 0);
+      check_equal(turbo_ice_owner_apply_remote_ice(owner, "second", "second-password",
+                      1, ICE_ADMISSION_ROLE_CONTROLLING, valid, 1u, 1, &snapshot), 0);
       ice_path_rtt_t sample = {.path_generation = 9u, .rtt_ms = 123u, .age_ms = 17u};
       check_equal(turbo_ice_owner_get_path_rtt(owner, &sample),
                   TURBO_ICE_PATH_UNAVAILABLE);
@@ -71,6 +88,8 @@ suite("SaltsNet ICE owner") {
           0);
       check_not_equal(first_ufrag, next_ufrag);
       check_not_equal(first_pwd, next_pwd);
+      check_equal(strcmp(snapshot.ufrag, next_ufrag), 0);
+      check_equal(strcmp(snapshot.pwd, next_pwd), 0);
       turbo_ice_owner_destroy(owner);
     }
 
