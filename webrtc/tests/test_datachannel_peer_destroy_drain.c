@@ -634,9 +634,9 @@ static void get_listener_port(void *user, void *result) {
 /* Both endpoints have a real DTLS session, but the remote endpoint has
  * SCTP disabled. Start one genuine native association and observe the
  * library's INIT timeout counter rather than a synthetic timer callback. */
-static void start_unanswered_sctp(void *user, void *unused) {
+static void start_unanswered_sctp(void *user, void *witness) {
   turbo_dc_peer_t *peer = user;
-  (void)unused;
+  atomic_uint *packets = witness;
   assert(turbo_dc_peer_is_on_owner(peer));
   assert(peer->dtls.handshake_done && !peer->sctp.socket);
   assert(sctp_session_init(peer) == 0);
@@ -647,6 +647,12 @@ static void start_unanswered_sctp(void *user, void *unused) {
   assert(usrsctp_setsockopt(peer->sctp.socket, IPPROTO_SCTP, SCTP_RTOINFO,
                            &rto, sizeof(rto)) == 0);
   assert(sctp_start_association(peer) == 0);
+  /* connect() ran on this same owner and produced a native INIT. It must
+   * publish the packet, not invoke DTLS transport code on the native stack. */
+  assert(atomic_load_explicit(packets, memory_order_acquire) == 0u);
+  sync_mutex_lock(&peer->operation_mutex);
+  assert(peer->sctp.callback_count > 0u);
+  sync_mutex_unlock(&peer->operation_mutex);
 }
 
 typedef struct {
@@ -654,10 +660,10 @@ typedef struct {
   atomic_uint packets;
 } sctp_timer_output_probe_t;
 
-/* Intercept only retransmitted encrypted application records, after the
- * actual UDP/DTLS handshake and initial native SCTP INIT. Query the real
- * socket from the owner during the send callback: the native timer must
- * have unwound instead of waiting for this owner with its locks held. */
+/* Observe the initial native INIT and its retransmission after the real
+ * UDP/DTLS handshake. Query the native socket during owner-side encrypted
+ * output: neither connect() nor the timer may hold its native callback
+ * stack waiting for this code. */
 static void observe_sctp_timer_output(void *context, const void *data, size_t length) {
   sctp_timer_output_probe_t *probe = context;
   assert(turbo_dc_peer_is_on_owner(probe->peer));
@@ -683,12 +689,18 @@ static void qualify_sctp_timer_progress(turbo_dc_peer_t *client) {
   /* Account for elapsed time before creating a timer-bearing association. */
   turbo_dc_handle_timers();
   usrsctp_get_stat(&before);
-  assert(dc_peer_post_owner_sync(client, start_unanswered_sctp, client, NULL) == SALTS_OK);
-  const uint64_t started = monotonic_ms();
   sctp_timer_output_probe_t probe = {.peer = client};
   atomic_init(&probe.packets, 0u);
   assert(dc_peer_post_owner_sync(client, install_sctp_timer_output_probe,
                                   client, &probe) == SALTS_OK);
+  assert(dc_peer_post_owner_sync(client, start_unanswered_sctp,
+                                  client, &probe.packets) == SALTS_OK);
+  const uint64_t started = monotonic_ms();
+  const uint64_t initial_deadline = started + 3000u;
+  while (!atomic_load_explicit(&probe.packets, memory_order_acquire) &&
+         monotonic_ms() < initial_deadline) sleep_ms(1);
+  const unsigned initial_packets = atomic_load_explicit(&probe.packets, memory_order_acquire);
+  assert(initial_packets > 0u);
 
   /* Repeated calls in the same wall-clock interval must not behave like
    * a fixed time step per peer. A second initialized context already
@@ -706,14 +718,14 @@ static void qualify_sctp_timer_progress(turbo_dc_peer_t *client) {
     turbo_dc_handle_timers();
     usrsctp_get_stat(&observed);
     if (observed.sctps_timoinit != before.sctps_timoinit &&
-        atomic_load_explicit(&probe.packets, memory_order_acquire)) break;
+        atomic_load_explicit(&probe.packets, memory_order_acquire) > initial_packets) break;
     sleep_ms(2);
   } while (monotonic_ms() < deadline);
   assert(observed.sctps_timoinit > before.sctps_timoinit);
   assert(monotonic_ms() - started >= 200u);
   assert(dc_peer_post_owner_sync(client, install_sctp_timer_output_probe,
                                   client, NULL) == SALTS_OK);
-  assert(atomic_load_explicit(&probe.packets, memory_order_acquire) > 0u);
+  assert(atomic_load_explicit(&probe.packets, memory_order_acquire) > initial_packets);
 }
 
 static void test_direct_dtls(turbo_dc_transport_t transport) {
@@ -903,8 +915,10 @@ static void dcep_close_owner_task(void *arg1, void *arg2) {
     0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 'x'
   };
   (void)arg2;
-  receive_test_packet((channel_lease_probe *)arg1, SCTP_PPID_DCEP,
-                       open, sizeof(open));
+  channel_lease_probe *probe = arg1;
+  receive_test_packet(probe, SCTP_PPID_DCEP, open, sizeof(open));
+  assert(probe->channels == 0u);
+  sctp_owner_drain_callbacks(probe->peer);
 }
 
 static void test_dcep_reentrant_close_keeps_channel_until_return(void) {
@@ -994,6 +1008,7 @@ static void receive_dcep_message_on_owner(void *arg1, void *arg2) {
   receive_test_fragment(command->lease, command->stream_id, 0u, 0u,
                         SCTP_PPID_DCEP, 0u, MSG_EOR,
                         command->packet, command->length);
+  sctp_owner_drain_callbacks(command->lease->peer);
 }
 
 static void deliver_dcep_message(channel_lease_probe *lease,
@@ -1130,6 +1145,7 @@ static void receive_webrtc_message_on_owner(void *arg1, void *arg2) {
       command->probe, command->stream_id, command->stream_sequence,
       command->association_id, command->ppid, command->receive_flags,
       command->callback_flags, command->bytes, command->length);
+  sctp_owner_drain_callbacks(command->probe->peer);
 }
 
 static void deliver_webrtc_fragment(
@@ -1246,6 +1262,7 @@ static void receive_sctp_notification_on_owner(void *arg1, void *arg2) {
   memset(&info, 0, sizeof(info));
   assert(sctp_inbound_packet_cb(NULL, address, packet, command->length, info,
                                 MSG_NOTIFICATION, command->peer->sctp.address) == 1);
+  sctp_owner_drain_callbacks(command->peer);
 }
 
 static void deliver_sctp_notification(turbo_dc_peer_t *peer,
@@ -1545,6 +1562,7 @@ static void open_channel_on_owner(void *arg1, void *arg2) {
   if (!probe->channel->dcep_sent)
     assert(dcep_send_open(probe->channel) == 0);
   receive_test_packet(probe, SCTP_PPID_DCEP, ack, sizeof(ack));
+  sctp_owner_drain_callbacks(probe->peer);
 }
 
 typedef struct dcep_open_command {
@@ -1729,10 +1747,7 @@ static void test_outgoing_dcep_and_prinfo_use_full_policy(void) {
 /* Exercise the actual native callback admission entry points with the
  * retained opaque address, never a freed Peer pointer. A stale token must
  * reject both callbacks, including a state-changing association event. */
-static void assert_retired_sctp_identity(void *identity) {
-  uint8_t wire[12] = {0};
-  assert(identity);
-  assert(sctp_outbound_packet_cb(identity, wire, sizeof(wire), 0, 0) == -1);
+static void submit_sctp_comm_up(void *identity) {
   struct sctp_assoc_change *notification = calloc(1, sizeof(*notification));
   assert(notification);
   notification->sac_type = SCTP_ASSOC_CHANGE;
@@ -1742,6 +1757,34 @@ static void assert_retired_sctp_identity(void *identity) {
   struct sctp_rcvinfo info = {0};
   assert(sctp_inbound_packet_cb(NULL, address, notification, sizeof(*notification),
                                 info, MSG_NOTIFICATION, identity) == 1);
+}
+
+static void assert_retired_sctp_identity(void *identity) {
+  uint8_t wire[12] = {0};
+  assert(identity);
+  assert(sctp_outbound_packet_cb(identity, wire, sizeof(wire), 0, 0) == -1);
+  submit_sctp_comm_up(identity);
+}
+
+static void close_on_assoc_up(turbo_dc_peer_t *peer, turbo_dc_state_t previous,
+                             turbo_dc_state_t state, void *context) {
+  (void)previous;
+  (void)context;
+  assert(turbo_dc_peer_is_on_owner(peer));
+  if (state == TURBO_DC_STATE_CONNECTED)
+    turbo_dc_peer_close(peer);
+}
+
+static void deliver_close_notification(void *arg1, void *arg2) {
+  turbo_dc_peer_t *peer = arg1;
+  (void)arg2;
+  assert(peer->state == TURBO_DC_STATE_NEW && peer->sctp.socket);
+  submit_sctp_comm_up(peer->sctp.address);
+  /* A same-owner native notification must not close its socket inline. */
+  assert(peer->state == TURBO_DC_STATE_NEW && peer->sctp.socket);
+  sctp_owner_drain_callbacks(peer);
+  assert(peer->state == TURBO_DC_STATE_CLOSED && !peer->sctp.socket &&
+         !peer->sctp.address);
 }
 
 static void test_sctp_callback_retains_closed_channel(void) {
@@ -1818,6 +1861,10 @@ static void test_sctp_callback_retains_closed_channel(void) {
   assert(next && next->sctp.address && next->sctp.address != retired_identity);
   assert_retired_sctp_identity(retired_identity);
   assert(turbo_dc_peer_get_state(next) == TURBO_DC_STATE_NEW);
+  void *next_identity = next->sctp.address;
+  turbo_dc_peer_on_state(next, close_on_assoc_up);
+  assert(dc_peer_post_owner_sync(next, deliver_close_notification, next, NULL) == SALTS_OK);
+  assert_retired_sctp_identity(next_identity);
   turbo_dc_peer_destroy(next);
   turbo_dc_context_destroy(ctx);
   sync_cond_destroy(&probe.changed);

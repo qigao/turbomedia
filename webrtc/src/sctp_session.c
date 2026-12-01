@@ -23,8 +23,8 @@ static atomic_int g_context_count = 0;
 static sync_once_t g_sctp_once = SALTS_ONCE_INIT;
 static int g_sctp_init_result = -1;
 /* The library is process-global, including its timer tick counter. One
- * external caller may advance it at a time. Native callbacks hand off
- * foreign records without synchronously waiting for a peer owner. */
+ * external caller may advance it at a time. Native callbacks publish
+ * records without synchronously waiting for a peer owner. */
 static atomic_int g_sctp_timer_ready = 0;
 static atomic_flag g_sctp_timer_running = ATOMIC_FLAG_INIT;
 static uint64_t g_sctp_timer_ms;
@@ -67,9 +67,9 @@ static void sctp_identity_revoke(void *identity) {
     sync_mutex_unlock(&g_sctp_identity_mutex);
 }
 
-/* Foreign native callbacks must not wait for a DataChannel owner while
- * usrsctp may hold association locks. The peer owns one bounded handoff;
- * the producer holds its admission lease only until enqueue returns. */
+/* Native callbacks must not execute DTLS or application code while
+ * usrsctp may hold association locks, even on the receiving peer's owner.
+ * All producers use one bounded handoff and release their lease at enqueue. */
 enum { SCTP_CALLBACK_CAPACITY = 64 };
 typedef struct sctp_callback_record_s {
     struct sctp_callback_record_s *next;
@@ -104,7 +104,8 @@ static sctp_callback_record_t *sctp_callback_detach_locked(turbo_dc_peer_t *peer
 }
 
 /* Inbound data ownership transfers on entry, including rejection. Outbound
- * bytes are borrowed and copied only when they cross an owner boundary. */
+ * native bytes are borrowed until the callback returns and must be copied
+ * before deferred delivery, regardless of the producer thread. */
 static int sctp_callback_enqueue(turbo_dc_peer_t *peer, void *identity,
     void *data, size_t length, const struct sctp_rcvinfo *rcv, int flags) {
     const int inbound = rcv != NULL;
@@ -264,12 +265,7 @@ int sctp_outbound_packet_cb(void *addr, void *data, size_t length,
     turbo_dc_peer_t *peer = sctp_identity_acquire(addr);
     if (!peer) return -1;
 
-    int result;
-    if (turbo_dc_peer_is_on_owner(peer)) {
-        result = dtls_write_application_data(peer, data, length);
-    } else {
-        result = sctp_callback_enqueue(peer, addr, data, length, NULL, 0);
-    }
+    const int result = sctp_callback_enqueue(peer, addr, data, length, NULL, 0);
     dc_peer_release(peer);
     return result;
 }
@@ -661,18 +657,15 @@ int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
         return 1;
     }
 
-    if (turbo_dc_peer_is_on_owner(peer)) {
-        sctp_receive_owner(peer, data, datalen, rcv, flags);
-    } else {
-        (void)sctp_callback_enqueue(peer, ulp_info, data, datalen, &rcv, flags);
-    }
+    (void)sctp_callback_enqueue(peer, ulp_info, data, datalen, &rcv, flags);
     dc_peer_release(peer);
     return 1;
 }
 
-/* Drain a bounded snapshot on the existing owner poll path. No pending
- * record holds a Peer lease: closing admission can therefore drain active
- * producers and discard the owned queue without waiting for owner work. */
+/* Drain a bounded snapshot between native operations on the existing
+ * owner poll path. Application callbacks may send, reset or close here:
+ * resulting native callbacks only publish records for a later pass.
+ * Pending records own no Peer leases; close can discard them directly. */
 void sctp_owner_drain_callbacks(turbo_dc_peer_t *peer) {
     sync_mutex_lock(&peer->operation_mutex);
     sctp_callback_record_t *record = sctp_callback_detach_locked(peer);
@@ -682,7 +675,7 @@ void sctp_owner_drain_callbacks(turbo_dc_peer_t *peer) {
 
     if (failed && peer->sctp.socket && dc_peer_acquire(peer) == 0) {
         dc_fail_peer(peer, TURBO_DC_ERROR_SCTP_RECEIVE,
-                     "SCTP foreign callback handoff exhausted");
+                     "SCTP callback handoff exhausted");
         dc_peer_release(peer);
     }
     while (record) {
@@ -698,7 +691,7 @@ void sctp_owner_drain_callbacks(turbo_dc_peer_t *peer) {
                 sctp_receive_owner(peer, data, record->length, record->rcv, record->flags);
             } else if (dtls_write_application_data(peer, record->data, record->length) != 0) {
                 dc_set_peer_error(peer, TURBO_DC_ERROR_SCTP_SEND,
-                                  "SCTP foreign callback packet rejected by DTLS output");
+                                  "SCTP callback packet rejected by DTLS output");
             }
             dc_peer_release(peer);
         }
