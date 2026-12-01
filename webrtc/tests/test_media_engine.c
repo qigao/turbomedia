@@ -745,6 +745,17 @@ static void test_peer_connection_applies_trickle_ice_sdpfrag_restart(void) {
       "a=ice-pwd:bad-restart-password-123\r\n"
       "a=candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host ufrag bad-restart\r\n"
       "a=candidate:2 1 UDP 2130706431 127.0.0.1 65536 typ host\r\n";
+  static const char *const invalid_scopes[] = {
+      "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:unknown\r\na=end-of-candidates\r\n",
+      "m=audio 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\na=end-of-candidates\r\n",
+      "m=video 9 UDP/DTLS/SCTP 96\r\na=mid:0\r\na=end-of-candidates\r\n",
+      "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=end-of-candidates\r\n",
+      "a=mid:0\r\na=end-of-candidates\r\n",
+      "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\n"
+      "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\na=end-of-candidates\r\n",
+      "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\na=end-of-candidates\r\n"
+      "a=candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host\r\n"
+  };
   static const char stale_candidate[] =
       "a=candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host ufrag test\r\n";
   static const char untagged_candidate[] =
@@ -772,6 +783,15 @@ static void test_peer_connection_applies_trickle_ice_sdpfrag_restart(void) {
               strlen(incomplete_restart_fragment))), (int)(-1));
   check_equal(turbo_peer_connection_apply_remote_ice_sdpfrag(
              peer, bad_batch, sizeof(bad_batch) - 1u), TURBO_ICE_SDPFRAG_REJECTED);
+  for (size_t i = 0; i < sizeof(invalid_scopes) / sizeof(invalid_scopes[0]); ++i) {
+    char invalid_fragment[1024];
+    int length = snprintf(invalid_fragment, sizeof(invalid_fragment),
+        "a=ice-ufrag:bad-scope\r\na=ice-pwd:bad-scope-password-123\r\n%s",
+        invalid_scopes[i]);
+    check_true(length > 0 && (size_t)length < sizeof(invalid_fragment));
+    check_equal(turbo_peer_connection_apply_remote_ice_sdpfrag(
+        peer, invalid_fragment, (size_t)length), TURBO_ICE_SDPFRAG_REJECTED);
+  }
   check_greater(turbo_peer_connection_create_local_ice_sdpfrag(
              peer, local_fragment, sizeof(local_fragment)), 0);
   check_equal(copy_sdp_attribute(local_fragment, "a=ice-ufrag:", restart_ufrag,
