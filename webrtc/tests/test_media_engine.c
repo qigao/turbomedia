@@ -33,12 +33,15 @@ enum {
 typedef struct {
   int call_count;
   turbo_peer_state_t last_state;
+  atomic_uint candidate_count;
+  atomic_uint candidate_rejected;
 } test_peer_state_context_t;
 
 typedef struct {
   int call_count;
   turbo_media_track_t *last_track;
   int first_visible_track_count;
+  int rejected_retirements;
 } test_remote_track_context_t;
 
 static void on_test_peer_state(turbo_peer_connection_t *peer,
@@ -52,6 +55,19 @@ static void on_test_peer_state(turbo_peer_connection_t *peer,
   context->last_state = state;
 }
 
+/* Real host-candidate notification can run on the ICE owner rather than
+ * DataChannel. It must not synchronously retire either borrowed object. */
+static void on_test_ice_candidate(turbo_peer_connection_t *peer,
+    const char *candidate, void *user_data) {
+  test_peer_state_context_t *context = user_data;
+  turbo_media_context_t *media = turbo_peer_connection_get_media_context(peer);
+  if (candidate && media &&
+      turbo_peer_connection_destroy(peer) == -1 &&
+      turbo_media_destroy(media) == -1)
+    atomic_fetch_add_explicit(&context->candidate_rejected, 1u, memory_order_relaxed);
+  atomic_fetch_add_explicit(&context->candidate_count, 1u, memory_order_release);
+}
+
 static void on_test_remote_track(turbo_peer_connection_t *peer,
                                  turbo_media_track_t *track,
                                  void *user_data) {
@@ -60,6 +76,12 @@ static void on_test_remote_track(turbo_peer_connection_t *peer,
   if (!context->call_count)
     context->first_visible_track_count = turbo_media_get_track_count(
         turbo_peer_connection_get_media_context(peer));
+  turbo_media_context_t *media = turbo_peer_connection_get_media_context(peer);
+  if (turbo_media_track_stop(track) == -1 &&
+      turbo_media_remove_track(track) == -1 &&
+      turbo_media_destroy(media) == -1 &&
+      turbo_peer_connection_destroy(peer) == -1)
+    ++context->rejected_retirements;
   context->call_count++;
   context->last_track = track;
 }
@@ -572,8 +594,11 @@ static void test_peer_connection_requires_valid_remote_fingerprint(void) {
 
 static void test_peer_connection_propagates_datachannel_close(void) {
   test_peer_state_context_t state_context = {0};
+  atomic_init(&state_context.candidate_count, 0);
+  atomic_init(&state_context.candidate_rejected, 0);
   turbo_peer_callbacks_t callbacks = {
-      .on_state_change = on_test_peer_state
+      .on_state_change = on_test_peer_state,
+      .on_ice_candidate = on_test_ice_candidate
   };
   turbo_peer_config_t config = {
       .allow_loopback = 1,
@@ -586,6 +611,13 @@ static void test_peer_connection_propagates_datachannel_close(void) {
   check_not_null(peer);
   dc_peer = turbo_peer_connection_get_dc_peer(peer);
   check_not_null(dc_peer);
+  char offer[TEST_SDP_BUFFER_SIZE];
+  check_greater(turbo_peer_connection_create_offer(peer, offer, sizeof(offer)), 0);
+  const unsigned candidates = atomic_load_explicit(&state_context.candidate_count,
+      memory_order_acquire);
+  check_greater(candidates, 0u);
+  check_equal(atomic_load_explicit(&state_context.candidate_rejected,
+      memory_order_acquire), candidates);
 
   turbo_dc_peer_close(dc_peer);
   check_equal((int)(state_context.call_count), (int)(1));
@@ -727,6 +759,7 @@ static void test_peer_connection_answer_uses_offered_payload_type(void) {
   check_equal((int)(turbo_media_get_track_count(media)), (int)(1));
   check_equal((int)(track_context.call_count), (int)(1));
   check_true(track_context.last_track == receive_track);
+  check_equal(track_context.rejected_retirements, 1);
   check_equal((int)(turbo_peer_connection_set_remote_description(peer, "offer", offer)), (int)(0));
   check_equal((int)(track_context.call_count), (int)(1));
   check_equal((int)(turbo_media_get_track_count(media)), (int)(1));
@@ -818,6 +851,7 @@ static void test_peer_connection_prepares_remote_track_batch(void) {
   check_equal((int)turbo_media_track_get_payload_type(existing), 120);
   check_equal(observed.call_count, 2);
   check_equal(observed.first_visible_track_count, TURBO_MEDIA_MAX_TRACKS);
+  check_equal(observed.rejected_retirements, 2);
   check_equal(turbo_peer_connection_set_remote_description(peer, "offer", offer), 0);
   check_equal(observed.call_count, 2);
   check_equal(turbo_media_get_track_count(media), TURBO_MEDIA_MAX_TRACKS);
