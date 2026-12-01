@@ -8,6 +8,13 @@
  * context before the borrowed ICE owner. Standalone media has no path. */
 void turbo_media_bind_ice_owner(turbo_media_context_t *ctx, turbo_ice_owner_t *owner);
 
+/* The public destroy and enclosing PeerConnection use the same exclusive
+ * retirement transaction. The latter drains its own callbacks between begin
+ * and finish, while the media context is still alive and admission closed.
+ * A successful begin must be followed by exactly one finish. */
+int turbo_media_begin_destroy(turbo_media_context_t *ctx);
+void turbo_media_finish_destroy(turbo_media_context_t *ctx);
+
 /* DTLS owner installs SRTP and activates receive tracks in one lifetime lease. */
 int turbo_media_activate_receive_tracks(turbo_media_context_t *ctx);
 

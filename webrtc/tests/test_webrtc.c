@@ -1099,6 +1099,7 @@ typedef struct {
     unsigned received;
     int error;
     turbo_media_context_t *receive_ctx;
+    turbo_peer_connection_t *receive_peer;
     const uint8_t *nested_rtcp;
     size_t nested_rtcp_len;
     int nested_result;
@@ -1319,6 +1320,14 @@ static void rtc_restart_reentrant_cname(turbo_media_track_t *track, uint32_t ssr
         capture->error = 1;
         return;
     }
+    if (turbo_media_track_stop(track) != -1 ||
+        turbo_media_remove_track(track) != -1 ||
+        turbo_media_destroy(capture->receive_ctx) != -1 ||
+        turbo_peer_connection_destroy(capture->receive_peer) != -1 ||
+        turbo_media_track_get_state(track) != TURBO_MEDIA_STATE_ACTIVE) {
+        capture->error = 1;
+        return;
+    }
     capture->nested_result = turbo_media_feed_data(capture->receive_ctx,
         capture->nested_rtcp, capture->nested_rtcp_len);
 }
@@ -1517,7 +1526,8 @@ static int rtc_native_qualify_restart(void) {
     uint64_t old_generation = 0, generation = 0;
     /* 4 s media timestamp gap creates room for the explicit outage and
      * real connectivity checks; it is not a playout policy change. */
-    rtc_restart_pcm_t pcm = {.timestamps = {48000u, 240000u, 240960u}};
+    rtc_restart_pcm_t pcm = {.timestamps = {48000u, 240000u, 240960u},
+        .receive_peer = receiver};
     char offer[32768], answer[32768];
 
     if (!receiver || !sender || !old_proxy) goto done;

@@ -236,8 +236,11 @@ TURBO_MEDIA_API turbo_media_context_t *turbo_media_create(turbo_dc_peer_t *peer,
 
 /**
  * Destroy media context and all tracks, and detach it from the DataChannel peer.
+ * External control owner only; serialize retirement and keep the peer alive.
+ * Returns 0 after destruction (or NULL), -1 if retirement cannot be acquired.
+ * A rejected call does not destroy the context or detach its transport.
  */
-TURBO_MEDIA_API void turbo_media_destroy(turbo_media_context_t *ctx);
+TURBO_MEDIA_API int turbo_media_destroy(turbo_media_context_t *ctx);
 
 /**
  * Get user data from context
@@ -354,9 +357,10 @@ TURBO_MEDIA_API turbo_media_track_t *turbo_media_add_video_track(turbo_media_con
  * external control owner (not a media or transport callback). Stop initiating
  * work with borrowed track handles before removal; handles do not retain
  * lifetime after removal returns. Never synchronously retire from a callback
- * of an admitted operation.
+ * of an admitted operation. DataChannel-owner and already-retiring calls
+ * return -1 without transferring ownership. Returns 0 on removal.
  */
-TURBO_MEDIA_API void turbo_media_remove_track(turbo_media_track_t *track);
+TURBO_MEDIA_API int turbo_media_remove_track(turbo_media_track_t *track);
 
 #if defined(TURBO_MEDIA_PRODUCT_CLIENT)
 /**
@@ -460,9 +464,10 @@ TURBO_MEDIA_API int turbo_media_track_start(turbo_media_track_t *track);
  * run there while admission remains closed. The stopped track stays
  * registered with its SSRC and SRTP state retained, but no RTP reception,
  * RTCP track callbacks, feedback processing or retransmission until Start.
- * Other tracks resume admission.
+ * Other tracks resume admission. Returns 0 on stop, -1 when the retirement
+ * gate cannot be acquired (including owner or recursive retirement calls).
  */
-TURBO_MEDIA_API void turbo_media_track_stop(turbo_media_track_t *track);
+TURBO_MEDIA_API int turbo_media_track_stop(turbo_media_track_t *track);
 
 /**
  * Send raw frame (alternative to capture)

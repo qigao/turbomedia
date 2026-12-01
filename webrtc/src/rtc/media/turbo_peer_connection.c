@@ -1143,8 +1143,16 @@ turbo_peer_connection_t *turbo_peer_connection_create(
     return pc;
 }
 
-void turbo_peer_connection_destroy(turbo_peer_connection_t *pc) {
-    if (!pc) return;
+int turbo_peer_connection_destroy(turbo_peer_connection_t *pc) {
+    if (!pc) return 0;
+    if (pc->destroying || turbo_dc_peer_is_on_owner(pc->dc_peer))
+        return -1;
+
+    /* Acquire the media retirement transaction before changing the peer
+     * state or revoking callbacks. A STOPPED callback cannot destroy its
+     * enclosing PeerConnection while another media retirement owns it. */
+    if (pc->media_ctx && turbo_media_begin_destroy(pc->media_ctx) != 0)
+        return -1;
 
     pc->destroying = 1;
     pc->state = TURBO_PEER_STATE_CLOSED;
@@ -1158,7 +1166,7 @@ void turbo_peer_connection_destroy(turbo_peer_connection_t *pc) {
         turbo_dc_peer_on_error(pc->dc_peer, NULL);
     }
     if (pc->media_ctx) {
-        turbo_media_destroy(pc->media_ctx);
+        turbo_media_finish_destroy(pc->media_ctx);
         pc->media_ctx = NULL;
     }
 
@@ -1195,6 +1203,7 @@ void turbo_peer_connection_destroy(turbo_peer_connection_t *pc) {
     tstr_free(pc->remote_pwd);
     
     free(pc);
+    return 0;
 }
 
 turbo_media_track_t *turbo_peer_connection_add_track(
