@@ -705,17 +705,57 @@ static void pump_native_sctp_timers(void *context) {
   }
 }
 
+static void qualify_sctp_operation_clock(void *user, void *witness) {
+  turbo_dc_peer_t *peer = user;
+  const enum { CLOCK_INPUT, CLOCK_SEND, CLOCK_STREAM_RESET } operations[] = {
+    CLOCK_INPUT, CLOCK_SEND, CLOCK_STREAM_RESET
+  };
+  for (size_t i = 0; i < sizeof(operations) / sizeof(operations[0]); ++i) {
+    start_unanswered_sctp(peer, witness);
+    struct sctpstat before = {0}, after = {0};
+    usrsctp_get_stat(&before);
+    sleep_ms(450);
+
+    /* No external pump runs here. Each operation must account for the
+     * elapsed time owed to the outstanding native INIT timer. */
+    switch (operations[i]) {
+    case CLOCK_INPUT: {
+      const uint8_t header[12] = {0};
+      sctp_session_input(peer, header, sizeof(header));
+      break;
+    }
+    case CLOCK_SEND: {
+      const uint8_t byte = 1u;
+      struct sctp_sendv_spa spa = {.sendv_flags = SCTP_SEND_SNDINFO_VALID};
+      spa.sendv_sndinfo.snd_ppid = htonl(SCTP_PPID_BINARY);
+      (void)sctp_send_message(peer, &byte, sizeof(byte), &spa);
+      break;
+    }
+    case CLOCK_STREAM_RESET:
+      (void)sctp_reset_channel_stream(peer, 0u);
+      break;
+    }
+
+    usrsctp_get_stat(&after);
+    assert(after.sctps_timoinit == before.sctps_timoinit + 1u);
+    /* Retire before owner progress can deliver any queued test packets. */
+    sctp_session_close(peer);
+  }
+}
+
 static void qualify_sctp_timer_progress(turbo_dc_peer_t *client) {
   struct sctpstat before = {0}, observed = {0};
+  sctp_timer_output_probe_t probe = {.peer = client};
+  atomic_init(&probe.packets, 0u);
+  assert(dc_peer_post_owner_sync(client, install_sctp_timer_output_probe,
+                                  client, &probe) == SALTS_OK);
+  assert(dc_peer_post_owner_sync(client, qualify_sctp_operation_clock,
+                                  client, &probe.packets) == SALTS_OK);
   /* Establish a known previous pump, then leave SCTP idle longer than
    * the new association's 300 ms initial RTO. Do not pump again before
    * native Connect; otherwise the test would conceal a stale tick epoch. */
   turbo_dc_handle_timers();
   sleep_ms(450);
-  sctp_timer_output_probe_t probe = {.peer = client};
-  atomic_init(&probe.packets, 0u);
-  assert(dc_peer_post_owner_sync(client, install_sctp_timer_output_probe,
-                                  client, &probe) == SALTS_OK);
   assert(dc_peer_post_owner_sync(client, start_unanswered_sctp,
                                   client, &probe.packets) == SALTS_OK);
   const uint64_t started = monotonic_ms();

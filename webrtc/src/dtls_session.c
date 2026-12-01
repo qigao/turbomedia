@@ -105,9 +105,7 @@ static int deliver(turbo_dc_peer_t *peer) {
                                             peer->test_dtls_application_user_data);
     }
 #else
-    if (peer->sctp.address) {
-        usrsctp_conninput(peer->sctp.address, flow->application, flow->application_size, 0);
-    }
+    sctp_session_input(peer, flow->application, flow->application_size);
 #endif
     dc_secure_clear(flow->application, flow->application_size);
     flow->application_size = 0;
