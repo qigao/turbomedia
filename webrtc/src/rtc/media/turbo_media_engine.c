@@ -279,6 +279,28 @@ static int media_send_owner(void *context) {
 }
 
 #if defined(TURBO_MEDIA_PRODUCT_CLIENT)
+/* Both native capture producers use the same lease and borrowed-callback
+ * scope. Provider writes may synchronously invoke application callbacks on
+ * the capture thread, which must not wait for this lease to drain. */
+static int media_capture_enter(turbo_media_track_t *track,
+    turbo_media_callback_scope_t *scope) {
+  if (!track || !atomic_load(&track->capture_running) ||
+      media_work_enter(track->ctx) != 0) return -1;
+  if (!atomic_load(&track->capture_running) ||
+      atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE) {
+    media_work_leave(track->ctx);
+    return -1;
+  }
+  turbo_media_callback_enter(scope, track->ctx, NULL);
+  return 0;
+}
+
+static void media_capture_leave(turbo_media_track_t *track,
+    turbo_media_callback_scope_t *scope) {
+  turbo_media_callback_leave(scope);
+  media_work_leave(track->ctx);
+}
+
 /* The capture callback already owns a lifetime lease through recognition
  * and the send. Submit the borrowed frame without taking a second lease. */
 static int media_send_captured_frame(turbo_media_track_t *track,
@@ -1375,13 +1397,8 @@ static void on_audio_captured(capture_t *capture, const uint8_t *samples, size_t
   turbo_media_track_t *track = (turbo_media_track_t *)user_data;
   turbo_speech_audio_frame_t speech_frame;
   turbo_recognition_audio_frame_t recognition_frame;
-  if (!track || !atomic_load(&track->capture_running) ||
-      media_work_enter(track->ctx) != 0) return;
-  if (!atomic_load(&track->capture_running) ||
-      atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE) {
-    media_work_leave(track->ctx);
-    return;
-  }
+  turbo_media_callback_scope_t scope;
+  if (media_capture_enter(track, &scope) != 0) return;
 
   if (track->asr) {
     speech_frame.data = samples;
@@ -1411,19 +1428,14 @@ static void on_audio_captured(capture_t *capture, const uint8_t *samples, size_t
 
   /* Capture clocks are microseconds; RTP pacing is owned by the track. */
   (void)media_send_captured_frame(track, samples, len);
-  media_work_leave(track->ctx);
+  media_capture_leave(track, &scope);
 }
 
 static void on_video_captured(capture_t *capture, const uint8_t *frame, size_t len, int width,
                               int height, uint64_t timestamp, void *user_data) {
   turbo_media_track_t *track = (turbo_media_track_t *)user_data;
-  if (!track || !atomic_load(&track->capture_running) ||
-      media_work_enter(track->ctx) != 0) return;
-  if (!atomic_load(&track->capture_running) ||
-      atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE) {
-    media_work_leave(track->ctx);
-    return;
-  }
+  turbo_media_callback_scope_t scope;
+  if (media_capture_enter(track, &scope) != 0) return;
 
   (void)timestamp;
   (void)width;
@@ -1431,7 +1443,7 @@ static void on_video_captured(capture_t *capture, const uint8_t *frame, size_t l
 
   /* Capture clocks are microseconds; RTP pacing is owned by the track. */
   (void)media_send_captured_frame(track, frame, len);
-  media_work_leave(track->ctx);
+  media_capture_leave(track, &scope);
 }
 #endif
 

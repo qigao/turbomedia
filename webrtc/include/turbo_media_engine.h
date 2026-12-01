@@ -386,7 +386,11 @@ TURBO_MEDIA_API int turbo_media_track_set_capture(turbo_media_track_t *track,
  * The track keeps a borrowed ASR pointer and does not destroy it. The formats
  * must match. Attach and detach are control-plane operations allowed only
  * while the track is IDLE or STOPPED. ASR rejection never interrupts the
- * WebRTC send path.
+ * WebRTC send path. A synchronous provider callback from the capture write
+ * borrows the media context until return; Stop, Remove and Destroy return
+ * -1 rather than waiting for that same capture lease. Schedule retirement
+ * on the external control owner after returning. Asynchronous provider
+ * callbacks retain the provider's own lifecycle/serialization contract.
  */
 TURBO_MEDIA_API int turbo_media_track_attach_asr(turbo_media_track_t *track, turbo_asr_t *asr);
 TURBO_MEDIA_API int turbo_media_track_detach_asr(turbo_media_track_t *track, turbo_asr_t *asr);
@@ -394,7 +398,8 @@ TURBO_MEDIA_API int turbo_media_track_detach_asr(turbo_media_track_t *track, tur
 /**
  * Attach real-time voice activity and voiceprint analysis to microphone PCM.
  * The track borrows both handles. Attach/detach is allowed only while the
- * track is IDLE or STOPPED and exact PCM formats must match.
+ * track is IDLE or STOPPED and exact PCM formats must match. The same
+ * capture-write borrowing contract as ASR applies to synchronous callbacks.
  */
 TURBO_MEDIA_API int turbo_media_track_attach_voice_detector(turbo_media_track_t *track,
                                                       turbo_voice_detector_t *detector);
