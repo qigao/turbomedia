@@ -17,6 +17,10 @@ enum {
 turbo_ice_owner_t *turbo_ice_owner_create(
     const ice_config_t *config, const ice_callbacks_t *callbacks);
 void turbo_ice_owner_close(turbo_ice_owner_t *owner);
+/* Close, detach callbacks, settle accepted sends and join the ICE owner.
+ * External lifetime owner only, after synchronous command producers join.
+ * Cached observations remain valid until destroy releases the allocation. */
+void turbo_ice_owner_stop(turbo_ice_owner_t *owner);
 void turbo_ice_owner_destroy(turbo_ice_owner_t *owner);
 
 int turbo_ice_owner_get_local_credentials(

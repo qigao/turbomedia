@@ -629,6 +629,108 @@ static void test_peer_connection_propagates_datachannel_close(void) {
   turbo_peer_connection_destroy(peer);
 }
 
+/* Block a real ICE candidate notification and retire the peer from the
+ * external control owner. The track's STOPPED callback is the witness that
+ * resource retirement did not start while the ICE callback was borrowed. */
+typedef struct {
+  turbo_peer_connection_t *peer;
+  atomic_int entered;
+  atomic_int release;
+  atomic_int callback_returning;
+  atomic_int destroy_entered;
+  atomic_int destroy_done;
+  atomic_int stopped;
+  atomic_int wrong_order;
+  int destroy_result;
+} ice_peer_retirement_test_t;
+
+static void on_blocked_ice_candidate(turbo_peer_connection_t *peer,
+    const char *candidate, void *context) {
+  ice_peer_retirement_test_t *test = context;
+  (void)peer;
+  (void)candidate;
+  atomic_store_explicit(&test->entered, 1, memory_order_release);
+  while (!atomic_load_explicit(&test->release, memory_order_acquire))
+    sleep_ms(1);
+  atomic_store_explicit(&test->callback_returning, 1, memory_order_release);
+}
+
+static void on_ice_retirement_track_state(turbo_media_track_t *track,
+    turbo_media_state_t state, void *context) {
+  ice_peer_retirement_test_t *test = context;
+  (void)track;
+  if (state != TURBO_MEDIA_STATE_STOPPED) return;
+  if (!atomic_load_explicit(&test->callback_returning, memory_order_acquire))
+    atomic_store_explicit(&test->wrong_order, 1, memory_order_release);
+  atomic_fetch_add_explicit(&test->stopped, 1, memory_order_release);
+}
+
+static void destroy_ice_peer(void *context) {
+  ice_peer_retirement_test_t *test = context;
+  atomic_store_explicit(&test->destroy_entered, 1, memory_order_release);
+  test->destroy_result = turbo_peer_connection_destroy(test->peer);
+  atomic_store_explicit(&test->destroy_done, 1, memory_order_release);
+}
+
+static void test_peer_connection_drains_ice_before_media_retirement(void) {
+  ice_peer_retirement_test_t test = {.destroy_result = -1};
+  atomic_init(&test.entered, 0);
+  atomic_init(&test.release, 0);
+  atomic_init(&test.callback_returning, 0);
+  atomic_init(&test.destroy_entered, 0);
+  atomic_init(&test.destroy_done, 0);
+  atomic_init(&test.stopped, 0);
+  atomic_init(&test.wrong_order, 0);
+  const turbo_peer_config_t config = {
+      .allow_loopback = 1, .disable_datachannel = 1, .user_data = &test};
+  const turbo_peer_callbacks_t callbacks = {.on_ice_candidate = on_blocked_ice_candidate};
+  test.peer = turbo_peer_connection_create(&config, &callbacks);
+  check_not_null(test.peer);
+  if (!test.peer) return;
+
+  sync_thread_t destroy_thread;
+  int started = 0, held = 0;
+  uint64_t deadline = monotonic_ms() + 3000u;
+  while (!atomic_load_explicit(&test.entered, memory_order_acquire) &&
+      monotonic_ms() < deadline) sleep_ms(1);
+  if (!atomic_load_explicit(&test.entered, memory_order_acquire)) goto done;
+
+  const turbo_media_track_config_t track_config = {
+      .type = TURBO_RTC_MEDIA_TRACK_AUDIO, .direction = TURBO_MEDIA_DIRECTION_RECVONLY,
+      .codec = TURBO_CODEC_PCMU,
+      .audio = {.sample_rate = 8000, .channels = 1, .frame_size_ms = 20}};
+  turbo_media_track_t *track = turbo_peer_connection_add_track_ex(test.peer, &track_config);
+  if (!track) goto done;
+  turbo_media_track_set_user_data(track, &test);
+  turbo_media_track_on_state(track, on_ice_retirement_track_state);
+  if (turbo_media_track_start(track) != 0) goto done;
+
+  if (sync_thread_create(&destroy_thread, destroy_ice_peer, &test) != 0) goto done;
+  started = 1;
+  deadline = monotonic_ms() + 3000u;
+  while (!atomic_load_explicit(&test.destroy_entered, memory_order_acquire) &&
+      monotonic_ms() < deadline) sleep_ms(1);
+  if (!atomic_load_explicit(&test.destroy_entered, memory_order_acquire)) goto done;
+  deadline = monotonic_ms() + 50u;
+  while (!atomic_load_explicit(&test.stopped, memory_order_acquire) &&
+      !atomic_load_explicit(&test.destroy_done, memory_order_acquire) &&
+      monotonic_ms() < deadline) sleep_ms(1);
+  held = !atomic_load_explicit(&test.stopped, memory_order_acquire) &&
+      !atomic_load_explicit(&test.destroy_done, memory_order_acquire);
+done:
+  atomic_store_explicit(&test.release, 1, memory_order_release);
+  if (started) {
+    sync_thread_join(&destroy_thread);
+    sync_thread_destroy(&destroy_thread);
+  }
+  if (!started || test.destroy_result != 0)
+    turbo_peer_connection_destroy(test.peer);
+  check_true(held);
+  check_equal(test.destroy_result, 0);
+  check_equal(atomic_load_explicit(&test.stopped, memory_order_acquire), 1);
+  check_equal(atomic_load_explicit(&test.wrong_order, memory_order_acquire), 0);
+}
+
 static turbo_peer_connection_t *create_test_peer(void) {
   turbo_peer_config_t config = {
       .allow_loopback = 1,
@@ -1163,6 +1265,7 @@ spec("test_media_engine") {
   it("test_peer_connection_accepts_turbonet_turn_configuration") { test_peer_connection_accepts_turbonet_turn_configuration(); };
   it("test_peer_connection_requires_valid_remote_fingerprint") { test_peer_connection_requires_valid_remote_fingerprint(); };
   it("test_peer_connection_propagates_datachannel_close") { test_peer_connection_propagates_datachannel_close(); };
+  it("test_peer_connection_drains_ice_before_media_retirement") { test_peer_connection_drains_ice_before_media_retirement(); };
   it("test_peer_connection_negotiates_dtls_setup_role") { test_peer_connection_negotiates_dtls_setup_role(); };
   it("test_peer_connection_answer_uses_offered_payload_type") { test_peer_connection_answer_uses_offered_payload_type(); };
   it("test_peer_connection_prepares_remote_track_batch") { test_peer_connection_prepares_remote_track_batch(); };
