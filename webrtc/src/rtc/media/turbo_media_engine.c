@@ -127,6 +127,9 @@ struct turbo_media_context_s {
    * Timer callbacks cannot recursively run another playout pass. */
   uint8_t receive_frame[TURBO_CODEC_MAX_FRAME_SIZE];
   int timer_running;
+  /* Complete one authenticated ingress operation, including all compound
+   * callbacks, before admitting another packet on this same owner. */
+  int receive_running;
 
   /* Encoder output and packetization views are borrowed until the send
    * owner finishes the complete frame. Reject reentrant sends on this
@@ -1047,7 +1050,12 @@ typedef struct {
 
 static int media_feed_data_owner(void *context) {
   const media_receive_operation_t *operation = context;
-  return media_feed_data(operation->ctx, operation->data, operation->len);
+  turbo_media_context_t *ctx = operation->ctx;
+  if (ctx->receive_running) return -1;
+  ctx->receive_running = 1;
+  const int result = media_feed_data(ctx, operation->data, operation->len);
+  ctx->receive_running = 0;
+  return result;
 }
 
 int turbo_media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size_t len) {
