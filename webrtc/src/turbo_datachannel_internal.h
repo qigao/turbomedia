@@ -239,9 +239,9 @@ struct turbo_dc_peer_s {
     uint16_t remote_port;
     int has_remote_datagram_peer;
 
-    /* Security: expected remote fingerprint from SDP */
-    tstr remote_fingerprint;
-    tstr remote_fingerprint_hash;
+    /* Security: expected SHA-256 certificate fingerprint from SDP. */
+    uint8_t remote_sha256[TURBO_DC_SHA256_BYTES];
+    int have_remote_sha256;
 
 };
 
