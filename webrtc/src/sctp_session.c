@@ -70,7 +70,6 @@ static void sctp_identity_revoke(void *identity) {
 /* Native callbacks must not execute DTLS or application code while
  * usrsctp may hold association locks, even on the receiving peer's owner.
  * All producers use one bounded handoff and release their lease at enqueue. */
-enum { SCTP_CALLBACK_CAPACITY = 64 };
 typedef struct sctp_callback_record_s {
     struct sctp_callback_record_s *next;
     void *identity;
@@ -109,43 +108,45 @@ static sctp_callback_record_t *sctp_callback_detach_locked(turbo_dc_peer_t *peer
 static int sctp_callback_enqueue(turbo_dc_peer_t *peer, void *identity,
     void *data, size_t length, const struct sctp_rcvinfo *rcv, int flags) {
     const int inbound = rcv != NULL;
-    sctp_callback_record_t *record = NULL;
-    if (length <= UINT16_MAX) {
-        record = calloc(1, sizeof(*record) + (inbound ? 0u : length));
-        if (record) {
-            record->identity = identity;
-            record->length = length;
-            record->inbound = inbound;
-            if (inbound) {
-                record->data = data;
-                record->rcv = *rcv;
-                record->flags = flags;
-            } else {
-                record->data = record + 1;
-                memcpy(record->data, data, length);
+    sync_mutex_lock(&peer->operation_mutex);
+    if (!peer->destroying && peer->sctp.address == identity &&
+        !peer->sctp.callback_delivery_failed) {
+        /* Reserve capacity before allocating/copying. Only admitted records
+         * count toward the bounded queue; no detached backlog is hidden
+         * from a producer while the owner executes a callback. */
+        if (length <= UINT16_MAX &&
+            peer->sctp.callback_count < SCTP_CALLBACK_CAPACITY) {
+            sctp_callback_record_t *record =
+                calloc(1, sizeof(*record) + (inbound ? 0u : length));
+            if (record) {
+                record->identity = identity;
+                record->length = length;
+                record->inbound = inbound;
+                if (inbound) {
+                    record->data = data;
+                    record->rcv = *rcv;
+                    record->flags = flags;
+                } else {
+                    record->data = record + 1;
+                    memcpy(record->data, data, length);
+                }
+                if (peer->sctp.callback_tail)
+                    peer->sctp.callback_tail->next = record;
+                else
+                    peer->sctp.callback_head = record;
+                peer->sctp.callback_tail = record;
+                ++peer->sctp.callback_count;
+                sync_mutex_unlock(&peer->operation_mutex);
+                return 0;
             }
         }
-    }
-
-    sync_mutex_lock(&peer->operation_mutex);
-    if (!peer->destroying && peer->sctp.address == identity) {
-        if (record && peer->sctp.callback_count < SCTP_CALLBACK_CAPACITY) {
-            if (peer->sctp.callback_tail)
-                peer->sctp.callback_tail->next = record;
-            else
-                peer->sctp.callback_head = record;
-            peer->sctp.callback_tail = record;
-            ++peer->sctp.callback_count;
-            sync_mutex_unlock(&peer->operation_mutex);
-            return 0;
-        }
-        /* Native receive callbacks cannot return an admission error. Fail
-         * the live association on its owner rather than drop notifications. */
+        /* Native receive callbacks transfer ownership but cannot return
+         * an admission error. Latch the failure until socket retirement.
+         * No later callback may enter a stream with a missing record. */
         if (inbound) peer->sctp.callback_delivery_failed = 1;
     }
     sync_mutex_unlock(&peer->operation_mutex);
-    if (record) sctp_callback_free(record);
-    else if (inbound) free(data);
+    if (inbound) free(data);
     return -1;
 }
 
@@ -638,24 +639,51 @@ int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
     return 1;
 }
 
-/* Drain a bounded snapshot between native operations on the existing
- * owner poll path. Application callbacks may send, reset or close here:
- * resulting native callbacks only publish records for a later pass.
- * Pending records own no Peer leases; close can discard them directly. */
+/* Retire the native association before reporting an undeliverable
+ * accepted record. The revoked identity cancels pending records and
+ * prevents an application error callback from submitting more work. */
+static void sctp_fail_callback_owner(turbo_dc_peer_t *peer,
+    turbo_dc_error_code_t code, const char *detail) {
+    sctp_session_cleanup(peer);
+    sctp_session_close(peer);
+    dc_fail_peer(peer, code, detail);
+}
+
+/* Consume at most the initial queue count on this pass. A callback may
+ * produce more records; they stay in the same bounded queue. Check the
+ * sticky receive failure before admitting each next record, including
+ * after an application callback has returned. */
 void sctp_owner_drain_callbacks(turbo_dc_peer_t *peer) {
     sync_mutex_lock(&peer->operation_mutex);
-    sctp_callback_record_t *record = sctp_callback_detach_locked(peer);
-    const int failed = peer->sctp.callback_delivery_failed;
-    peer->sctp.callback_delivery_failed = 0;
+    size_t remaining = peer->sctp.callback_count;
     sync_mutex_unlock(&peer->operation_mutex);
 
-    if (failed && peer->sctp.socket && dc_peer_acquire(peer) == 0) {
-        dc_fail_peer(peer, TURBO_DC_ERROR_SCTP_RECEIVE,
-                     "SCTP callback handoff exhausted");
-        dc_peer_release(peer);
-    }
-    while (record) {
-        sctp_callback_record_t *next = record->next;
+    for (;;) {
+        sync_mutex_lock(&peer->operation_mutex);
+        if (peer->destroying) {
+            sync_mutex_unlock(&peer->operation_mutex);
+            return;
+        }
+        if (peer->sctp.callback_delivery_failed) {
+            sync_mutex_unlock(&peer->operation_mutex);
+            if (dc_peer_acquire(peer) == 0) {
+                sctp_fail_callback_owner(peer, TURBO_DC_ERROR_SCTP_RECEIVE,
+                                         "SCTP callback handoff exhausted");
+                dc_peer_release(peer);
+            }
+            return;
+        }
+        sctp_callback_record_t *record = peer->sctp.callback_head;
+        if (!remaining || !record) {
+            sync_mutex_unlock(&peer->operation_mutex);
+            return;
+        }
+        peer->sctp.callback_head = record->next;
+        if (!peer->sctp.callback_head) peer->sctp.callback_tail = NULL;
+        --peer->sctp.callback_count;
+        --remaining;
+        sync_mutex_unlock(&peer->operation_mutex);
+
         if (peer->sctp.address == record->identity && peer->sctp.socket &&
             peer->state != TURBO_DC_STATE_CLOSED &&
             peer->state != TURBO_DC_STATE_DISCONNECTING &&
@@ -666,13 +694,12 @@ void sctp_owner_drain_callbacks(turbo_dc_peer_t *peer) {
                 record->data = NULL;
                 sctp_receive_owner(peer, data, record->length, record->rcv, record->flags);
             } else if (dtls_write_application_data(peer, record->data, record->length) != 0) {
-                dc_set_peer_error(peer, TURBO_DC_ERROR_SCTP_SEND,
-                                  "SCTP callback packet rejected by DTLS output");
+                sctp_fail_callback_owner(peer, TURBO_DC_ERROR_SCTP_SEND,
+                    "SCTP callback packet rejected by DTLS output");
             }
             dc_peer_release(peer);
         }
         sctp_callback_free(record);
-        record = next;
     }
 }
 

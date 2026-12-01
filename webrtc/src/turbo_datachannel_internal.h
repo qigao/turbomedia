@@ -104,6 +104,8 @@ typedef struct {
     uint8_t used;
 } sctp_reassembly_slot_t;
 
+enum { SCTP_CALLBACK_CAPACITY = 64 };
+
 /* SCTP session state */
 typedef struct {
     struct socket *socket;
@@ -113,7 +115,7 @@ typedef struct {
     struct sctp_callback_record_s *callback_head;
     struct sctp_callback_record_s *callback_tail;
     size_t callback_count;
-    int callback_delivery_failed;
+    int callback_delivery_failed; /* Sticky until socket retirement. */
     sctp_reassembly_slot_t reassembly[SCTP_REASSEMBLY_SLOTS];
 } sctp_session_t;
 
