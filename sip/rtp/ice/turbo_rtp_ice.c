@@ -1,7 +1,6 @@
 #include "turbo_rtp_ice.h"
 
 #include <core/error.h>
-#include <core/fmt.h>
 #include <turbo_rtp_packet.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,8 +9,7 @@ enum {
     RTP_ICE_COMPONENT = 1,
     RTP_ICE_RTCP_FIRST_TYPE = 192,
     RTP_ICE_RTCP_LAST_TYPE = 223,
-    RTP_ICE_RTCP_HEADER_SIZE = 4,
-    RTP_ICE_CANDIDATE_LINE_SIZE = 256
+    RTP_ICE_RTCP_HEADER_SIZE = 4
 };
 
 struct turbo_rtp_ice {
@@ -101,24 +99,6 @@ static int media_shape(const sdp_media_t *media)
     return 0;
 }
 
-static int pack_local_candidate(const ice_candidate_t *ice, sdp_candidate_t *sdp)
-{
-    const char *type = ice_candidate_type_name(ice->type);
-    if (!type || !ice->ip[0] || !ice->port ||
-        strlen(ice->foundation) >= sizeof(sdp->foundation) ||
-        strlen(type) >= sizeof(sdp->type)) return SALTS_EPROTO;
-    *sdp = (sdp_candidate_t){
-        .component = RTP_ICE_COMPONENT, .priority = ice->priority,
-        .port = ice->port, .rel_port = ice->related_port
-    };
-    strcpy(sdp->transport, "udp");
-    strcpy(sdp->type, type);
-    strcpy(sdp->foundation, ice->foundation);
-    memcpy(sdp->address, ice->ip, sizeof(sdp->address));
-    memcpy(sdp->rel_addr, ice->related_ip, sizeof(sdp->rel_addr));
-    return 0;
-}
-
 int turbo_rtp_ice_write_local(turbo_rtp_ice_t *transport, sdp_media_t *media)
 {
     int status = ice_transport_status(transport);
@@ -127,9 +107,9 @@ int turbo_rtp_ice_write_local(turbo_rtp_ice_t *transport, sdp_media_t *media)
     if (ice_agent_get_gathering_state(transport->agent) != ICE_GATHERING_COMPLETE)
         return SALTS_EBUSY;
 
-    sdp_candidate_t candidates[SDP_MAX_CANDIDATES];
+    char candidates[SDP_MAX_CANDIDATES][SDP_CANDIDATE_CAPACITY];
+    ice_candidate_t default_candidate = {0};
     int used = 0;
-    int default_index = 0;
     int count = ice_agent_get_local_candidate_count(transport->agent);
     if (count < 1 || count > SDP_MAX_CANDIDATES) return SALTS_EPROTO;
 
@@ -138,12 +118,13 @@ int turbo_rtp_ice_write_local(turbo_rtp_ice_t *transport, sdp_media_t *media)
         status = ice_agent_get_local_candidate(transport->agent, i, &ice);
         if (status != 0) return status;
         if (ice.component_id != RTP_ICE_COMPONENT || ice.transport != ICE_TRANSPORT_UDP) continue;
-        status = pack_local_candidate(&ice, &candidates[used]);
-        if (status != 0) return status;
+        if (!ice.ip[0] || !ice.port) return SALTS_EPROTO;
+        int length = ice_candidate_to_sdp(&ice, candidates[used], sizeof(candidates[used]));
+        if (length <= 0 || (size_t)length >= sizeof(candidates[used])) return SALTS_EPROTO;
         /* Advertise a relay by default where present and prefer the lower-priority
          * reachable candidate across types. ICE still checks the full set. */
-        if (used == 0 || candidates[used].priority < candidates[default_index].priority)
-            default_index = used;
+        if (used == 0 || ice.priority < default_candidate.priority)
+            default_candidate = ice;
         ++used;
     }
     if (used == 0) return SALTS_EPROTO;
@@ -151,9 +132,10 @@ int turbo_rtp_ice_write_local(turbo_rtp_ice_t *transport, sdp_media_t *media)
                                      media->ice_pwd, sizeof(media->ice_pwd));
     memcpy(media->candidates, candidates, (size_t)used * sizeof(candidates[0]));
     media->candidate_count = used;
+    media->end_of_candidates = 1;
     media->rtcp_mux = 1;
-    media->port = candidates[default_index].port;
-    memcpy(media->connection_addr, candidates[default_index].address, sizeof(media->connection_addr));
+    media->port = default_candidate.port;
+    memcpy(media->connection_addr, default_candidate.ip, sizeof(media->connection_addr));
     return SALTS_OK;
 }
 
@@ -168,27 +150,6 @@ static int token_size(const char *data, size_t capacity)
     return (int)(end - data);
 }
 
-static int remote_candidate(const sdp_candidate_t *sdp, char line[RTP_ICE_CANDIDATE_LINE_SIZE])
-{
-    if (token_size(sdp->foundation, sizeof(sdp->foundation)) <= 0 ||
-        token_size(sdp->address, sizeof(sdp->address)) <= 0 ||
-        token_size(sdp->type, sizeof(sdp->type)) <= 0 ||
-        token_size(sdp->rel_addr, sizeof(sdp->rel_addr)) < 0 || !sdp->port)
-        return SALTS_EPROTO;
-
-    int size = fmt(line, RTP_ICE_CANDIDATE_LINE_SIZE, "candidate:{} 1 UDP {} {} {} typ {}",
-                   sdp->foundation, sdp->priority, sdp->address, (unsigned)sdp->port, sdp->type);
-    if (size < 0 || size >= RTP_ICE_CANDIDATE_LINE_SIZE) return SALTS_EPROTO;
-    if (sdp->rel_addr[0] && sdp->rel_port) {
-        int available = RTP_ICE_CANDIDATE_LINE_SIZE - size;
-        int suffix = fmt(line + size, (size_t)available, " raddr {} rport {}",
-                         sdp->rel_addr, (unsigned)sdp->rel_port);
-        if (suffix < 0 || suffix >= available) return SALTS_EPROTO;
-    }
-    ice_candidate_t parsed;
-    return ice_candidate_parse(line, &parsed) == 0 ? SALTS_OK : SALTS_EPROTO;
-}
-
 int turbo_rtp_ice_set_remote(turbo_rtp_ice_t *transport, const sdp_media_t *media)
 {
     int status = ice_transport_status(transport);
@@ -201,29 +162,28 @@ int turbo_rtp_ice_set_remote(turbo_rtp_ice_t *transport, const sdp_media_t *medi
         media->candidate_count <= 0 || media->candidate_count > SDP_MAX_CANDIDATES)
         return SALTS_EPROTO;
 
-    char lines[SDP_MAX_CANDIDATES][RTP_ICE_CANDIDATE_LINE_SIZE];
+    const char *lines[SDP_MAX_CANDIDATES];
     int used = 0;
     for (int i = 0; i < media->candidate_count; ++i) {
-        const sdp_candidate_t *candidate = &media->candidates[i];
-        int length = token_size(candidate->transport, sizeof(candidate->transport));
-        if (length < 0) return SALTS_EPROTO;
-        if (candidate->component != RTP_ICE_COMPONENT ||
-            !vstr_ieq(vstr_from_buf(candidate->transport, (size_t)length), vstr_from_cstr("udp"))) continue;
-        status = remote_candidate(candidate, lines[used]);
-        if (status != 0) return status;
-        ++used;
+        ice_candidate_t candidate;
+        const char *line = media->candidates[i];
+        if (!memchr(line, '\0', sizeof(media->candidates[i])) ||
+            ice_candidate_parse(line, &candidate) != 0) return SALTS_EPROTO;
+        if (candidate.component_id != RTP_ICE_COMPONENT ||
+            candidate.transport != ICE_TRANSPORT_UDP) continue;
+        lines[used++] = line;
     }
     if (used == 0 || used > ICE_MAX_CANDIDATES) return SALTS_ENOTSUP;
 
-    status = ice_agent_set_remote_credentials(transport->agent, media->ice_ufrag, media->ice_pwd);
-    for (int i = 0; status == 0 && i < used; ++i)
-        status = ice_agent_add_remote_candidate(transport->agent, lines[i]);
+    /* This SIP/RTP transport accepts a complete non-trickle description.
+     * Preserve the original candidate attributes, including explicit ufrag,
+     * and let SaltsNet validate and commit the entire generation together. */
+    status = ice_agent_apply_remote_ice(transport->agent, media->ice_ufrag,
+        media->ice_pwd, 0, lines, (size_t)used, 1);
     if (status != 0) {
-        transport->closing = 1;
-        ice_agent_close(transport->agent);
+        if (status == ICE_AGENT_ERROR_CLOSED) transport->closing = 1;
         return status;
     }
-    ice_agent_end_of_candidates(transport->agent);
     transport->remote_set = 1;
     return SALTS_OK;
 }
