@@ -23,9 +23,10 @@ static atomic_int g_context_count = 0;
 static sync_once_t g_sctp_once = SALTS_ONCE_INIT;
 static int g_sctp_init_result = -1;
 /* The library is process-global, including its timer tick counter.
- * Serialize timer advancement with native connect, input, send and reset.
- * Native callbacks can acquire peer locks to enqueue records, so enter
- * this critical section with no peer or identity lock held. */
+ * Serialize timer advancement with native socket creation and retirement,
+ * connect, input, send and reset. Native callbacks can acquire the identity
+ * and peer operation locks to enqueue records. Release those locks before
+ * entering this critical section. */
 static atomic_int g_sctp_timer_ready = 0;
 static sync_mutex_t g_sctp_clock_mutex;
 static uint64_t g_sctp_timer_ms;
@@ -842,12 +843,17 @@ void sctp_session_close(turbo_dc_peer_t *peer) {
     peer->sctp.callback_delivery_failed = 0;
     sync_mutex_unlock(&peer->operation_mutex);
     sctp_callback_discard(discarded);
+
+    /* Shutdown and address removal can schedule native timers. Catch up
+     * after revoking the token so due callbacks cannot reach this peer. */
+    sctp_lock_current_clock();
     if (peer->sctp.socket) {
         usrsctp_shutdown(peer->sctp.socket, SHUT_RDWR);
         usrsctp_close(peer->sctp.socket);
         peer->sctp.socket = NULL;
     }
     usrsctp_deregister_address(identity);
+    sync_mutex_unlock(&g_sctp_clock_mutex);
 }
 
 int sctp_session_init(turbo_dc_peer_t *peer) {
@@ -860,10 +866,14 @@ int sctp_session_init(turbo_dc_peer_t *peer) {
     sync_mutex_lock(&peer->operation_mutex);
     peer->sctp.address = identity;
     sync_mutex_unlock(&peer->operation_mutex);
+
+    /* Socket creation starts the native endpoint's cookie-secret timer. */
+    sctp_lock_current_clock();
     usrsctp_register_address(identity);
     struct socket *sock = usrsctp_socket(AF_CONN, SOCK_STREAM, IPPROTO_SCTP,
                                          sctp_inbound_packet_cb, NULL, 0, identity);
     if (!sock) {
+        sync_mutex_unlock(&g_sctp_clock_mutex);
         sctp_session_close(peer);
         dc_set_peer_error(peer, TURBO_DC_ERROR_SCTP_SOCKET, NULL);
         return -1;
@@ -871,7 +881,9 @@ int sctp_session_init(turbo_dc_peer_t *peer) {
 
     peer->sctp.socket = sock;
     usrsctp_set_non_blocking(sock, 1);
-    if (configure_sctp_socket(peer, sock) != 0) {
+    const int configured = configure_sctp_socket(peer, sock);
+    sync_mutex_unlock(&g_sctp_clock_mutex);
+    if (configured != 0) {
         sctp_session_close(peer);
         dc_set_peer_error(peer, TURBO_DC_ERROR_SCTP_CONFIG, NULL);
         return -1;
