@@ -65,7 +65,9 @@ TURBO_MEDIA_API turbo_peer_connection_t *turbo_peer_connection_create(
  * Returns 0 after destruction (or NULL), -1 if called on the DataChannel
  * owner, from a synchronous notification borrowing this peer, or during
  * an existing media/peer retirement. Rejected retirement
- * leaves peer ownership with the caller.
+ * leaves peer ownership with the caller. A successful retirement drains ICE
+ * callbacks and accepted sends before destroying the Media/DataChannel
+ * objects they can borrow. The caller must serialize external control work.
  */
 TURBO_MEDIA_API int turbo_peer_connection_destroy(turbo_peer_connection_t *pc);
 

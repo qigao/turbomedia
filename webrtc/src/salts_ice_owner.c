@@ -437,14 +437,14 @@ turbo_ice_owner_t *turbo_ice_owner_create(
     return owner;
 }
 
-void turbo_ice_owner_destroy(turbo_ice_owner_t *owner) {
+/* External lifetime owner only, after other command producers have joined.
+ * Keep the owner/cache allocation alive for borrowers until their teardown.
+ * The owner loop settles every accepted tracked datagram before it exits. */
+void turbo_ice_owner_stop(turbo_ice_owner_t *owner) {
+    if (!owner || !owner->thread_started) return;
     turbo_ice_command_args_t args = {0};
-
-    if (!owner) {
-        return;
-    }
     turbo_ice_owner_close(owner);
-    if (owner->agent && !owner->stopping) {
+    if (owner->agent) {
         (void)turbo_ice_owner_submit(
             owner, TURBO_ICE_COMMAND_DETACH_CALLBACKS, &args);
     }
@@ -452,10 +452,14 @@ void turbo_ice_owner_destroy(turbo_ice_owner_t *owner) {
     owner->stopping = 1;
     sync_cond_broadcast(&owner->cond);
     sync_mutex_unlock(&owner->mutex);
-    if (owner->thread_started) {
-        (void)sync_thread_join(&owner->thread);
-        sync_thread_destroy(&owner->thread);
-    }
+    (void)sync_thread_join(&owner->thread);
+    sync_thread_destroy(&owner->thread);
+    owner->thread_started = 0;
+}
+
+void turbo_ice_owner_destroy(turbo_ice_owner_t *owner) {
+    if (!owner) return;
+    turbo_ice_owner_stop(owner);
     if (owner->sync_initialized) {
         sync_cond_destroy(&owner->cond);
         sync_mutex_destroy(&owner->mutex);
@@ -470,6 +474,10 @@ void turbo_ice_owner_close(turbo_ice_owner_t *owner) {
         return;
     }
     sync_mutex_lock(&owner->mutex);
+    if (owner->close_requested) {
+        sync_mutex_unlock(&owner->mutex);
+        return;
+    }
     owner->close_requested = 1;
     owner->has_selected_path = 0;
     owner->has_path_rtt = 0;

@@ -4,6 +4,17 @@
 #include <stdint.h>
 #include <string.h>
 
+typedef struct {
+    unsigned count;
+    int status;
+} ice_tracked_result_t;
+
+static void record_tracked_result(void *operation, int status) {
+    ice_tracked_result_t *result = operation;
+    ++result->count;
+    result->status = status;
+}
+
 suite("SaltsNet ICE owner") {
   group("lifecycle") {
     it("creates credentials and reaches terminal close") {
@@ -120,9 +131,20 @@ suite("SaltsNet ICE owner") {
       check_equal(
           turbo_ice_owner_send_async(owner, datagram, sizeof(datagram)), 0);
 
-      turbo_ice_owner_close(owner);
+      /* A tracked send has exactly one completion, even when close races
+       * the queued handoff. Stop must settle it before returning. */
+      ice_tracked_result_t tracked = {0};
+      check_equal(turbo_ice_owner_send_tracked(owner, datagram, 1,
+                      record_tracked_result, &tracked), 0);
+      turbo_ice_owner_stop(owner);
+      check_equal(tracked.count, 1u);
+      check_not_equal(tracked.status, 0);
+      check_equal(turbo_ice_owner_get_state(owner), ICE_STATE_CLOSED);
       check_equal(turbo_ice_owner_send_async(owner, datagram, 1), -1);
+      check_equal(turbo_ice_owner_send_tracked(owner, datagram, 1,
+                      record_tracked_result, &tracked), -1);
       turbo_ice_owner_destroy(owner);
+      check_equal(tracked.count, 1u);
     }
   }
 }

@@ -67,7 +67,7 @@ struct turbo_peer_connection_s {
     int have_dtls_role;
     int local_ice_restart_pending;
     atomic_int negotiation_terminal;
-    int destroying;
+    atomic_int destroying;
 };
 
 static int copy_ice_server_url(char *destination, size_t destination_size,
@@ -1037,6 +1037,7 @@ turbo_peer_connection_t *turbo_peer_connection_create(
     turbo_peer_connection_t *pc = calloc(1, sizeof(turbo_peer_connection_t));
     if (!pc) return NULL;
     atomic_init(&pc->negotiation_terminal, 0);
+    atomic_init(&pc->destroying, 0);
     
     if (config) pc->config = *config;
 
@@ -1164,17 +1165,34 @@ int turbo_peer_connection_destroy(turbo_peer_connection_t *pc) {
     if (pc->media_ctx && turbo_media_begin_destroy(pc->media_ctx) != 0)
         return -1;
 
-    pc->destroying = 1;
-    pc->state = TURBO_PEER_STATE_CLOSED;
+    atomic_store(&pc->destroying, 1);
+
+    /* Stop ICE command production, interrupt any outstanding gather/check,
+     * then drain the ICE owner (including callbacks already entered and
+     * accepted tracked sends). Keep Media and DataChannel alive until that
+     * producer has joined. The ICE allocation stays alive for their queries. */
+    if (pc->ice_owner) {
+        sync_mutex_lock(&pc->ice_mutex);
+        pc->ice_stop_requested = 1;
+        sync_cond_broadcast(&pc->ice_cond);
+        sync_mutex_unlock(&pc->ice_mutex);
+        turbo_ice_owner_close(pc->ice_owner);
+        if (pc->ice_worker_started) {
+            sync_thread_join(&pc->ice_worker);
+            sync_thread_destroy(&pc->ice_worker);
+            pc->ice_worker_started = 0;
+        }
+        turbo_ice_owner_stop(pc->ice_owner);
+    }
 
     /* Revoke and drain the DataChannel owner state/channel callbacks before
-     * destroying the media context they borrow. Leave the transport alive
-     * until admitted media work has completed. */
+     * destroying the media context they borrow. */
     if (pc->dc_peer) {
         turbo_dc_peer_on_state(pc->dc_peer, NULL);
         turbo_dc_peer_on_channel(pc->dc_peer, NULL);
         turbo_dc_peer_on_error(pc->dc_peer, NULL);
     }
+    pc->state = TURBO_PEER_STATE_CLOSED;
     if (pc->media_ctx) {
         turbo_media_finish_destroy(pc->media_ctx);
         pc->media_ctx = NULL;
@@ -1187,16 +1205,6 @@ int turbo_peer_connection_destroy(turbo_peer_connection_t *pc) {
     }
     
     if (pc->ice_owner) {
-        sync_mutex_lock(&pc->ice_mutex);
-        pc->ice_stop_requested = 1;
-        sync_cond_broadcast(&pc->ice_cond);
-        sync_mutex_unlock(&pc->ice_mutex);
-        turbo_ice_owner_close(pc->ice_owner);
-        if (pc->ice_worker_started) {
-            sync_thread_join(&pc->ice_worker);
-            sync_thread_destroy(&pc->ice_worker);
-            pc->ice_worker_started = 0;
-        }
         turbo_ice_owner_destroy(pc->ice_owner);
         pc->ice_owner = NULL;
     }
