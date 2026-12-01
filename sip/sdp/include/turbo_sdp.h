@@ -25,6 +25,7 @@ extern "C" {
 #define SDP_MAX_MEDIA_SECTIONS      8
 #define SDP_MAX_CODECS              16
 #define SDP_MAX_CANDIDATES          32
+#define SDP_CANDIDATE_CAPACITY      512
 #define SDP_MAX_FMTP_PARAMS         16
 #define SDP_MAX_SSRCS               4
 #define SDP_MAX_EXTENSIONS          8
@@ -88,19 +89,6 @@ typedef struct {
     char uri[128];
 } sdp_extension_t;
 
-/* ICE candidate */
-typedef struct {
-    char foundation[32];
-    int component;              /* 1 = RTP, 2 = RTCP */
-    char transport[8];          /* "udp" or "tcp" */
-    uint32_t priority;
-    char address[64];
-    uint16_t port;
-    char type[16];              /* "host", "srflx", "prflx", "relay" */
-    char rel_addr[64];          /* Related address (for srflx/relay) */
-    uint16_t rel_port;
-} sdp_candidate_t;
-
 /* Media section (m= line and associated attributes) */
 typedef struct {
     sdp_media_type_t type;
@@ -111,8 +99,10 @@ typedef struct {
     /* ICE */
     char ice_ufrag[32];
     char ice_pwd[64];
-    sdp_candidate_t candidates[SDP_MAX_CANDIDATES];
+    /* Preserve the complete candidate attribute for the ICE implementation. */
+    char candidates[SDP_MAX_CANDIDATES][SDP_CANDIDATE_CAPACITY];
     int candidate_count;
+    int end_of_candidates;
 
     /* DTLS */
     sdp_setup_role_t setup;
@@ -215,9 +205,10 @@ TURBO_MEDIA_API int sdp_media_add_ssrc(sdp_media_t *media, uint32_t ssrc,
 TURBO_MEDIA_API int sdp_media_add_extension(sdp_media_t *media, int id, const char *uri);
 
 /**
- * Add ICE candidate to media section
+ * Add a complete candidate: attribute (without a= or line ending).
+ * SDP owns the attribute text; the ICE implementation validates its fields.
  */
-TURBO_MEDIA_API int sdp_media_add_candidate(sdp_media_t *media, const sdp_candidate_t *candidate);
+TURBO_MEDIA_API int sdp_media_add_candidate(sdp_media_t *media, const char *candidate);
 
 /**
  * Set ICE credentials for media section

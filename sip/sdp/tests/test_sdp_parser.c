@@ -69,7 +69,8 @@ static const char *CANDIDATE_SDP =
     "c=IN IP4 0.0.0.0\r\n"
     "a=mid:0\r\n"
     "a=candidate:1 1 udp 2130706431 192.168.1.100 54321 typ host\r\n"
-    "a=candidate:2 1 udp 1694498815 203.0.113.1 12345 typ srflx raddr 192.168.1.100 rport 54321\r\n";
+    "a=candidate:2 1 udp 1694498815 203.0.113.1 12345 typ srflx raddr 192.168.1.100 rport 54321 ufrag abcd network-id 1\r\n"
+    "a=end-of-candidates\r\n";
 
 static const char *TRANSPORT_CC_URI =
     "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01";
@@ -154,21 +155,18 @@ void test_parse_candidates(void) {
     check_equal((int)(sdp.media_count), (int)(1));
     check_equal((int)(sdp.media[0].candidate_count), (int)(2));
 
-    /* Check first candidate (host) */
-    const sdp_candidate_t *cand1 = &sdp.media[0].candidates[0];
-    check_equal(cand1->foundation, "1");
-    check_equal((int)(cand1->component), (int)(1));
-    check_equal(cand1->transport, "udp");
-    check_equal(cand1->address, "192.168.1.100");
-    check_equal((uint16_t)(cand1->port), (uint16_t)(54321));
-    check_equal(cand1->type, "host");
-
-    /* Check second candidate (srflx) */
-    const sdp_candidate_t *cand2 = &sdp.media[0].candidates[1];
-    check_equal(cand2->foundation, "2");
-    check_equal(cand2->type, "srflx");
-    check_equal(cand2->rel_addr, "192.168.1.100");
-    check_equal((uint16_t)(cand2->rel_port), (uint16_t)(54321));
+    check_equal(sdp.media[0].candidates[0],
+                "candidate:1 1 udp 2130706431 192.168.1.100 54321 typ host");
+    check_equal(sdp.media[0].candidates[1],
+                "candidate:2 1 udp 1694498815 203.0.113.1 12345 typ srflx raddr 192.168.1.100 rport 54321 ufrag abcd network-id 1");
+    check_equal(sdp.media[0].end_of_candidates, 1);
+    char generated[4096];
+    check_greater(sdp_generate(&sdp, generated, sizeof(generated)), 0);
+    check_not_null(strstr(generated,
+        "a=candidate:2 1 udp 1694498815 203.0.113.1 12345 typ srflx raddr 192.168.1.100 rport 54321 ufrag abcd network-id 1\r\n"
+        "a=end-of-candidates\r\n"));
+    check_equal(sdp_media_add_candidate(&sdp.media[0],
+        "candidate:3 1 udp 1 127.0.0.1 5000 typ host"), -1);
 }
 
 /* Test: Parse codecs */

@@ -7,6 +7,7 @@
 #include <turbo_rtsp_rtp.h>
 #include <turbo_rtcp_cname.h>
 #include <turbo_sdp.h>
+#include <ice/salts_ice.h>
 #include <core/clock.h>
 #include <core/uuid.h>
 #include <tinytest.h>
@@ -571,23 +572,25 @@ static int rtc_whep_proxy_rewrite_sdp(char *text, size_t capacity,
         goto done;
     for (int i = 0; i < sdp->media_count; ++i) {
         sdp_media_t *media = &sdp->media[i];
-        int found = -1;
+        ice_candidate_t candidate;
+        int found = 0;
         for (int j = 0; j < media->candidate_count; ++j) {
-            const sdp_candidate_t *candidate = &media->candidates[j];
-            if (candidate->component == 1 &&
-                strcmp(candidate->transport, "udp") == 0 &&
-                strcmp(candidate->type, "host") == 0 &&
-                strcmp(candidate->address, "127.0.0.1") == 0) {
-                found = j;
+            if (ice_candidate_parse(media->candidates[j], &candidate) != 0)
+                goto done;
+            if (candidate.component_id == 1 &&
+                candidate.transport == ICE_TRANSPORT_UDP &&
+                candidate.type == ICE_CANDIDATE_TYPE_HOST &&
+                strcmp(candidate.ip, "127.0.0.1") == 0) {
+                found = 1;
                 break;
             }
         }
-        if (found < 0) goto done;
-        const sdp_candidate_t candidate = media->candidates[found];
-        if (!candidate.port || (port && candidate.port != port)) goto done;
+        if (!found || !candidate.port || (port && candidate.port != port)) goto done;
         port = candidate.port;
-        media->candidates[0] = candidate;
-        media->candidates[0].port = proxy_port;
+        candidate.port = proxy_port;
+        int length = ice_candidate_to_sdp(&candidate, media->candidates[0],
+                                         sizeof(media->candidates[0]));
+        if (length <= 0 || (size_t)length >= sizeof(media->candidates[0])) goto done;
         media->candidate_count = 1;
     }
     if (sdp_generate(sdp, text, capacity) <= 0) goto done;

@@ -150,11 +150,14 @@ int sdp_media_add_extension(sdp_media_t *media, int id, const char *uri) {
   return 0;
 }
 
-int sdp_media_add_candidate(sdp_media_t *media, const sdp_candidate_t *candidate) {
-  if (media->candidate_count >= SDP_MAX_CANDIDATES)
+int sdp_media_add_candidate(sdp_media_t *media, const char *candidate) {
+  if (!media || !candidate || media->candidate_count >= SDP_MAX_CANDIDATES ||
+      media->end_of_candidates || strncmp(candidate, "candidate:", 10) != 0)
     return -1;
-
-  media->candidates[media->candidate_count++] = *candidate;
+  size_t length = strcspn(candidate, "\r\n");
+  if (length <= 10 || length >= SDP_CANDIDATE_CAPACITY || candidate[length])
+    return -1;
+  memcpy(media->candidates[media->candidate_count++], candidate, length + 1u);
   return 0;
 }
 
@@ -330,16 +333,12 @@ int sdp_generate(const sdp_session_t *sdp, char *buffer, size_t size) {
       }
     }
 
-    /* ICE candidates */
+    /* ICE candidates: preserve extensions, including generation ufrag. */
     for (int i = 0; i < media->candidate_count; i++) {
-      const sdp_candidate_t *cand = &media->candidates[i];
-      SDP_APPEND("a=candidate:%s %d %s %u %s %hu typ %s", cand->foundation,
-                 cand->component, cand->transport, cand->priority, cand->address,
-                 cand->port, cand->type);
-      if (cand->rel_addr[0]) {
-        SDP_APPEND(" raddr %s rport %hu", cand->rel_addr, cand->rel_port);
-      }
-      SDP_APPEND("\r\n");
+      SDP_APPEND("a=%s\r\n", media->candidates[i]);
+    }
+    if (media->end_of_candidates) {
+      SDP_APPEND("a=end-of-candidates\r\n");
     }
 
     for (int i = 0; i < media->ssrc_count; i++) {
