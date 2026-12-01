@@ -277,10 +277,10 @@ size_t rtcp_compound_finish(rtcp_compound_t *compound) {
   return compound->offset;
 }
 
-/* Structural bounds for the packet forms consumed by the media dispatcher.
- * The format-specific SDES/TWCC readers still validate their variable fields.
+/* Bounds for supported media packet forms. TWCC uses its canonical decoder
+ * before callbacks, while SDES still has a separate format-specific reader.
  * Unrecognized feedback formats are not dispatched as known formats. */
-static int rtcp_packet_body_valid(const uint8_t *p, size_t body) {
+static int rtcp_packet_body_valid(const uint8_t *p, size_t length, size_t body) {
   const unsigned count = p[0] & 0x1fu;
   switch (p[1]) {
   case RTCP_SR:
@@ -293,7 +293,7 @@ static int rtcp_packet_body_valid(const uint8_t *p, size_t body) {
     if (count == RTCP_NACK)
       return body >= 16u && (body - 12u) % 4u == 0;
     if (count == 15u) /* TWCC */
-      return body >= 20u;
+      return rtcp_parse_twcc(p, length, NULL) == 0;
     return body >= 12u;
   case RTCP_PSFB:
     if (body < 12u) return 0;
@@ -331,7 +331,7 @@ int rtcp_compound_parse(const uint8_t *buffer, size_t buffer_len, rtcp_parse_cb 
         return -1;
       body -= padding;
     }
-    if (!rtcp_packet_body_valid(p, body)) return -1;
+    if (!rtcp_packet_body_valid(p, length, body)) return -1;
     offset += length;
     ++packet_count;
   }

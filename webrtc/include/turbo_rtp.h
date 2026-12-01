@@ -547,7 +547,7 @@ TURBO_MEDIA_API int twcc_receiver_generate_feedback(twcc_receiver_t *receiver, r
  *
  * @param buffer    RTCP packet buffer
  * @param len       Buffer length
- * @param twcc      Output: parsed TWCC feedback
+ * @param twcc      Output: parsed TWCC feedback; NULL validates without storing it
  * @return          0 on success, -1 on error
  */
 TURBO_MEDIA_API int rtcp_parse_twcc(const uint8_t *buffer, size_t len, rtcp_twcc_t *twcc);

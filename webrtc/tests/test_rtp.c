@@ -488,6 +488,28 @@ void test_rtcp_compound_pli(void) {
       count_rtcp_test_packet, &callbacks), -1);
   check_equal(callbacks, 0);
 
+  /* Reject malformed TWCC before dispatching the valid PLI prefix. */
+  uint8_t twcc[] = {
+    0x8f, RTCP_RTPFB, 0, 5, 0, 0, 0, 1, 0, 0, 0, 0,
+    0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 0
+  };
+  memcpy(buffer + total_len, twcc, sizeof(twcc));
+  check_equal(rtcp_compound_parse(buffer, total_len + sizeof(twcc),
+      count_rtcp_test_packet, &callbacks), -1); /* zero-length run */
+  check_equal(callbacks, 0);
+  twcc[20] = 0x20u;
+  twcc[21] = 5u;
+  memcpy(buffer + total_len, twcc, sizeof(twcc));
+  check_equal(rtcp_compound_parse(buffer, total_len + sizeof(twcc),
+      count_rtcp_test_packet, &callbacks), -1); /* five deltas, only two bytes */
+  check_equal(callbacks, 0);
+  twcc[20] = 0;
+  memcpy(buffer + total_len, twcc, sizeof(twcc));
+  check_equal(rtcp_compound_parse(buffer, total_len + sizeof(twcc),
+      count_rtcp_test_packet, &callbacks), 2); /* five missing packets */
+  check_equal(callbacks, 2);
+  callbacks = 0;
+
   /* The final packet may carry explicit padding, but padding may not
    * manufacture missing fields or occur on a non-final packet. */
   buffer[0] |= 0x20u;
