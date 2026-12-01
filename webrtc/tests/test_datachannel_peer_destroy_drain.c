@@ -630,6 +630,54 @@ static void get_listener_port(void *user, void *result) {
   *(uint16_t *)result = endpoint.port;
 }
 
+/* Both endpoints have a real DTLS session, but the remote endpoint has
+ * SCTP disabled. Start one genuine native association and observe the
+ * library's INIT timeout counter rather than a synthetic timer callback. */
+static void start_unanswered_sctp(void *user, void *unused) {
+  turbo_dc_peer_t *peer = user;
+  (void)unused;
+  assert(turbo_dc_peer_is_on_owner(peer));
+  assert(peer->dtls.handshake_done && !peer->sctp.socket);
+  assert(sctp_session_init(peer) == 0);
+  const struct sctp_rtoinfo rto = {
+      .srto_assoc_id = SCTP_FUTURE_ASSOC,
+      .srto_initial = 300u, .srto_min = 200u, .srto_max = 1000u
+  };
+  assert(usrsctp_setsockopt(peer->sctp.socket, IPPROTO_SCTP, SCTP_RTOINFO,
+                           &rto, sizeof(rto)) == 0);
+  assert(sctp_start_association(peer) == 0);
+}
+
+static void qualify_sctp_timer_progress(turbo_dc_peer_t *client) {
+  struct sctpstat before = {0}, observed = {0};
+  /* Account for elapsed time before creating a timer-bearing association. */
+  turbo_dc_handle_timers();
+  usrsctp_get_stat(&before);
+  assert(dc_peer_post_owner_sync(client, start_unanswered_sctp, client, NULL) == SALTS_OK);
+  const uint64_t started = monotonic_ms();
+
+  /* Repeated calls in the same wall-clock interval must not behave like
+   * a fixed time step per peer. A second initialized context already
+   * exists in the direct DTLS test. */
+  do {
+    turbo_dc_handle_timers();
+    turbo_dc_handle_timers();
+    sleep_ms(1);
+  } while (monotonic_ms() - started < 50u);
+  usrsctp_get_stat(&observed);
+  assert(observed.sctps_timoinit == before.sctps_timoinit);
+
+  const uint64_t deadline = started + 3000u;
+  do {
+    turbo_dc_handle_timers();
+    usrsctp_get_stat(&observed);
+    if (observed.sctps_timoinit != before.sctps_timoinit) break;
+    sleep_ms(2);
+  } while (monotonic_ms() < deadline);
+  assert(observed.sctps_timoinit > before.sctps_timoinit);
+  assert(monotonic_ms() - started >= 200u);
+}
+
 static void test_direct_dtls(turbo_dc_transport_t transport) {
   const turbo_dc_config_t client_config = {.transport = transport, .disable_sctp = 1};
   const turbo_dc_config_t server_config = {.transport = transport, .disable_sctp = 1, .is_server = 1};
@@ -668,6 +716,8 @@ static void test_direct_dtls(turbo_dc_transport_t transport) {
   const uint16_t profile = turbo_dc_peer_get_srtp_keys(client, &client_material);
   assert(profile && turbo_dc_peer_get_srtp_keys(server, &server_material) == profile);
   assert(memcmp(&client_material, &server_material, sizeof(client_material)) == 0);
+  if (transport == TURBO_DC_TRANSPORT_UDP)
+    qualify_sctp_timer_progress(client);
   turbo_dc_context_destroy(client_context);
   turbo_dc_context_destroy(server_context);
 }

@@ -490,13 +490,14 @@ TURBO_MEDIA_API void turbo_dc_channel_close(turbo_dc_channel_t *channel);
 TURBO_MEDIA_API turbo_dc_channel_config_t turbo_dc_default_channel_config(void);
 
 /**
- * Handle SCTP timers
+ * Advance process-global SCTP timers by elapsed monotonic milliseconds.
  *
- * IMPORTANT: When using usrsctp in "nothreads" mode, you must call this
- * function periodically (e.g., every 10ms) in your event loop to allow
- * SCTP to process internal timers and pending events.
- *
- * This is required for proper message delivery and retransmissions.
+ * Call periodically (e.g., every 10 ms) from an external control loop.
+ * PeerConnection poll already invokes this function. All callers share
+ * one clock and a single active pump; repeated calls do not multiply
+ * elapsed time. A competing or recursive pump, or a call on a
+ * DataChannel owner, does not advance the clock. The next admitted
+ * external pump accounts for the remaining elapsed time.
  */
 TURBO_MEDIA_API void turbo_dc_handle_timers(void);
 

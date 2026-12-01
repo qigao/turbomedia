@@ -7,6 +7,7 @@
 
 #include "turbo_datachannel_internal.h"
 #include <core/platform.h>
+#include <core/clock.h>
 #include <stdatomic.h>
 #include <string.h>
 #include <errno.h>
@@ -21,12 +22,37 @@
 static atomic_int g_context_count = 0;
 static sync_once_t g_sctp_once = SALTS_ONCE_INIT;
 static int g_sctp_init_result = -1;
+/* The library is process-global, including its timer tick counter. One
+ * external caller may advance it at a time; competing or recursive pumps
+ * must not wait while a native timer callback dispatches to a peer owner. */
+static atomic_int g_sctp_timer_ready = 0;
+static atomic_flag g_sctp_timer_running = ATOMIC_FLAG_INIT;
+static uint64_t g_sctp_timer_ms;
 
 static void sctp_global_init_once(void) {
     usrsctp_init_nothreads(0, sctp_outbound_packet_cb, NULL);
     usrsctp_sysctl_set_sctp_ecn_enable(0);
     usrsctp_sysctl_set_sctp_nr_outgoing_streams_default(SCTP_MAX_STREAMS);
     g_sctp_init_result = 0;
+    g_sctp_timer_ms = monotonic_ms();
+    atomic_store_explicit(&g_sctp_timer_ready, 1, memory_order_release);
+}
+
+void sctp_global_handle_timers(void) {
+    if (!atomic_load_explicit(&g_sctp_timer_ready, memory_order_acquire) ||
+        atomic_flag_test_and_set_explicit(&g_sctp_timer_running, memory_order_acquire))
+        return;
+
+    const uint64_t now = monotonic_ms();
+    if (now > g_sctp_timer_ms) {
+        /* SCTP compares wrapping 32-bit ticks using signed differences.
+         * Preserve any unconsumed elapsed time for a subsequent pass. */
+        const uint64_t elapsed = now - g_sctp_timer_ms;
+        const uint32_t step = elapsed > INT32_MAX ? INT32_MAX : (uint32_t)elapsed;
+        g_sctp_timer_ms += step;
+        usrsctp_handle_timers(step);
+    }
+    atomic_flag_clear_explicit(&g_sctp_timer_running, memory_order_release);
 }
 
 static const char *sctp_assoc_state_name(uint16_t state) {

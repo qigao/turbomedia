@@ -315,6 +315,7 @@ void dtls_handle_incoming(turbo_dc_peer_t *peer, const void *data, size_t len);
 
 int sctp_global_init(void);
 void sctp_global_cleanup(void);
+void sctp_global_handle_timers(void);
 
 int sctp_session_init(turbo_dc_peer_t *peer);
 void sctp_session_cleanup(turbo_dc_peer_t *peer);
