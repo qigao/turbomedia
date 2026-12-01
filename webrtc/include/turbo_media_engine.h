@@ -282,6 +282,8 @@ TURBO_MEDIA_API int turbo_media_handle_timers(turbo_media_context_t *ctx);
  * completed turbo_media_setup_srtp(); unauthenticated packets are rejected.
  * The packet is borrowed until return; direct feed and network ingress run
  * on the same DataChannel owner and dispatch receive callbacks there.
+ * Same-context recursive ingress from a receive callback is rejected before
+ * authentication, without consuming the new packet's replay state.
  *
  * @param ctx       Media context
  * @param data      Packet data

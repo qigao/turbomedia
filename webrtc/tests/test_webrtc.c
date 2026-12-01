@@ -1098,6 +1098,11 @@ typedef struct {
     unsigned frames;
     unsigned received;
     int error;
+    turbo_media_context_t *receive_ctx;
+    const uint8_t *nested_rtcp;
+    size_t nested_rtcp_len;
+    int nested_result;
+    unsigned cname_calls;
 } rtc_restart_pcm_t;
 
 /* Mark the actual DataChannel owner once. Both authenticated direct-feed
@@ -1298,12 +1303,33 @@ done:
     return result;
 }
 
+/* The borrowed nested datagram is held by the synchronous test caller.
+ * The outer CNAME callback must remain on the established receive owner. */
+static void rtc_restart_reentrant_cname(turbo_media_track_t *track, uint32_t ssrc,
+    const char *cname, size_t cname_len, void *context) {
+    rtc_restart_pcm_t *capture = context;
+    static const char probe_name[] = "reentrant-probe";
+    if (cname_len != sizeof(probe_name) - 1u ||
+        memcmp(cname, probe_name, cname_len) != 0)
+        return;
+    ++capture->cname_calls;
+    if (rtc_restart_receive_owner != capture ||
+        turbo_media_get_track(capture->receive_ctx, 0) != track ||
+        turbo_media_track_get_remote_ssrc(track) != ssrc) {
+        capture->error = 1;
+        return;
+    }
+    capture->nested_result = turbo_media_feed_data(capture->receive_ctx,
+        capture->nested_rtcp, capture->nested_rtcp_len);
+}
+
 /* Exercise the real media ingress with authenticated, structurally invalid
  * SRTCP from the already negotiated peer. A separate verifier proves that
  * parser rejection is not simply a bad authentication tag. Use an SSRC
  * outside the sender's live RTP/SRTCP stream to avoid its replay index. */
 static int rtc_qualify_authenticated_rtcp(turbo_peer_connection_t *sender,
-    turbo_media_context_t *receiver, uint32_t live_ssrc) {
+    turbo_media_context_t *receiver, turbo_media_track_t *recv,
+    rtc_restart_pcm_t *capture, uint32_t live_ssrc) {
     turbo_dc_peer_t *dc = turbo_peer_connection_get_dc_peer(sender);
     srtp_keying_material_t keys;
     const uint16_t profile = turbo_dc_peer_get_srtp_keys(dc, &keys);
@@ -1365,6 +1391,43 @@ static int rtc_qualify_authenticated_rtcp(turbo_peer_connection_t *sender,
         turbo_srtcp_protect(out, packet, &len, sizeof(packet)) != 0 ||
         turbo_media_feed_data(receiver, packet, len) != 0 ||
         turbo_media_feed_data(receiver, packet, len) != -1)
+        goto done;
+
+    /* An authenticated RR + SDES invokes the existing CNAME callback.
+     * A second authenticated RR is submitted from that callback. Reject
+     * it before SRTCP unprotect, then prove it is still admissible after
+     * the outer compound has returned. */
+    memcpy(packet, plain, sizeof(plain));
+    packet[0] = 0x80u;
+    packet[1] = 201u;
+    static const char probe_name[] = "reentrant-probe";
+    const int sdes_len = rtcp_sdes_write_cname(packet + sizeof(plain),
+        sizeof(packet) - sizeof(plain), live_ssrc,
+        probe_name, sizeof(probe_name) - 1u);
+    if (sdes_len < 0) goto done;
+    len = sizeof(plain) + (size_t)sdes_len;
+    if (turbo_srtcp_protect(out, packet, &len, sizeof(packet)) != 0) goto done;
+    uint8_t nested[128];
+    memcpy(nested, plain, sizeof(plain));
+    nested[0] = 0x80u;
+    nested[1] = 201u;
+    size_t nested_len = sizeof(plain);
+    if (turbo_srtcp_protect(out, nested, &nested_len, sizeof(nested)) != 0)
+        goto done;
+    capture->receive_ctx = receiver;
+    capture->nested_rtcp = nested;
+    capture->nested_rtcp_len = nested_len;
+    capture->nested_result = 0;
+    capture->cname_calls = 0;
+    turbo_media_track_on_cname(recv, rtc_restart_reentrant_cname);
+    const int outer_result = turbo_media_feed_data(receiver, packet, len);
+    turbo_media_track_on_cname(recv, NULL);
+    capture->nested_rtcp = NULL;
+    capture->nested_rtcp_len = 0;
+    if (outer_result != 0 || capture->cname_calls != 1u ||
+        capture->nested_result != -1 || capture->error ||
+        turbo_media_feed_data(receiver, nested, nested_len) != 0 ||
+        turbo_media_feed_data(receiver, nested, nested_len) != -1)
         goto done;
     result = 0;
 done:
@@ -1569,7 +1632,8 @@ static int rtc_native_qualify_restart(void) {
             pcm.received != 3u || pcm.error)
             goto done;
         stage = "authenticated RTCP structure and replay rejection";
-        if (rtc_qualify_authenticated_rtcp(sender, ctx, ssrc) != 0) goto done;
+        if (rtc_qualify_authenticated_rtcp(sender, ctx, recv, &pcm, ssrc) != 0)
+            goto done;
         stage = "admitted SRTP send drains before track retirement";
         result = rtc_qualify_send_retirement(sender, send);
     }
