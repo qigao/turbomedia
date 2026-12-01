@@ -130,7 +130,11 @@ TURBO_MEDIA_API int turbo_peer_connection_create_answer(
  * Rejection before ICE admission leaves negotiated transport/track parameters
  * intact. If an owner fails after ICE has committed, the peer transitions to
  * FAILED and retires its transport; destroy it rather than retry negotiation.
- * The application serializes PeerConnection control-plane operations.
+ * The application serializes PeerConnection control-plane operations on a
+ * thread outside the DataChannel owner. Track callbacks may configure the
+ * published tracks but must not reenter negotiation or destroy the peer.
+ * Network RTP/RTCP is drained through publication and track notification;
+ * packets arriving while the handler is disabled are dropped.
  */
 TURBO_MEDIA_API int turbo_peer_connection_set_remote_description(
     turbo_peer_connection_t *pc,

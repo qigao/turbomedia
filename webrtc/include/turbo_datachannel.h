@@ -242,21 +242,29 @@ TURBO_MEDIA_API int turbo_dc_peer_set_dtls_role(
 
 enum { TURBO_DC_SHA256_BYTES = 32 };
 
-/* Prepared remote DTLS parameters contain the canonical binary fingerprint.
- * Preparation validates the role and fingerprint on the DataChannel owner
- * without modifying it. The caller keeps the same peer alive through commit.
- * Commit rechecks the owner state and applies both fields together without
- * allocation. It may fail if the peer has advanced or closed since prepare. */
+/* Prepared remote DTLS parameters contain the canonical binary fingerprint
+ * and the observed handshake epoch. Preparation is read-only. Keep the peer
+ * alive, serialize negotiation on the external control thread, and do not
+ * invoke prepare from a DataChannel owner callback. Commit rejects a changed
+ * handshake state before publishing, without allocating. */
 typedef struct {
     int is_server;
     uint8_t sha256[TURBO_DC_SHA256_BYTES];
+    turbo_dc_state_t observed_state;
+    int handshake_started;
 } turbo_dc_remote_dtls_t;
+
+/* Optional allocation-free publication runs synchronously on the same
+ * DataChannel owner as DTLS and RTP/RTCP ingress. It must not invoke user
+ * callbacks, wait for ICE, or dispatch to another owner. */
+typedef void (*turbo_dc_remote_dtls_publish_cb)(void *context);
 
 TURBO_MEDIA_API int turbo_dc_peer_prepare_remote_dtls(
     turbo_dc_peer_t *peer, int is_server, const char *hash,
     const char *fingerprint, turbo_dc_remote_dtls_t *prepared);
 TURBO_MEDIA_API int turbo_dc_peer_commit_remote_dtls(
-    turbo_dc_peer_t *peer, const turbo_dc_remote_dtls_t *prepared);
+    turbo_dc_peer_t *peer, const turbo_dc_remote_dtls_t *prepared,
+    turbo_dc_remote_dtls_publish_cb publish, void *context);
 
 /** Return 1 when the peer uses the DTLS server role, otherwise 0. */
 TURBO_MEDIA_API int turbo_dc_peer_is_dtls_server(const turbo_dc_peer_t *peer);
@@ -289,7 +297,10 @@ TURBO_MEDIA_API void turbo_dc_peer_feed_transport_data(
     const void *data,
     size_t len);
 
-TURBO_MEDIA_API void turbo_dc_peer_set_transport_data_handler(
+/* Removing the handler drains in-flight callbacks for an external caller.
+ * Self-detach revokes future callbacks without waiting for the current one.
+ * The peer must outlive the registered callback context. */
+TURBO_MEDIA_API int turbo_dc_peer_set_transport_data_handler(
     turbo_dc_peer_t *peer,
     turbo_dc_transport_data_cb callback,
     void *user_data);

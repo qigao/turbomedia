@@ -188,7 +188,7 @@ void test_peer_remote_fingerprint_validation(void) {
     check_false(turbo_dc_peer_is_dtls_server(peer));
     for (int i = 0; i < TURBO_DC_SHA256_BYTES; ++i)
         check_equal((int)prepared.sha256[i], i);
-    check_equal(turbo_dc_peer_commit_remote_dtls(peer, &prepared), 0);
+    check_equal(turbo_dc_peer_commit_remote_dtls(peer, &prepared, NULL, NULL), 0);
     check_true(turbo_dc_peer_is_dtls_server(peer));
 
     turbo_dc_peer_destroy(peer);
@@ -218,6 +218,9 @@ typedef struct {
     int release_callback;
     int detach_entered;
     int detach_completed;
+    int callback_count;
+    int published;
+    int observed_publication;
     turbo_dc_peer_t *peer;
 } transport_detach_test_context_t;
 
@@ -229,6 +232,8 @@ static void blocking_transport_data_callback(void *user_data, const uint8_t *dat
 
     sync_mutex_lock(&context->mutex);
     context->callback_entered = 1;
+    context->callback_count++;
+    context->observed_publication = context->published;
     sync_cond_broadcast(&context->cond);
     while (!context->release_callback) {
         sync_cond_wait(&context->cond, &context->mutex);
@@ -254,12 +259,17 @@ static void detach_transport_data_thread(void *arg) {
     sync_cond_broadcast(&context->cond);
     sync_mutex_unlock(&context->mutex);
 
-    turbo_dc_peer_set_transport_data_handler(context->peer, NULL, NULL);
+    check_equal(turbo_dc_peer_set_transport_data_handler(context->peer, NULL, NULL), 0);
 
     sync_mutex_lock(&context->mutex);
     context->detach_completed = 1;
     sync_cond_broadcast(&context->cond);
     sync_mutex_unlock(&context->mutex);
+}
+
+static void publish_transport_test_state(void *arg) {
+    transport_detach_test_context_t *context = arg;
+    context->published = 1;
 }
 
 void test_transport_data_handler_detach_waits_for_callback(void) {
@@ -303,6 +313,26 @@ void test_transport_data_handler_detach_waits_for_callback(void) {
     check_equal((int)(sync_thread_join(&feed_thread)), (int)(0));
     check_equal((int)(sync_thread_join(&detach_thread)), (int)(0));
     check_equal((int)(test_context.detach_completed), (int)(1));
+    check_equal(test_context.callback_count, 1);
+    check_equal(test_context.observed_publication, 0);
+
+    /* The same owner publishes negotiated state while the drained media
+     * handler is disabled. A packet arriving before reattach is not delivered. */
+    turbo_dc_remote_dtls_t prepared;
+    check_equal(turbo_dc_peer_prepare_remote_dtls(test_context.peer,
+        1, "sha-256", TEST_SHA256_FINGERPRINT, &prepared), 0);
+    check_equal(turbo_dc_peer_commit_remote_dtls(test_context.peer, &prepared,
+        publish_transport_test_state, &test_context), 0);
+    check_equal(test_context.published, 1);
+    feed_transport_data_thread(&test_context);
+    check_equal(test_context.callback_count, 1);
+    check_equal(turbo_dc_peer_set_transport_data_handler(test_context.peer,
+        blocking_transport_data_callback, &test_context), 0);
+    feed_transport_data_thread(&test_context);
+    check_equal(test_context.callback_count, 2);
+    check_equal(test_context.observed_publication, 1);
+    check_equal(turbo_dc_peer_set_transport_data_handler(
+        test_context.peer, NULL, NULL), 0);
 
     sync_cond_destroy(&test_context.cond);
     sync_mutex_destroy(&test_context.mutex);

@@ -408,6 +408,11 @@ static void on_transport_data(void *user_data, const uint8_t *data, size_t len) 
   turbo_media_feed_data(ctx, data, len);
 }
 
+int turbo_media_set_ingress_enabled(turbo_media_context_t *ctx, int enabled) {
+  return turbo_dc_peer_set_transport_data_handler(ctx->peer,
+      enabled ? on_transport_data : NULL, enabled ? ctx : NULL);
+}
+
 /* =============================================================================
  * Context Functions
  * ============================================================================= */
@@ -439,7 +444,11 @@ turbo_media_context_t *turbo_media_create(turbo_dc_peer_t *peer, void *user_data
     return NULL;
   }
 
-  turbo_dc_peer_set_transport_data_handler(peer, on_transport_data, ctx);
+  if (turbo_media_set_ingress_enabled(ctx, 1) != 0) {
+    sync_mutex_destroy(&ctx->srtp_mutex);
+    free(ctx);
+    return NULL;
+  }
   return ctx;
 }
 
@@ -449,7 +458,7 @@ void turbo_media_destroy(turbo_media_context_t *ctx) {
   /* Stop new transport callbacks before tearing down track state.
    * PeerConnection destroy can race with DTLS/SCTP/RTCP traffic still in flight. */
   if (ctx->peer) {
-    turbo_dc_peer_set_transport_data_handler(ctx->peer, NULL, NULL);
+    (void)turbo_media_set_ingress_enabled(ctx, 0);
   }
 
   /* Destroy all tracks */

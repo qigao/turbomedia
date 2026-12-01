@@ -1005,12 +1005,12 @@ void dc_send_transport_data(turbo_dc_peer_t *peer, const void *data, size_t len)
     turbo_dc_peer_send_transport_data(peer, data, len);
 }
 
-TURBO_MEDIA_C_API void turbo_dc_peer_set_transport_data_handler(
+TURBO_MEDIA_C_API int turbo_dc_peer_set_transport_data_handler(
     turbo_dc_peer_t *peer,
     turbo_dc_transport_data_cb cb,
     void *user_data) {
     if (!peer || dc_peer_acquire(peer) != 0) {
-        return;
+        return -1;
     }
 
     sync_mutex_lock(&peer->operation_mutex);
@@ -1023,6 +1023,7 @@ TURBO_MEDIA_C_API void turbo_dc_peer_set_transport_data_handler(
     }
     sync_mutex_unlock(&peer->operation_mutex);
     dc_peer_release(peer);
+    return 0;
 }
 
 /* ============================================================================
@@ -1413,15 +1414,17 @@ enum { DC_DTLS_KEEP_ROLE = -1 };
 
 typedef struct {
     turbo_dc_peer_t *peer;
-    const turbo_dc_remote_dtls_t *parameters;
+    turbo_dc_remote_dtls_t *parameters;
     int commit;
     int status;
+    turbo_dc_remote_dtls_publish_cb publish;
+    void *publish_context;
 } dc_peer_remote_dtls_command_t;
 
 static void dc_peer_remote_dtls_owner_task(void *arg1, void *arg2) {
     dc_peer_remote_dtls_command_t *command = arg1;
     turbo_dc_peer_t *peer = command->peer;
-    const turbo_dc_remote_dtls_t *parameters = command->parameters;
+    turbo_dc_remote_dtls_t *parameters = command->parameters;
     (void)arg2;
 
     command->status = -1;
@@ -1440,20 +1443,30 @@ static void dc_peer_remote_dtls_owner_task(void *arg1, void *arg2) {
         command->status = -3;
         return;
     }
-    if (command->commit) {
+    if (!command->commit) {
+        parameters->observed_state = peer->state;
+        parameters->handshake_started = peer->dtls.started != 0;
+    } else {
+        if (parameters->is_server != DC_DTLS_KEEP_ROLE &&
+            (parameters->observed_state != peer->state ||
+             parameters->handshake_started != (peer->dtls.started != 0)))
+            return;
         if (parameters->is_server != DC_DTLS_KEEP_ROLE)
             peer->is_dtls_server = parameters->is_server;
         memcpy(peer->remote_sha256, parameters->sha256, sizeof(peer->remote_sha256));
         peer->have_remote_sha256 = 1;
+        if (command->publish) command->publish(command->publish_context);
     }
     command->status = 0;
 }
 
 static int dc_peer_apply_remote_dtls(turbo_dc_peer_t *peer,
-                                    const turbo_dc_remote_dtls_t *parameters, int commit) {
+    turbo_dc_remote_dtls_t *parameters, int commit,
+    turbo_dc_remote_dtls_publish_cb publish, void *context) {
     if (!peer || dc_peer_acquire(peer) != 0) return -1;
     dc_peer_remote_dtls_command_t command = {
-        .peer = peer, .parameters = parameters, .commit = commit, .status = -1
+        .peer = peer, .parameters = parameters, .commit = commit, .status = -1,
+        .publish = publish, .publish_context = context
     };
     int status = dc_peer_post_owner_sync(peer, dc_peer_remote_dtls_owner_task,
                                          &command, NULL);
@@ -1466,25 +1479,28 @@ int turbo_dc_peer_set_remote_fingerprint(turbo_dc_peer_t *peer,
     if (!peer) return -1;
     turbo_dc_remote_dtls_t parameters = {.is_server = DC_DTLS_KEEP_ROLE};
     int status = dc_parse_remote_fingerprint(hash, fingerprint, parameters.sha256);
-    return status != 0 ? status : dc_peer_apply_remote_dtls(peer, &parameters, 1);
+    return status != 0 ? status : dc_peer_apply_remote_dtls(peer, &parameters, 1, NULL, NULL);
 }
 
 int turbo_dc_peer_prepare_remote_dtls(turbo_dc_peer_t *peer, int is_server,
     const char *hash, const char *fingerprint, turbo_dc_remote_dtls_t *prepared) {
-    if (!peer || !prepared || (is_server != 0 && is_server != 1)) return -1;
+    if (!peer || !prepared || (is_server != 0 && is_server != 1) ||
+        dc_peer_is_on_transport_owner(peer)) return -1;
     turbo_dc_remote_dtls_t parameters = {.is_server = is_server};
     int status = dc_parse_remote_fingerprint(hash, fingerprint, parameters.sha256);
     if (status != 0) return status;
-    status = dc_peer_apply_remote_dtls(peer, &parameters, 0);
+    status = dc_peer_apply_remote_dtls(peer, &parameters, 0, NULL, NULL);
     if (status == 0) *prepared = parameters;
     return status;
 }
 
 int turbo_dc_peer_commit_remote_dtls(turbo_dc_peer_t *peer,
-    const turbo_dc_remote_dtls_t *prepared) {
+    const turbo_dc_remote_dtls_t *prepared,
+    turbo_dc_remote_dtls_publish_cb publish, void *context) {
     if (!prepared || (prepared->is_server != 0 && prepared->is_server != 1))
         return -1;
-    return dc_peer_apply_remote_dtls(peer, prepared, 1);
+    turbo_dc_remote_dtls_t parameters = *prepared;
+    return dc_peer_apply_remote_dtls(peer, &parameters, 1, publish, context);
 }
 
 typedef struct dc_peer_role_command_s {
