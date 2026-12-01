@@ -1754,9 +1754,15 @@ static int copy_sdpfrag_attribute(char *destination, size_t capacity,
     return 0;
 }
 
-static int parse_ice_sdpfrag(const char *sdpfrag, size_t sdpfrag_len,
+static int parse_ice_sdpfrag(const sdp_session_t *remote_sdp,
+                             const char *sdpfrag, size_t sdpfrag_len,
                              turbo_ice_sdpfrag_t *parsed) {
     size_t offset = 0;
+    unsigned int seen_media = 0;
+    int awaiting_mid = 0;
+    int section_ended = 0;
+    char media_type[16];
+    char media_protocol[32];
 
     if (!sdpfrag || !parsed || sdpfrag_len == 0 ||
         sdpfrag_len > TURBO_ICE_SDPFRAG_MAX_LENGTH ||
@@ -1817,7 +1823,8 @@ static int parse_ice_sdpfrag(const char *sdpfrag, size_t sdpfrag_len,
         if (line_len > strlen("a=candidate:") &&
             memcmp(sdpfrag + line_start, "a=candidate:",
                    strlen("a=candidate:")) == 0) {
-            if (parsed->candidate_count >= SDP_MAX_CANDIDATES ||
+            if (awaiting_mid || section_ended ||
+                parsed->candidate_count >= SDP_MAX_CANDIDATES ||
                 line_len - 2 >= TURBO_ICE_SDPFRAG_CANDIDATE_CAPACITY) {
                 return -1;
             }
@@ -1829,19 +1836,59 @@ static int parse_ice_sdpfrag(const char *sdpfrag, size_t sdpfrag_len,
         }
         if (line_len == strlen("a=end-of-candidates") &&
             memcmp(sdpfrag + line_start, "a=end-of-candidates", line_len) == 0) {
+            if (awaiting_mid || section_ended) return -1;
+            section_ended = 1;
             parsed->end_of_candidates = 1;
             continue;
         }
-        if ((line_len >= 2 &&
-             memcmp(sdpfrag + line_start, "m=", 2) == 0) ||
-            (line_len >= 6 &&
-             memcmp(sdpfrag + line_start, "a=mid:", 6) == 0)) {
+        if (line_len >= 2 &&
+            memcmp(sdpfrag + line_start, "m=", 2) == 0) {
+            char line[TURBO_ICE_SDPFRAG_CANDIDATE_CAPACITY];
+            char port[6];
+            char *port_end;
+            unsigned long port_number;
+            char format_start;
+            if (awaiting_mid ||
+                copy_sdpfrag_attribute(line, sizeof(line),
+                    sdpfrag + line_start + 2, line_len - 2) != 0 ||
+                sscanf(line, "%15s %5s %31s %c", media_type, port,
+                       media_protocol, &format_start) != 4) return -1;
+            for (const char *p = port; *p; ++p) {
+                if (*p < '0' || *p > '9') return -1;
+            }
+            port_number = strtoul(port, &port_end, 10);
+            if (*port_end || port_number == 0 || port_number > 65535u)
+                return -1;
+            awaiting_mid = 1;
+            section_ended = 0;
+            continue;
+        }
+        if (line_len >= 6 &&
+            memcmp(sdpfrag + line_start, "a=mid:", 6) == 0) {
+            char mid[sizeof(remote_sdp->media[0].mid)];
+            const sdp_media_t *media;
+            const char *expected_type;
+            unsigned int bit;
+            if (!awaiting_mid ||
+                copy_sdpfrag_attribute(mid, sizeof(mid),
+                    sdpfrag + line_start + 6, line_len - 6) != 0) return -1;
+            media = find_media_by_mid(remote_sdp, mid);
+            if (!media || !media->port) return -1;
+            expected_type = media->type == SDP_MEDIA_AUDIO ? "audio" :
+                            media->type == SDP_MEDIA_VIDEO ? "video" :
+                            media->type == SDP_MEDIA_APPLICATION ? "application" : NULL;
+            if (!expected_type || strcmp(media_type, expected_type) != 0 ||
+                strcmp(media_protocol, media->protocol) != 0) return -1;
+            bit = 1u << (unsigned int)(media - remote_sdp->media);
+            if (seen_media & bit) return -1;
+            seen_media |= bit;
+            awaiting_mid = 0;
             continue;
         }
         return -1;
     }
 
-    if (parsed->have_ufrag != parsed->have_pwd ||
+    if (awaiting_mid || parsed->have_ufrag != parsed->have_pwd ||
         (!parsed->have_ufrag && parsed->candidate_count == 0 &&
          !parsed->end_of_candidates)) {
         return -1;
@@ -1859,7 +1906,7 @@ int turbo_peer_connection_apply_remote_ice_sdpfrag(
         return TURBO_ICE_SDPFRAG_REJECTED;
     if (pc->destroying || pc->state == TURBO_PEER_STATE_CLOSED)
         return TURBO_ICE_SDPFRAG_TERMINAL;
-    if (parse_ice_sdpfrag(sdpfrag, sdpfrag_len, &parsed) != 0)
+    if (parse_ice_sdpfrag(&pc->remote_sdp, sdpfrag, sdpfrag_len, &parsed) != 0)
         return TURBO_ICE_SDPFRAG_REJECTED;
 
     const int changed = parsed.have_ufrag &&
@@ -1969,33 +2016,37 @@ int turbo_peer_connection_create_local_ice_sdpfrag(
     if (!media_name ||
         append_sdpfrag(sdpfrag_out, max_len, &length,
                        "a=ice-ufrag:%s\r\na=ice-pwd:%s\r\n",
-                       pc->local_ice.ufrag, pc->local_ice.pwd) != 0 ||
-        append_sdpfrag(sdpfrag_out, max_len, &length, "m=%s 9 %s",
-                       media_name, media->protocol) != 0) {
+                       pc->local_ice.ufrag, pc->local_ice.pwd) != 0) {
         return -1;
     }
-    if (media->type == SDP_MEDIA_APPLICATION) {
-        if (append_sdpfrag(sdpfrag_out, max_len, &length,
-                           " webrtc-datachannel\r\n") != 0) {
+    if (media->mid[0]) {
+        if (append_sdpfrag(sdpfrag_out, max_len, &length, "m=%s 9 %s",
+                           media_name, media->protocol) != 0) {
             return -1;
         }
-    } else {
-        if (media->codec_count == 0) {
-            return -1;
-        }
-        for (int i = 0; i < media->codec_count; ++i) {
-            if (append_sdpfrag(sdpfrag_out, max_len, &length, " %d",
-                               media->codecs[i].payload_type) != 0) {
+        if (media->type == SDP_MEDIA_APPLICATION) {
+            if (append_sdpfrag(sdpfrag_out, max_len, &length,
+                               " webrtc-datachannel\r\n") != 0) {
+                return -1;
+            }
+        } else {
+            if (media->codec_count == 0) {
+                return -1;
+            }
+            for (int i = 0; i < media->codec_count; ++i) {
+                if (append_sdpfrag(sdpfrag_out, max_len, &length, " %d",
+                                   media->codecs[i].payload_type) != 0) {
+                    return -1;
+                }
+            }
+            if (append_sdpfrag(sdpfrag_out, max_len, &length, "\r\n") != 0) {
                 return -1;
             }
         }
-        if (append_sdpfrag(sdpfrag_out, max_len, &length, "\r\n") != 0) {
+        if (append_sdpfrag(sdpfrag_out, max_len, &length, "a=mid:%s\r\n",
+                           media->mid) != 0) {
             return -1;
         }
-    }
-    if (append_sdpfrag(sdpfrag_out, max_len, &length, "a=mid:%s\r\n",
-                       media->mid[0] ? media->mid : "0") != 0) {
-        return -1;
     }
 
     pump_ice_context(pc);

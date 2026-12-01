@@ -2451,6 +2451,21 @@ void test_sfu_node_whip_whep_resources_auth_restart_and_delete(void) {
   sfu_test_http_response_free(response);
   response = NULL;
 
+  static const char wrong_mid_restart[] =
+      "a=ice-ufrag:bad-scope\r\n"
+      "a=ice-pwd:bad-scope-password-123\r\n"
+      "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+      "a=mid:unknown\r\n"
+      "a=end-of-candidates\r\n";
+  response = http_media_request(
+      base_url, "PATCH", location,
+      "application/trickle-ice-sdpfrag", signed_trickle_token, etag,
+      wrong_mid_restart, sizeof(wrong_mid_restart) - 1u);
+  check_not_null(response);
+  check_equal((int)response->status_code, 400);
+  sfu_test_http_response_free(response);
+  response = NULL;
+
   /* Reuse the same ETag with the still-current credential pair. A
    * rejected batch must not silently advance the ICE generation. */
   response = http_media_request(
