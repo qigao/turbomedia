@@ -4,6 +4,7 @@
  * Build and parse RTCP packets per RFC 3550 and RFC 4585
  */
 #include "turbo_rtp.h"
+#include "turbo_rtcp_cname.h"
 #include <stdlib.h>
 #include <limits.h>
 #include <string.h>
@@ -277,9 +278,9 @@ size_t rtcp_compound_finish(rtcp_compound_t *compound) {
   return compound->offset;
 }
 
-/* Bounds for supported media packet forms. TWCC uses its canonical decoder
- * before callbacks, while SDES still has a separate format-specific reader.
- * Unrecognized feedback formats are not dispatched as known formats. */
+/* Bounds for supported media packet forms. SDES and TWCC use their canonical
+ * decoders before callbacks. Unrecognized feedback formats are not dispatched
+ * as known formats. */
 static int rtcp_packet_body_valid(const uint8_t *p, size_t length, size_t body) {
   const unsigned count = p[0] & 0x1fu;
   switch (p[1]) {
@@ -288,7 +289,7 @@ static int rtcp_packet_body_valid(const uint8_t *p, size_t length, size_t body) 
   case RTCP_RR:
     return body >= 8u + 24u * count;
   case RTCP_SDES:
-    return body >= 4u + 8u * count;
+    return rtcp_sdes_find_cname(p, length, NULL, NULL, NULL, NULL) == 0;
   case RTCP_RTPFB:
     if (count == RTCP_NACK)
       return body >= 16u && (body - 12u) % 4u == 0;
