@@ -105,13 +105,13 @@ struct turbo_media_context_s {
   turbo_dc_peer_t *peer;
   turbo_ice_owner_t *ice_owner; /* Borrowed from owning PeerConnection. */
   void *user_data;
+  /* SRTP state is confined to the DataChannel owner while live.
+   * The external control owner may destroy it only after work drains. */
   srtp_session_t *rtcp_session;
-  sync_mutex_t srtp_mutex;
-  int srtp_mutex_initialized;
 
-  /* A lifetime gate, not a lock held during codec work, callbacks or
-   * cross-owner transport submission. The external control owner closes
-   * admission and drains users before retiring resources. */
+  /* Protect only admission and the lifetime lease count. Never hold this
+   * mutex during media processing, callbacks or owner dispatch. */
+  sync_mutex_t work_mutex;
   sync_cond_t work_drained;
   unsigned active_work;
   int work_paused;
@@ -119,10 +119,6 @@ struct turbo_media_context_s {
   /* Tracks */
   turbo_media_track_t *tracks[TURBO_MEDIA_MAX_TRACKS];
   int track_count;
-
-  /* SRTP keying material */
-  srtp_keying_material_t keys;
-  int keys_valid;
 
   /* One locally generated, context-lifetime synchronization identity. */
   char cname[SALTS_UUID_STRING_SIZE];
@@ -150,24 +146,24 @@ struct turbo_media_context_s {
 #define MEDIA_RTP_PAYLOAD_MTU 1100
 
 static int media_work_enter(turbo_media_context_t *ctx) {
-  sync_mutex_lock(&ctx->srtp_mutex);
+  sync_mutex_lock(&ctx->work_mutex);
   if (ctx->work_paused) {
-    sync_mutex_unlock(&ctx->srtp_mutex);
+    sync_mutex_unlock(&ctx->work_mutex);
     return -1;
   }
   ++ctx->active_work;
-  sync_mutex_unlock(&ctx->srtp_mutex);
+  sync_mutex_unlock(&ctx->work_mutex);
   return 0;
 }
 
 static void media_work_leave(turbo_media_context_t *ctx) {
-  sync_mutex_lock(&ctx->srtp_mutex);
+  sync_mutex_lock(&ctx->work_mutex);
   if (--ctx->active_work == 0) sync_cond_broadcast(&ctx->work_drained);
-  sync_mutex_unlock(&ctx->srtp_mutex);
+  sync_mutex_unlock(&ctx->work_mutex);
 }
 
 /* Keep the media lease until the synchronous owner command has returned.
- * No SRTP mutex is held while the external caller waits for that owner. */
+ * No lifetime mutex is held while the external caller waits for that owner. */
 static int media_run_on_owner(turbo_media_context_t *ctx,
     turbo_dc_owner_operation_fn operation, void *context) {
   if (!ctx || media_work_enter(ctx) != 0) return -1;
@@ -177,21 +173,21 @@ static int media_run_on_owner(turbo_media_context_t *ctx,
 }
 
 /* External control owner only. No admitted callback may synchronously
- * retire its own context or track. cond_wait releases the SRTP mutex. */
+ * retire its own context or track. cond_wait releases the lifetime mutex. */
 static void media_work_quiesce(turbo_media_context_t *ctx, turbo_media_track_t *track) {
-  sync_mutex_lock(&ctx->srtp_mutex);
+  sync_mutex_lock(&ctx->work_mutex);
   ctx->work_paused = 1;
   if (track && atomic_load(&track->state) != TURBO_MEDIA_STATE_STOPPED)
     atomic_store(&track->state, TURBO_MEDIA_STATE_STOPPING);
   while (ctx->active_work)
-    sync_cond_wait(&ctx->work_drained, &ctx->srtp_mutex);
-  sync_mutex_unlock(&ctx->srtp_mutex);
+    sync_cond_wait(&ctx->work_drained, &ctx->work_mutex);
+  sync_mutex_unlock(&ctx->work_mutex);
 }
 
 static void media_work_resume(turbo_media_context_t *ctx) {
-  sync_mutex_lock(&ctx->srtp_mutex);
+  sync_mutex_lock(&ctx->work_mutex);
   ctx->work_paused = 0;
-  sync_mutex_unlock(&ctx->srtp_mutex);
+  sync_mutex_unlock(&ctx->work_mutex);
 }
 
 static void media_remove_track(turbo_media_track_t *track);
@@ -396,70 +392,9 @@ static void handle_rtcp_remb(turbo_media_context_t *ctx, const void *data, size_
 static int init_encoder(turbo_media_track_t *track);
 static int init_decoder(turbo_media_track_t *track);
 
-/* libsrtp contexts carry rollover and replay state. Keep both their state
- * transitions and their lifetime under the media context lock. */
-static int media_track_srtp_protect(turbo_media_track_t *track, uint8_t *packet,
-                                    size_t *len, size_t max_len) {
-  turbo_media_context_t *ctx;
-  int result;
-
-  if (!track || !track->ctx || !packet || !len) return -1;
-  ctx = track->ctx;
-  sync_mutex_lock(&ctx->srtp_mutex);
-  if (!track->srtp_send_session) {
-    sync_mutex_unlock(&ctx->srtp_mutex);
-    return -1;
-  }
-  result = turbo_srtp_protect(track->srtp_send_session, packet, len, max_len);
-  sync_mutex_unlock(&ctx->srtp_mutex);
-  return result;
-}
-
-static int media_track_srtp_unprotect(turbo_media_track_t *track, uint8_t *packet,
-                                      size_t *len) {
-  turbo_media_context_t *ctx;
-  int result;
-
-  if (!track || !track->ctx || !packet || !len) return -1;
-  ctx = track->ctx;
-  sync_mutex_lock(&ctx->srtp_mutex);
-  if (!track->srtp_recv_session) {
-    sync_mutex_unlock(&ctx->srtp_mutex);
-    return -1;
-  }
-  result = turbo_srtp_unprotect(track->srtp_recv_session, packet, len);
-  sync_mutex_unlock(&ctx->srtp_mutex);
-  return result;
-}
-
-static int media_srtcp_protect(turbo_media_context_t *ctx, uint8_t *packet, size_t *len,
-                               size_t max_len) {
-  int result;
-
-  if (!ctx || !packet || !len) return -1;
-  sync_mutex_lock(&ctx->srtp_mutex);
-  if (!ctx->rtcp_session) {
-    sync_mutex_unlock(&ctx->srtp_mutex);
-    return -1;
-  }
-  result = turbo_srtcp_protect(ctx->rtcp_session, packet, len, max_len);
-  sync_mutex_unlock(&ctx->srtp_mutex);
-  return result;
-}
-
-static int media_srtcp_unprotect(turbo_media_context_t *ctx, uint8_t *packet, size_t *len) {
-  int result;
-
-  if (!ctx || !packet || !len) return -1;
-  sync_mutex_lock(&ctx->srtp_mutex);
-  if (!ctx->rtcp_session) {
-    sync_mutex_unlock(&ctx->srtp_mutex);
-    return -1;
-  }
-  result = turbo_srtcp_unprotect(ctx->rtcp_session, packet, len);
-  sync_mutex_unlock(&ctx->srtp_mutex);
-  return result;
-}
+/* Rollover, replay, packet protection and SRTP installation all execute
+ * on the DataChannel owner. Use the canonical SRTP API directly; it
+ * rejects missing sessions, invalid buffers and authentication errors. */
 
 static int media_create_track_srtp_sessions(
     const turbo_media_track_t *track, uint16_t profile, int is_dtls_client,
@@ -493,40 +428,16 @@ static int media_create_track_srtp_sessions(
 /* A track added after DTLS connected must join the established SRTP epoch
  * without resetting rollover/replay state on existing tracks. */
 static int media_setup_new_track_srtp_if_ready(turbo_media_track_t *track) {
-  turbo_media_context_t *ctx;
+  turbo_media_context_t *ctx = track->ctx;
+  if (!ctx->rtcp_session) return 0;
+
   srtp_keying_material_t material;
-  srtp_session_t *send_session = NULL;
-  srtp_session_t *recv_session = NULL;
-  uint16_t profile;
-  int is_dtls_client;
-  int srtp_ready;
+  const uint16_t profile = turbo_dc_peer_get_srtp_keys(ctx->peer, &material);
+  if (profile == 0) return -1;
+  const int is_dtls_client = !turbo_dc_peer_is_dtls_server(ctx->peer);
 
-  if (!track || !track->ctx) return -1;
-  ctx = track->ctx;
-  sync_mutex_lock(&ctx->srtp_mutex);
-  srtp_ready = ctx->rtcp_session != NULL;
-  sync_mutex_unlock(&ctx->srtp_mutex);
-  if (!srtp_ready) return 0;
-
-  profile = turbo_dc_peer_get_srtp_keys(ctx->peer, &material);
-  is_dtls_client = turbo_dc_peer_is_dtls_server(ctx->peer) ? 0 : 1;
-  if (profile == 0 ||
-      media_create_track_srtp_sessions(track, profile, is_dtls_client, &material,
-                                       &send_session, &recv_session) != 0) {
-    return -1;
-  }
-
-  sync_mutex_lock(&ctx->srtp_mutex);
-  if (!ctx->rtcp_session) {
-    sync_mutex_unlock(&ctx->srtp_mutex);
-    if (send_session) srtp_session_destroy(send_session);
-    if (recv_session) srtp_session_destroy(recv_session);
-    return -1;
-  }
-  track->srtp_send_session = send_session;
-  track->srtp_recv_session = recv_session;
-  sync_mutex_unlock(&ctx->srtp_mutex);
-  return 0;
+  return media_create_track_srtp_sessions(track, profile, is_dtls_client,
+      &material, &track->srtp_send_session, &track->srtp_recv_session);
 }
 
 static void on_transport_data(void *user_data, const uint8_t *data, size_t len) {
@@ -560,21 +471,20 @@ turbo_media_context_t *turbo_media_create(turbo_dc_peer_t *peer, void *user_data
   ctx->peer = peer;
   ctx->user_data = user_data;
   ctx->rtcp_interval_ms = 5000; /* Default 5 second RTCP interval */
-  sync_mutex_init(&ctx->srtp_mutex);
+  sync_mutex_init(&ctx->work_mutex);
   sync_cond_init(&ctx->work_drained);
-  ctx->srtp_mutex_initialized = 1;
 
   /* Initialize SRTP library */
   if (srtp_lib_init() != 0) {
     sync_cond_destroy(&ctx->work_drained);
-    sync_mutex_destroy(&ctx->srtp_mutex);
+    sync_mutex_destroy(&ctx->work_mutex);
     free(ctx);
     return NULL;
   }
 
   if (turbo_dc_peer_set_transport_data_handler(peer, on_transport_data, ctx) != 0) {
     sync_cond_destroy(&ctx->work_drained);
-    sync_mutex_destroy(&ctx->srtp_mutex);
+    sync_mutex_destroy(&ctx->work_mutex);
     free(ctx);
     return NULL;
   }
@@ -596,17 +506,9 @@ void turbo_media_destroy(turbo_media_context_t *ctx) {
   while (ctx->track_count > 0)
     media_remove_track(ctx->tracks[ctx->track_count - 1]);
 
-  sync_mutex_lock(&ctx->srtp_mutex);
-  if (ctx->rtcp_session) {
-    srtp_session_destroy(ctx->rtcp_session);
-    ctx->rtcp_session = NULL;
-  }
-  sync_mutex_unlock(&ctx->srtp_mutex);
-
-  if (ctx->srtp_mutex_initialized) {
-    sync_cond_destroy(&ctx->work_drained);
-    sync_mutex_destroy(&ctx->srtp_mutex);
-  }
+  srtp_session_destroy(ctx->rtcp_session);
+  sync_cond_destroy(&ctx->work_drained);
+  sync_mutex_destroy(&ctx->work_mutex);
   free(ctx);
 }
 
@@ -643,8 +545,7 @@ static int media_setup_srtp(turbo_media_context_t *ctx) {
       goto fail;
   }
 
-  sync_mutex_lock(&ctx->srtp_mutex);
-  if (ctx->rtcp_session) srtp_session_destroy(ctx->rtcp_session);
+  srtp_session_destroy(ctx->rtcp_session);
   ctx->rtcp_session = new_rtcp;
   new_rtcp = NULL;
   for (int i = 0; i < ctx->track_count; i++) {
@@ -658,7 +559,6 @@ static int media_setup_srtp(turbo_media_context_t *ctx) {
     new_send[i] = NULL;
     new_recv[i] = NULL;
   }
-  sync_mutex_unlock(&ctx->srtp_mutex);
 
   return 0;
 
@@ -879,7 +779,7 @@ static void send_rtcp_reports(turbo_media_context_t *ctx, uint64_t now) {
     size_t len = rtcp_compound_finish(&rtcp);
     if (len > 0) {
       /* Protect and send */
-      if (media_srtcp_protect(ctx, buf, &len, sizeof(buf)) < 0) continue;
+      if (turbo_srtcp_protect(ctx->rtcp_session, buf, &len, sizeof(buf)) != 0) continue;
       if (track->direction & TURBO_MEDIA_DIRECTION_SENDONLY)
         rtp_session_record_sent_sr(track->rtp_session, &sr, get_time_ms());
       turbo_dc_peer_send_transport_data(ctx->peer, buf, len);
@@ -1015,7 +915,7 @@ static void send_nack_for_track(turbo_media_track_t *track, turbo_media_context_
    * gaps, including disjoint PID/BLP blocks and sequence wrap. */
   if (nack_build_rtcp(our_ssrc, remote_ssrc, missing, missing_count,
         nack_buf, &nack_len) != 0 ||
-      media_srtcp_protect(ctx, nack_buf, &nack_len, sizeof(nack_buf)) < 0)
+      turbo_srtcp_protect(ctx->rtcp_session, nack_buf, &nack_len, sizeof(nack_buf)) != 0)
     return;
   jitter_buffer_record_nack(track->jitter, missing, missing_count, now, repair_ms);
   turbo_dc_peer_send_transport_data(ctx->peer, nack_buf, nack_len);
@@ -1039,7 +939,7 @@ static int media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size
     {
       size_t srtcp_len = len;
       memcpy(packet_buf, data, len);
-      if (media_srtcp_unprotect(ctx, packet_buf, &srtcp_len) == 0) {
+      if (turbo_srtcp_unprotect(ctx->rtcp_session, packet_buf, &srtcp_len) == 0) {
 #if defined(_WIN32) && (defined(_MSC_VER) || defined(__clang__))
         /* Windows can raise SEH here when a bad or racing control packet
          * reaches the RTCP dispatcher. Treat it as a dropped feedback
@@ -1106,7 +1006,7 @@ static int media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size
   {
     size_t srtp_len = len;
     memcpy(packet_buf, data, len);
-    if (media_track_srtp_unprotect(track, packet_buf, &srtp_len) != 0) {
+    if (turbo_srtp_unprotect(track->srtp_recv_session, packet_buf, &srtp_len) != 0) {
       track->stats.packets_lost++;
       return -1;
     }
@@ -1800,23 +1700,14 @@ static void media_remove_track(turbo_media_track_t *track) {
 
 /* Shared release for unpublished tracks and stopped, detached live tracks. */
 void turbo_media_discard_prepared_track(turbo_media_track_t *track) {
-  turbo_media_context_t *ctx = track->ctx;
   if (track->rtp_session) {
     rtp_session_destroy(track->rtp_session);
   }
   if (track->jitter) {
     jitter_buffer_destroy(track->jitter);
   }
-  sync_mutex_lock(&ctx->srtp_mutex);
-  if (track->srtp_send_session) {
-    srtp_session_destroy(track->srtp_send_session);
-    track->srtp_send_session = NULL;
-  }
-  if (track->srtp_recv_session) {
-    srtp_session_destroy(track->srtp_recv_session);
-    track->srtp_recv_session = NULL;
-  }
-  sync_mutex_unlock(&ctx->srtp_mutex);
+  srtp_session_destroy(track->srtp_send_session);
+  srtp_session_destroy(track->srtp_recv_session);
   if (track->twcc_tracker) {
     twcc_tracker_destroy(track->twcc_tracker);
   }
@@ -2446,11 +2337,9 @@ static int media_send_frame(turbo_media_track_t *track, const uint8_t *data, siz
 
     {
       size_t srtp_len = (size_t)rtp_len;
-      int protect_result = media_track_srtp_protect(track, rtp_buf, &srtp_len, sizeof(rtp_buf));
-      if (protect_result < 0) return -1;
-      if (protect_result == 0) {
-        rtp_len = (int)srtp_len;
-      }
+      if (turbo_srtp_protect(track->srtp_send_session, rtp_buf, &srtp_len, sizeof(rtp_buf)) != 0)
+        return -1;
+      rtp_len = (int)srtp_len;
     }
 
     if (track->history) {
@@ -2547,13 +2436,9 @@ static int media_send_rtp_packet(turbo_media_track_t *track, const uint8_t *pack
 
   {
     size_t srtp_len = (size_t)rtp_len;
-    int protect_result = media_track_srtp_protect(track, rtp_buf, &srtp_len, sizeof(rtp_buf));
-    if (protect_result < 0) {
+    if (turbo_srtp_protect(track->srtp_send_session, rtp_buf, &srtp_len, sizeof(rtp_buf)) != 0)
       return -1;
-    }
-    if (protect_result == 0) {
-      rtp_len = (int)srtp_len;
-    }
+    rtp_len = (int)srtp_len;
   }
 
   if (track->history) {
@@ -2616,7 +2501,7 @@ static void media_request_keyframe(turbo_media_track_t *track) {
       size_t len = rtcp_compound_finish(&rtcp);
 
       /* Protect and send */
-      if (media_srtcp_protect(track->ctx, buf, &len, sizeof(buf)) < 0) return;
+      if (turbo_srtcp_protect(track->ctx->rtcp_session, buf, &len, sizeof(buf)) != 0) return;
       turbo_dc_peer_send_transport_data(track->ctx->peer, buf, len);
     }
   } else {
@@ -2915,15 +2800,12 @@ static void send_twcc_feedback(turbo_media_context_t *ctx, uint64_t now) {
         /* WebRTC media feedback must never leave the process without SRTCP. */
         {
           size_t srtcp_len = len;
-          int protect_result = media_srtcp_protect(ctx, buf, &srtcp_len, sizeof(buf));
-          if (protect_result < 0) {
+          if (turbo_srtcp_protect(ctx->rtcp_session, buf, &srtcp_len, sizeof(buf)) != 0) {
             track->last_twcc_feedback_time = now;
             free(twcc);
             continue;
           }
-          if (protect_result == 0) {
-            len = srtcp_len;
-          }
+          len = srtcp_len;
         }
 
         /* Send over ICE transport */
