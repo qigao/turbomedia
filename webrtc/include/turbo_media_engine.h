@@ -458,7 +458,9 @@ TURBO_MEDIA_API int turbo_media_track_start(turbo_media_track_t *track);
  * Once all work has drained, the external control owner has exclusive
  * access to release codecs and join the capture producer. STOPPED callbacks
  * run there while admission remains closed. The stopped track stays
- * registered; other tracks resume admission.
+ * registered with its SSRC and SRTP state retained, but no RTP reception,
+ * RTCP track callbacks, feedback processing or retransmission until Start.
+ * Other tracks resume admission.
  */
 TURBO_MEDIA_API void turbo_media_track_stop(turbo_media_track_t *track);
 

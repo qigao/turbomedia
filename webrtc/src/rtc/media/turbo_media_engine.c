@@ -727,7 +727,8 @@ static void send_rtcp_reports(turbo_media_context_t *ctx, uint64_t now) {
       int block_count = 0;
       for (int j = 0; j < ctx->track_count && block_count < 31; j++) {
         turbo_media_track_t *recv_track = ctx->tracks[j];
-        if (recv_track->direction & TURBO_MEDIA_DIRECTION_RECVONLY) {
+        if (atomic_load(&recv_track->state) == TURBO_MEDIA_STATE_ACTIVE &&
+            (recv_track->direction & TURBO_MEDIA_DIRECTION_RECVONLY)) {
           if (rtp_session_get_remote_ssrc(recv_track->rtp_session) != 0) {
             rtp_session_build_rr_block(recv_track->rtp_session, 0, &blocks[block_count++]);
           }
@@ -741,7 +742,8 @@ static void send_rtcp_reports(turbo_media_context_t *ctx, uint64_t now) {
       /* But avoid duplicate RRs if we already sent them with an SR above */
       int already_reported = 0;
       for (int j = 0; j < ctx->track_count; j++) {
-        if (ctx->tracks[j]->direction & TURBO_MEDIA_DIRECTION_SENDONLY) {
+        if (atomic_load(&ctx->tracks[j]->state) == TURBO_MEDIA_STATE_ACTIVE &&
+            (ctx->tracks[j]->direction & TURBO_MEDIA_DIRECTION_SENDONLY)) {
           already_reported = 1;
           break;
         }
@@ -753,7 +755,8 @@ static void send_rtcp_reports(turbo_media_context_t *ctx, uint64_t now) {
       int block_count = 0;
       for (int j = 0; j < ctx->track_count && block_count < 31; j++) {
         turbo_media_track_t *recv_track = ctx->tracks[j];
-        if (recv_track->direction & TURBO_MEDIA_DIRECTION_RECVONLY) {
+        if (atomic_load(&recv_track->state) == TURBO_MEDIA_STATE_ACTIVE &&
+            (recv_track->direction & TURBO_MEDIA_DIRECTION_RECVONLY)) {
           if (rtp_session_get_remote_ssrc(recv_track->rtp_session) != 0) {
             rtp_session_build_rr_block(recv_track->rtp_session, 0, &blocks[block_count++]);
           }
@@ -981,7 +984,9 @@ static int media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size
     track = single_recv_track;
   }
 
-  if (!track) return -1;
+  /* Keep the negotiated SSRC binding even while stopped. Do not redirect
+   * its packets to another track, or consume the stopped track's replay state. */
+  if (!track || atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE) return -1;
 
   /* WebRTC media is accepted only after SRTP authentication succeeds. */
   {
@@ -1066,7 +1071,8 @@ int turbo_media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size_
 static void handle_rtcp_keyframe(turbo_media_context_t *ctx, uint32_t media_ssrc) {
   for (int i = 0; i < ctx->track_count; i++) {
     turbo_media_track_t *track = ctx->tracks[i];
-    if ((track->direction & TURBO_MEDIA_DIRECTION_SENDONLY) &&
+    if (atomic_load(&track->state) == TURBO_MEDIA_STATE_ACTIVE &&
+        (track->direction & TURBO_MEDIA_DIRECTION_SENDONLY) &&
         track->type == TURBO_RTC_MEDIA_TRACK_VIDEO &&
         rtp_session_get_ssrc(track->rtp_session) == media_ssrc) {
       if (track->encoder)
@@ -1109,7 +1115,8 @@ static void on_rtcp_packet(int type, const void *data, size_t len, void *user_da
      * name any of the negotiated receive SSRCs, not just the first. */
     for (int i = 0; i < ctx->track_count; ++i) {
       turbo_media_track_t *track = ctx->tracks[i];
-      if (!(track->direction & TURBO_MEDIA_DIRECTION_RECVONLY))
+      if (atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE ||
+          !(track->direction & TURBO_MEDIA_DIRECTION_RECVONLY))
         continue;
       const uint32_t remote_ssrc = rtp_session_get_remote_ssrc(track->rtp_session);
       uint32_t ssrc;
@@ -1163,7 +1170,8 @@ static void handle_rtcp_sr(turbo_media_context_t *ctx, const rtcp_sr_t *sr) {
   /* Find RECVONLY track by sender SSRC */
   for (int i = 0; i < ctx->track_count; i++) {
     turbo_media_track_t *track = ctx->tracks[i];
-    if (track->direction & TURBO_MEDIA_DIRECTION_RECVONLY) {
+    if (atomic_load(&track->state) == TURBO_MEDIA_STATE_ACTIVE &&
+        (track->direction & TURBO_MEDIA_DIRECTION_RECVONLY)) {
       const uint32_t remote_ssrc = rtp_session_get_remote_ssrc(track->rtp_session);
       if (remote_ssrc && remote_ssrc == sr->ssrc) {
         rtp_session_process_sr(track->rtp_session, sr);
@@ -1187,7 +1195,8 @@ static void handle_rtcp_rr(turbo_media_context_t *ctx, const rtcp_rr_block_t *bl
   /* Find SENDONLY track by source SSRC */
   for (int i = 0; i < ctx->track_count; i++) {
     turbo_media_track_t *track = ctx->tracks[i];
-    if (track->direction & TURBO_MEDIA_DIRECTION_SENDONLY) {
+    if (atomic_load(&track->state) == TURBO_MEDIA_STATE_ACTIVE &&
+        (track->direction & TURBO_MEDIA_DIRECTION_SENDONLY)) {
       if (rtp_session_get_ssrc(track->rtp_session) == block->ssrc) {
         rtp_session_process_rr(track->rtp_session, block, get_time_ms());
         break;
@@ -1229,8 +1238,9 @@ static void handle_rtcp_remb(turbo_media_context_t *ctx, const uint8_t *packet) 
     turbo_media_track_t *track = ctx->tracks[i];
     uint32_t track_ssrc;
 
-    if (!track || !(track->direction & TURBO_MEDIA_DIRECTION_SENDONLY) ||
-        track->type != TURBO_RTC_MEDIA_TRACK_VIDEO || !track->rtp_session) {
+    if (atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE ||
+        !(track->direction & TURBO_MEDIA_DIRECTION_SENDONLY) ||
+        track->type != TURBO_RTC_MEDIA_TRACK_VIDEO) {
       continue;
     }
 
@@ -1248,7 +1258,8 @@ static void handle_rtcp_remb(turbo_media_context_t *ctx, const uint8_t *packet) 
   if (!matched && num_ssrcs == 1 && read_u32(packet + ssrcs_offset) == 0) {
     for (int i = 0; i < ctx->track_count; i++) {
       turbo_media_track_t *track = ctx->tracks[i];
-      if (track->direction & TURBO_MEDIA_DIRECTION_SENDONLY &&
+      if (atomic_load(&track->state) == TURBO_MEDIA_STATE_ACTIVE &&
+          (track->direction & TURBO_MEDIA_DIRECTION_SENDONLY) &&
           track->type == TURBO_RTC_MEDIA_TRACK_VIDEO) {
         apply_track_target_bitrate(track, bitrate);
       }
@@ -2651,7 +2662,8 @@ static void handle_rtcp_nack(turbo_media_context_t *ctx, const void *data, size_
     }
   }
 
-  if (!track || !track->history) return;
+  if (!track || atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE ||
+      !track->history) return;
 
   uint8_t rtp_buf[RTP_MAX_PACKET + SRTP_MAX_TRAILER_LEN];
   size_t rtp_len;
@@ -2675,7 +2687,8 @@ static void handle_rtcp_twcc(turbo_media_context_t *ctx, const rtcp_twcc_t *twcc
   /* Find track by media SSRC */
   for (int i = 0; i < ctx->track_count; i++) {
     turbo_media_track_t *track = ctx->tracks[i];
-    if (!track || !track->twcc_tracker) continue;
+    if (atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE ||
+        !track->twcc_tracker) continue;
 
     if ((track->direction & TURBO_MEDIA_DIRECTION_SENDONLY) &&
         rtp_session_get_ssrc(track->rtp_session) == twcc->media_ssrc) {
@@ -2700,7 +2713,8 @@ static void send_twcc_feedback(turbo_media_context_t *ctx, uint64_t now) {
 
   for (int i = 0; i < ctx->track_count; i++) {
     turbo_media_track_t *track = ctx->tracks[i];
-    if (!track || !track->twcc_receiver) continue;
+    if (atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE ||
+        !track->twcc_receiver) continue;
 
     /* Check if it's time to send feedback (every 100ms) */
     if (now - track->last_twcc_feedback_time < 100) continue;

@@ -1329,7 +1329,8 @@ static void rtc_restart_reentrant_cname(turbo_media_track_t *track, uint32_t ssr
  * outside the sender's live RTP/SRTCP stream to avoid its replay index. */
 static int rtc_qualify_authenticated_rtcp(turbo_peer_connection_t *sender,
     turbo_media_context_t *receiver, turbo_media_track_t *recv,
-    rtc_restart_pcm_t *capture, uint32_t live_ssrc) {
+    rtc_restart_pcm_t *capture, uint32_t live_ssrc,
+    const rtc_whep_datagram_t *fresh_rtp) {
     turbo_dc_peer_t *dc = turbo_peer_connection_get_dc_peer(sender);
     srtp_keying_material_t keys;
     const uint16_t profile = turbo_dc_peer_get_srtp_keys(dc, &keys);
@@ -1428,6 +1429,60 @@ static int rtc_qualify_authenticated_rtcp(turbo_peer_connection_t *sender,
         capture->nested_result != -1 || capture->error ||
         turbo_media_feed_data(receiver, nested, nested_len) != 0 ||
         turbo_media_feed_data(receiver, nested, nested_len) != -1)
+        goto done;
+
+    /* A stopped track keeps its binding and SRTP session, not media
+     * admission. The same previously unseen protected RTP must work
+     * after explicit restart, proving Stop did not consume replay state. */
+    turbo_media_track_on_frame(recv, NULL);
+    turbo_media_track_stop(recv);
+    turbo_media_stats_t before = {0}, after = {0};
+    turbo_media_track_get_stats(recv, &before);
+    if (turbo_media_track_get_state(recv) != TURBO_MEDIA_STATE_STOPPED ||
+        turbo_media_get_track(receiver, 0) != recv ||
+        turbo_media_feed_data(receiver, fresh_rtp->bytes, fresh_rtp->len) != -1 ||
+        capture->received != 3u)
+        goto done;
+    turbo_media_track_get_stats(recv, &after);
+    if (before.packets_recv != after.packets_recv ||
+        before.bytes_recv != after.bytes_recv ||
+        before.packets_lost != after.packets_lost)
+        goto done;
+
+    /* Reuse the real CNAME callback: stopped SDES must have no callback,
+     * while a fresh report after restart must be delivered exactly once. */
+    capture->nested_rtcp = nested;
+    capture->nested_rtcp_len = nested_len;
+    capture->cname_calls = 0;
+    turbo_media_track_on_cname(recv, rtc_restart_reentrant_cname);
+    int lifecycle_ok = 1;
+    for (unsigned phase = 0; phase < 2u; ++phase) {
+        memcpy(packet, plain, sizeof(plain));
+        packet[0] = 0x80u;
+        packet[1] = 201u;
+        if (rtcp_sdes_write_cname(packet + sizeof(plain),
+            sizeof(packet) - sizeof(plain), live_ssrc,
+            probe_name, sizeof(probe_name) - 1u) != sdes_len) {
+            lifecycle_ok = 0;
+            break;
+        }
+        len = sizeof(plain) + (size_t)sdes_len;
+        if ((phase && turbo_media_track_start(recv) != 0) ||
+            turbo_srtcp_protect(out, packet, &len, sizeof(packet)) != 0 ||
+            turbo_media_feed_data(receiver, packet, len) != 0 ||
+            capture->cname_calls != phase || capture->error) {
+            lifecycle_ok = 0;
+            break;
+        }
+    }
+    turbo_media_track_on_cname(recv, NULL);
+    capture->nested_rtcp = NULL;
+    capture->nested_rtcp_len = 0;
+    if (!lifecycle_ok ||
+        turbo_media_track_get_state(recv) != TURBO_MEDIA_STATE_ACTIVE ||
+        turbo_media_feed_data(receiver, fresh_rtp->bytes, fresh_rtp->len) != 0 ||
+        capture->received != 4u || capture->error ||
+        turbo_media_feed_data(receiver, fresh_rtp->bytes, fresh_rtp->len) != -1)
         goto done;
     result = 0;
 done:
@@ -1631,8 +1686,33 @@ static int rtc_native_qualify_restart(void) {
             turbo_media_feed_data(ctx, original[1]->bytes, original[1]->len) != -1 ||
             pcm.received != 3u || pcm.error)
             goto done;
-        stage = "authenticated RTCP structure and replay rejection";
-        if (rtc_qualify_authenticated_rtcp(sender, ctx, recv, &pcm, ssrc) != 0)
+        stage = "capture fresh protected RTP for stop/restart";
+        const uint32_t fresh_ts = pcm.timestamps[2] + 960u;
+        const uint8_t fresh_packet[] = {0x80u, 0xefu, 0u, 4u,
+            (uint8_t)(fresh_ts >> 24u), (uint8_t)(fresh_ts >> 16u),
+            (uint8_t)(fresh_ts >> 8u), (uint8_t)fresh_ts,
+            1u, 2u, 3u, 4u, 0xf8u, 0xffu, 0xfeu};
+        if (turbo_media_track_send_rtp_packet(send, fresh_packet, sizeof(fresh_packet), NULL) != 0)
+            goto done;
+        const rtc_whep_datagram_t *fresh = NULL;
+        deadline = monotonic_ms() + 3000u;
+        do {
+            turbo_peer_connection_poll(sender);
+            if (atomic_load_explicit(&wire.overflow, memory_order_acquire)) goto done;
+            while (consumed < atomic_load_explicit(&wire.published, memory_order_acquire)) {
+                const rtc_whep_datagram_t *pkt = &wire.packets[consumed++];
+                if (pkt->len < 12u || (pkt->bytes[1] & 0x7fu) != 111u ||
+                    (pkt->bytes[1] >= 192u && pkt->bytes[1] <= 223u)) continue;
+                const uint32_t ts = ((uint32_t)pkt->bytes[4] << 24u) |
+                    ((uint32_t)pkt->bytes[5] << 16u) |
+                    ((uint32_t)pkt->bytes[6] << 8u) | pkt->bytes[7];
+                if (ts == fresh_ts) { fresh = pkt; break; }
+            }
+            if (fresh) break;
+            sleep_ms(1);
+        } while (monotonic_ms() < deadline);
+        stage = "authenticated RTCP and stopped receive/restart";
+        if (!fresh || rtc_qualify_authenticated_rtcp(sender, ctx, recv, &pcm, ssrc, fresh) != 0)
             goto done;
         stage = "admitted SRTP send drains before track retirement";
         result = rtc_qualify_send_retirement(sender, send);
