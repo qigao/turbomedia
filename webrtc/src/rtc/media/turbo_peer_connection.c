@@ -2024,9 +2024,6 @@ int turbo_peer_connection_poll(turbo_peer_connection_t *pc) {
         return -1;
 
     maybe_start_dtls(pc);
-    if (pc->dc_peer) {
-        turbo_dc_peer_poll(pc->dc_peer);
-    }
     if (pc->media_ctx) {
         turbo_media_handle_timers(pc->media_ctx);
     }

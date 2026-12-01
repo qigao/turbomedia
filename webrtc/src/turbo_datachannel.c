@@ -877,7 +877,7 @@ static void dc_start_transport_task(void *arg1, void *arg2) {
     }
 }
 
-static void dc_poll_direct_peer(turbo_dc_peer_t *peer) {
+static void dc_peer_progress_owner(turbo_dc_peer_t *peer) {
     size_t events = 0;
     int destroying;
     if (!peer) return;
@@ -906,6 +906,30 @@ static void dc_poll_direct_peer(turbo_dc_peer_t *peer) {
         (void)cnet_datagram_poll(&peer->datagram, 0u, &events);
 }
 
+/* With the context registry locked, retain the next live peer. The lease
+ * prevents external retirement/unlink while that peer is being processed. */
+static turbo_dc_peer_t *dc_progress_next_locked(turbo_dc_peer_t *peer) {
+    while (peer && dc_peer_acquire(peer) != 0)
+        peer = peer->next_in_context;
+    return peer;
+}
+
+static void dc_context_progress_owner(turbo_dc_context_t *ctx) {
+    sync_mutex_lock(&ctx->peer_mutex);
+    turbo_dc_peer_t *peer = dc_progress_next_locked(ctx->peers_head);
+    sync_mutex_unlock(&ctx->peer_mutex);
+    while (peer) {
+        /* Never hold the registry lock across protocol/application code.
+         * A callback may create or retire another peer in this context. */
+        dc_peer_progress_owner(peer);
+        sync_mutex_lock(&ctx->peer_mutex);
+        turbo_dc_peer_t *next = dc_progress_next_locked(peer->next_in_context);
+        dc_peer_release(peer);
+        sync_mutex_unlock(&ctx->peer_mutex);
+        peer = next;
+    }
+}
+
 static void dc_transport_thread_main(void *arg) {
     turbo_dc_context_t *ctx = (turbo_dc_context_t *)arg;
     if (!ctx) return;
@@ -914,11 +938,11 @@ static void dc_transport_thread_main(void *arg) {
         dc_transport_task_fn command = NULL;
         void *arg1 = NULL;
         void *arg2 = NULL;
-        turbo_dc_peer_t *peer;
 
         dc_reap_deferred_peers(ctx);
         sync_mutex_lock(&ctx->transport_mutex);
-        if (!ctx->transport_stop_requested && !ctx->transport_command_pending) {
+        if (!ctx->transport_stop_requested &&
+            (!ctx->transport_command_pending || ctx->transport_command_done)) {
             (void)sync_cond_timedwait(&ctx->transport_cond, &ctx->transport_mutex,
                                        DC_CNET_POLL_INTERVAL_NS);
         }
@@ -939,13 +963,12 @@ static void dc_transport_thread_main(void *arg) {
             ctx->transport_command_done = 1;
             sync_cond_broadcast(&ctx->transport_cond);
             sync_mutex_unlock(&ctx->transport_mutex);
-            continue;
         }
 
-        sync_mutex_lock(&ctx->peer_mutex);
-        for (peer = ctx->peers_head; peer; peer = peer->next_in_context)
-            dc_poll_direct_peer(peer);
-        sync_mutex_unlock(&ctx->peer_mutex);
+        /* A completed command must never skip the bounded progress pass.
+         * Even continuous synchronous callers cannot starve native I/O or
+         * queued SCTP notifications. */
+        dc_context_progress_owner(ctx);
     }
     g_dc_transport_owner = NULL;
 }
@@ -1721,9 +1744,8 @@ static void dc_external_handshake_task(void *arg1, void *arg2) {
 }
 
 static void dc_peer_poll_task(void *arg1, void *arg2) {
-    turbo_dc_peer_t *peer = (turbo_dc_peer_t *)arg1;
     (void)arg2;
-    if (peer && peer->sctp.socket) sctp_poll_status(peer, "peer-poll");
+    dc_peer_progress_owner((turbo_dc_peer_t *)arg1);
 }
 
 int turbo_dc_peer_set_ice_agent(turbo_dc_peer_t *peer, struct salts_ice_agent_s *ice_agent) {
@@ -1784,13 +1806,15 @@ int turbo_dc_peer_connect(turbo_dc_peer_t *peer) {
     return status;
 }
 
-void turbo_dc_peer_poll(turbo_dc_peer_t *peer) {
-    if (!peer || dc_peer_acquire(peer) != 0) {
-        return;
-    }
+int turbo_dc_peer_poll(turbo_dc_peer_t *peer) {
+    /* Explicit progress is an external control operation, never recursive
+     * from a DataChannel owner that may still be executing callbacks. */
+    if (!peer || g_dc_transport_owner || dc_peer_acquire(peer) != 0)
+        return -1;
 
-    (void)dc_peer_post_owner_sync(peer, dc_peer_poll_task, peer, NULL);
+    const int status = dc_peer_post_owner_sync(peer, dc_peer_poll_task, peer, NULL);
     dc_peer_release(peer);
+    return status == SALTS_OK ? 0 : -1;
 }
 
 typedef struct dc_peer_state_query_s {

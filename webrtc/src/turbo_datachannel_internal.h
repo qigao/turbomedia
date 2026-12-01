@@ -108,7 +108,6 @@ typedef struct {
 typedef struct {
     struct socket *socket;
     void *address; /* Unique AF_CONN identity; publication under operation_mutex. */
-    int connected;
     int reassembly_blocked;
     /* One bounded native-callback handoff; operation_mutex protects publication. */
     struct sctp_callback_record_s *callback_head;
@@ -328,7 +327,6 @@ void sctp_session_close(turbo_dc_peer_t *peer);
 void sctp_session_cleanup(turbo_dc_peer_t *peer);
 int sctp_start_association(turbo_dc_peer_t *peer);
 int sctp_reset_channel_stream(turbo_dc_peer_t *peer, uint16_t stream_id);
-void sctp_poll_status(turbo_dc_peer_t *peer, const char *reason);
 
 /* SCTP callbacks (called by usrsctp) */
 int sctp_outbound_packet_cb(void *addr, void *data, size_t length, uint8_t tos, uint8_t set_df);

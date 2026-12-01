@@ -107,7 +107,6 @@ static int deliver(turbo_dc_peer_t *peer) {
 #else
     if (peer->sctp.address) {
         usrsctp_conninput(peer->sctp.address, flow->application, flow->application_size, 0);
-        sctp_poll_status(peer, "post-conninput");
     }
 #endif
     dc_secure_clear(flow->application, flow->application_size);

@@ -1747,12 +1747,12 @@ static void test_outgoing_dcep_and_prinfo_use_full_policy(void) {
 /* Exercise the actual native callback admission entry points with the
  * retained opaque address, never a freed Peer pointer. A stale token must
  * reject both callbacks, including a state-changing association event. */
-static void submit_sctp_comm_up(void *identity) {
+static void submit_sctp_assoc_change(void *identity, uint16_t state) {
   struct sctp_assoc_change *notification = calloc(1, sizeof(*notification));
   assert(notification);
   notification->sac_type = SCTP_ASSOC_CHANGE;
   notification->sac_length = sizeof(*notification);
-  notification->sac_state = SCTP_COMM_UP;
+  notification->sac_state = state;
   union sctp_sockstore address = {0};
   struct sctp_rcvinfo info = {0};
   assert(sctp_inbound_packet_cb(NULL, address, notification, sizeof(*notification),
@@ -1763,7 +1763,7 @@ static void assert_retired_sctp_identity(void *identity) {
   uint8_t wire[12] = {0};
   assert(identity);
   assert(sctp_outbound_packet_cb(identity, wire, sizeof(wire), 0, 0) == -1);
-  submit_sctp_comm_up(identity);
+  submit_sctp_assoc_change(identity, SCTP_COMM_UP);
 }
 
 static void close_on_assoc_up(turbo_dc_peer_t *peer, turbo_dc_state_t previous,
@@ -1771,20 +1771,27 @@ static void close_on_assoc_up(turbo_dc_peer_t *peer, turbo_dc_state_t previous,
   (void)previous;
   (void)context;
   assert(turbo_dc_peer_is_on_owner(peer));
-  if (state == TURBO_DC_STATE_CONNECTED)
+  if (state == TURBO_DC_STATE_CONNECTED) {
+    assert(turbo_dc_peer_poll(peer) == -1);
+    /* The context list must not be locked while publishing a callback.
+     * Creation/retirement of a different peer in this context is real
+     * registry work, not a synthetic lock probe. */
+    turbo_dc_peer_t *other = turbo_dc_peer_create(peer->ctx, NULL, 0u, NULL);
+    assert(other);
+    turbo_dc_peer_destroy(other);
     turbo_dc_peer_close(peer);
+  }
 }
 
-static void deliver_close_notification(void *arg1, void *arg2) {
+static void queue_assoc_notification(void *arg1, void *arg2) {
   turbo_dc_peer_t *peer = arg1;
-  (void)arg2;
+  const uint16_t state = *(const uint16_t *)arg2;
   assert(peer->state == TURBO_DC_STATE_NEW && peer->sctp.socket);
-  submit_sctp_comm_up(peer->sctp.address);
-  /* A same-owner native notification must not close its socket inline. */
+  submit_sctp_assoc_change(peer->sctp.address, state);
+  /* No native notification changes state inline, even on the owner. */
   assert(peer->state == TURBO_DC_STATE_NEW && peer->sctp.socket);
-  sctp_owner_drain_callbacks(peer);
-  assert(peer->state == TURBO_DC_STATE_CLOSED && !peer->sctp.socket &&
-         !peer->sctp.address);
+  /* Deliberately do not drain here. The automatic progress pass must
+   * publish this notification before executing the next owner command. */
 }
 
 static void test_sctp_callback_retains_closed_channel(void) {
@@ -1863,8 +1870,21 @@ static void test_sctp_callback_retains_closed_channel(void) {
   assert(turbo_dc_peer_get_state(next) == TURBO_DC_STATE_NEW);
   void *next_identity = next->sctp.address;
   turbo_dc_peer_on_state(next, close_on_assoc_up);
-  assert(dc_peer_post_owner_sync(next, deliver_close_notification, next, NULL) == SALTS_OK);
+  uint16_t state = SCTP_COMM_UP;
+  assert(dc_peer_post_owner_sync(next, queue_assoc_notification, next, &state) == SALTS_OK);
+  /* Back-to-back commands, no manual timer or callback queue pump. */
+  assert(turbo_dc_peer_get_state(next) == TURBO_DC_STATE_CLOSED);
   assert_retired_sctp_identity(next_identity);
+  turbo_dc_peer_destroy(next);
+
+  /* Native terminal notifications must not leave a falsely connected peer
+   * or require an application-side status poll to notice failure. */
+  next = turbo_dc_peer_create(ctx, NULL, 0u, NULL);
+  assert(next);
+  state = SCTP_CANT_STR_ASSOC;
+  assert(dc_peer_post_owner_sync(next, queue_assoc_notification, next, &state) == SALTS_OK);
+  assert(turbo_dc_peer_get_state(next) == TURBO_DC_STATE_FAILED);
+  assert(turbo_dc_peer_get_error(next).code == TURBO_DC_ERROR_SCTP_CONNECT);
   turbo_dc_peer_destroy(next);
   turbo_dc_context_destroy(ctx);
   sync_cond_destroy(&probe.changed);
