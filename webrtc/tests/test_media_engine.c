@@ -4,6 +4,8 @@
 #include "turbo_peer_connection.h"
 #include "turbo_rtp.h"
 #include <threads/threads.h>
+#include <core/clock.h>
+#include <stdatomic.h>
 
 enum {
   TEST_TOO_MANY_ICE_SERVERS = 5,
@@ -88,6 +90,105 @@ static void count_transport_send(void *transport, const void *data, size_t len) 
   (*send_count)++;
 }
 
+/* An executing DataChannel command must observe the pre-publication
+ * registry and metadata even while a control caller is trying to change them. */
+typedef struct {
+  turbo_dc_peer_t *peer;
+  turbo_media_context_t *media;
+  turbo_media_track_t *first;
+  const turbo_media_track_config_t *config;
+  turbo_media_track_t *added;
+  atomic_int owner_entered;
+  atomic_int release_owner;
+  atomic_int control_entered;
+  atomic_int control_done;
+  int owner_result;
+  int observed_count;
+  uint8_t observed_payload;
+  uint32_t observed_ssrc;
+  int original_payload;
+} media_registry_owner_test_t;
+
+static int observe_blocked_registry(void *context) {
+  media_registry_owner_test_t *test = context;
+  atomic_store_explicit(&test->owner_entered, 1, memory_order_release);
+  while (!atomic_load_explicit(&test->release_owner, memory_order_acquire))
+    sleep_ms(1);
+  test->observed_count = turbo_media_get_track_count(test->media);
+  test->observed_payload = turbo_media_track_get_payload_type(test->first);
+  test->observed_ssrc = turbo_media_track_get_remote_ssrc(test->first);
+  return 0;
+}
+
+static void run_blocked_registry_owner(void *context) {
+  media_registry_owner_test_t *test = context;
+  test->owner_result = turbo_dc_peer_run_on_owner(test->peer,
+      observe_blocked_registry, test);
+}
+
+static void update_registry_control(void *context) {
+  media_registry_owner_test_t *test = context;
+  atomic_store_explicit(&test->control_entered, 1, memory_order_release);
+  turbo_media_track_set_payload_type(test->first, 112);
+  turbo_media_track_set_remote_ssrc(test->first, UINT32_C(0x12345678));
+  turbo_media_track_set_transport_cc_ext_id(test->first, 5);
+  turbo_media_track_set_user_data(test->first, test->media);
+  test->added = turbo_media_add_track(test->media, test->config);
+  atomic_store_explicit(&test->control_done, 1, memory_order_release);
+}
+
+static int qualify_registry_owner(turbo_dc_peer_t *peer, turbo_media_context_t *media,
+    turbo_media_track_t *track, const turbo_media_track_config_t *config) {
+  media_registry_owner_test_t test = {
+    .peer = peer, .media = media, .first = track, .config = config,
+    .owner_result = -1, .original_payload = turbo_media_track_get_payload_type(track)
+  };
+  atomic_init(&test.owner_entered, 0);
+  atomic_init(&test.release_owner, 0);
+  atomic_init(&test.control_entered, 0);
+  atomic_init(&test.control_done, 0);
+  sync_thread_t owner_thread, control_thread;
+  if (sync_thread_create(&owner_thread, run_blocked_registry_owner, &test) != 0)
+    return -1;
+  int control_started = 0, held = 0, result = -1;
+  uint64_t deadline = monotonic_ms() + 3000u;
+  while (!atomic_load_explicit(&test.owner_entered, memory_order_acquire) &&
+      monotonic_ms() < deadline) sleep_ms(1);
+  if (!atomic_load_explicit(&test.owner_entered, memory_order_acquire)) goto done;
+  if (sync_thread_create(&control_thread, update_registry_control, &test) != 0)
+    goto done;
+  control_started = 1;
+  deadline = monotonic_ms() + 3000u;
+  while (!atomic_load_explicit(&test.control_entered, memory_order_acquire) &&
+      monotonic_ms() < deadline) sleep_ms(1);
+  if (!atomic_load_explicit(&test.control_entered, memory_order_acquire)) goto done;
+  deadline = monotonic_ms() + 30u;
+  while (!atomic_load_explicit(&test.control_done, memory_order_acquire) &&
+      monotonic_ms() < deadline) sleep_ms(1);
+  held = !atomic_load_explicit(&test.control_done, memory_order_acquire);
+done:
+  atomic_store_explicit(&test.release_owner, 1, memory_order_release);
+  sync_thread_join(&owner_thread);
+  sync_thread_destroy(&owner_thread);
+  if (control_started) {
+    sync_thread_join(&control_thread);
+    sync_thread_destroy(&control_thread);
+  }
+  if (held && test.owner_result == 0 && test.observed_count == 1 &&
+      test.observed_payload == test.original_payload && test.observed_ssrc == 0 &&
+      test.added && turbo_media_get_track_count(media) == 2 &&
+      turbo_media_get_track(media, 1) == test.added &&
+      turbo_media_track_get_payload_type(track) == 112 &&
+      turbo_media_track_get_remote_ssrc(track) == UINT32_C(0x12345678) &&
+      turbo_media_track_get_transport_cc_ext_id(track) == 5 &&
+      turbo_media_track_get_user_data(track) == media)
+    result = 0;
+  if (test.added) turbo_media_remove_track(test.added);
+  if (turbo_media_get_track_count(media) != 1 || turbo_media_get_track(media, 0) != track)
+    result = -1;
+  return result;
+}
+
 static void test_media_context_attach_tracks_and_detach(void) {
   turbo_dc_config_t dc_config = {
       .is_server = 0,
@@ -124,6 +225,7 @@ static void test_media_context_attach_tracks_and_detach(void) {
   check_true(turbo_media_get_track(media, 0) == track);
   check_equal((int)(turbo_media_track_get_type(track)), (int)(TURBO_RTC_MEDIA_TRACK_AUDIO));
   check_equal((int)(turbo_media_setup_srtp(media)), (int)(-1));
+  check_equal(qualify_registry_owner(peer, media, track, &track_config), 0);
 
   turbo_media_destroy(media);
   turbo_dc_peer_destroy(peer);

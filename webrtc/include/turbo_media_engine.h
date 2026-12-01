@@ -291,7 +291,8 @@ TURBO_MEDIA_API int turbo_media_handle_timers(turbo_media_context_t *ctx);
 TURBO_MEDIA_API int turbo_media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size_t len);
 
 /**
- * Get the number of tracks currently attached to a media context.
+ * Synchronous registry count on the media owner. Returns -1 when a live
+ * context cannot admit the query, or zero for a NULL context.
  */
 TURBO_MEDIA_API int turbo_media_get_track_count(turbo_media_context_t *ctx);
 
@@ -300,7 +301,8 @@ TURBO_MEDIA_API int turbo_media_get_track_count(turbo_media_context_t *ctx);
 TURBO_MEDIA_API const char *turbo_media_get_cname(const turbo_media_context_t *ctx);
 
 /**
- * Get a track by index from a media context.
+ * Get a borrowed track by index on the media owner. The external control
+ * owner keeps registry lifetime stable while the handle is used.
  */
 TURBO_MEDIA_API turbo_media_track_t *turbo_media_get_track(turbo_media_context_t *ctx, int index);
 
@@ -309,7 +311,8 @@ TURBO_MEDIA_API turbo_media_track_t *turbo_media_get_track(turbo_media_context_t
  * ============================================================================= */
 
 /**
- * Add media track
+ * Add media track on the media owner, including allocation and SRTP readiness.
+ * The external control owner serializes additions, negotiation and retirement.
  *
  * @param ctx       Media context
  * @param config    Track configuration
@@ -391,7 +394,10 @@ TURBO_MEDIA_API int turbo_media_track_detach_voice_fingerprint(
     turbo_media_track_t *track, turbo_fingerprint_extractor_t *extractor);
 
 /**
- * Set frame callback for received frames
+ * Set frame callback for received frames. Callback/user-data registration
+ * and mutable RTP metadata access use synchronous owner dispatch. Serialize
+ * control changes with retirement; do not hold application locks needed by
+ * owner callbacks. Void setters make no change when admission is closed.
  */
 TURBO_MEDIA_API void turbo_media_track_on_frame(turbo_media_track_t *track, turbo_rtc_media_frame_cb cb);
 

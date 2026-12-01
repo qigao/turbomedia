@@ -744,17 +744,37 @@ int turbo_media_handle_timers(turbo_media_context_t *ctx) {
   return result < 0 ? 0 : result;
 }
 
-int turbo_media_get_track_count(turbo_media_context_t *ctx) { return ctx ? ctx->track_count : 0; }
+static int media_track_count_owner(void *context) {
+  turbo_media_context_t *ctx = context;
+  return ctx->track_count;
+}
+
+int turbo_media_get_track_count(turbo_media_context_t *ctx) {
+  return ctx ? media_run_on_owner(ctx, media_track_count_owner, ctx) : 0;
+}
 
 const char *turbo_media_get_cname(const turbo_media_context_t *ctx) {
   return ctx ? ctx->cname : NULL;
 }
 
+typedef struct {
+  turbo_media_context_t *ctx;
+  int index;
+  turbo_media_track_t *track;
+} media_track_lookup_t;
+
+static int media_track_lookup_owner(void *context) {
+  media_track_lookup_t *operation = context;
+  if (operation->index < 0 || operation->index >= operation->ctx->track_count)
+    return -1;
+  operation->track = operation->ctx->tracks[operation->index];
+  return 0;
+}
+
 turbo_media_track_t *turbo_media_get_track(turbo_media_context_t *ctx, int index) {
-  if (!ctx || index < 0 || index >= ctx->track_count) {
-    return NULL;
-  }
-  return ctx->tracks[index];
+  media_track_lookup_t operation = {.ctx = ctx, .index = index};
+  return media_run_on_owner(ctx, media_track_lookup_owner, &operation) == 0
+      ? operation.track : NULL;
 }
 
 /* Reconstruct the report in the outgoing RTP session's SSRC/sequence
@@ -1529,7 +1549,7 @@ static void on_video_captured(capture_t *capture, const uint8_t *frame, size_t l
  * Track Functions
  * ============================================================================= */
 
-turbo_media_track_t *turbo_media_prepare_track(turbo_media_context_t *ctx,
+static turbo_media_track_t *media_prepare_track(turbo_media_context_t *ctx,
     const turbo_media_track_config_t *config) {
   int audio_rtp_clock_rate = 0;
   if (!ctx || !config) return NULL;
@@ -1627,23 +1647,45 @@ fail:
   return NULL;
 }
 
-void turbo_media_commit_prepared_track(turbo_media_track_t *track) {
+static void media_commit_prepared_track(turbo_media_track_t *track) {
   turbo_media_context_t *ctx = track->ctx;
   ctx->tracks[ctx->track_count++] = track;
 }
 
-int turbo_media_mark_remote_track_notified(turbo_media_track_t *track) {
-  if (track->remote_notified) return 0;
-  track->remote_notified = 1;
-  return 1;
+typedef struct {
+  turbo_media_context_t *ctx;
+  const turbo_media_track_config_t *config;
+  int publish;
+  turbo_media_track_t *track;
+} media_track_create_operation_t;
+
+static int media_create_track_owner(void *context) {
+  media_track_create_operation_t *operation = context;
+  if (operation->publish &&
+      operation->ctx->track_count >= TURBO_MEDIA_MAX_TRACKS)
+    return -1;
+  operation->track = media_prepare_track(operation->ctx, operation->config);
+  if (!operation->track) return -1;
+  if (operation->publish) media_commit_prepared_track(operation->track);
+  return 0;
+}
+
+/* Ordinary addition and detached SDP preparation share the allocator and
+ * observe SRTP readiness on the DataChannel owner. */
+turbo_media_track_t *turbo_media_prepare_track(turbo_media_context_t *ctx,
+    const turbo_media_track_config_t *config) {
+  media_track_create_operation_t operation = {.ctx = ctx, .config = config};
+  return media_run_on_owner(ctx, media_create_track_owner, &operation) == 0
+      ? operation.track : NULL;
 }
 
 turbo_media_track_t *turbo_media_add_track(turbo_media_context_t *ctx,
-                                           const turbo_media_track_config_t *config) {
-  if (!ctx || ctx->track_count >= TURBO_MEDIA_MAX_TRACKS) return NULL;
-  turbo_media_track_t *track = turbo_media_prepare_track(ctx, config);
-  if (track) turbo_media_commit_prepared_track(track);
-  return track;
+    const turbo_media_track_config_t *config) {
+  media_track_create_operation_t operation = {
+    .ctx = ctx, .config = config, .publish = 1
+  };
+  return media_run_on_owner(ctx, media_create_track_owner, &operation) == 0
+      ? operation.track : NULL;
 }
 
 #if defined(TURBO_MEDIA_PRODUCT_CLIENT)
@@ -1934,36 +1976,160 @@ int turbo_media_track_detach_voice_fingerprint(turbo_media_track_t *track,
   return 0;
 }
 
+typedef enum {
+  MEDIA_TRACK_USER_DATA,
+  MEDIA_TRACK_FRAME_CB,
+  MEDIA_TRACK_STATE_CB,
+  MEDIA_TRACK_KEYFRAME_CB,
+  MEDIA_TRACK_RTP_CB,
+  MEDIA_TRACK_SR_CB,
+  MEDIA_TRACK_CNAME_CB,
+  MEDIA_TRACK_PAYLOAD_TYPE,
+  MEDIA_TRACK_REMOTE_SSRC,
+  MEDIA_TRACK_TRANSPORT_CC
+} media_track_field_t;
+
+typedef union {
+  void * user_data;
+  turbo_rtc_media_frame_cb frame_cb;
+  turbo_media_state_cb state_cb;
+  turbo_media_keyframe_cb keyframe_cb;
+  turbo_media_rtp_packet_cb rtp_cb;
+  turbo_media_sender_report_cb sr_cb;
+  turbo_media_cname_cb cname_cb;
+  uint8_t payload_type;
+  uint32_t remote_ssrc;
+  int transport_cc;
+} media_track_value_t;
+
+typedef struct {
+  turbo_media_track_t *track;
+  media_track_field_t field;
+  int read;
+  media_track_value_t value;
+} media_track_field_operation_t;
+
+/* Shared owner-only mutations: also used by the infallible SDP commit. */
+static void media_set_payload_type(turbo_media_track_t *track, uint8_t value) {
+  track->payload_type = value;
+  rtp_session_set_payload_type(track->rtp_session, value);
+}
+
+static void media_set_remote_ssrc(turbo_media_track_t *track, uint32_t value) {
+  if (track->jitter && rtp_session_get_remote_ssrc(track->rtp_session) != value)
+    jitter_buffer_reset(track->jitter);
+  rtp_session_set_remote_ssrc(track->rtp_session, value);
+}
+
+static void media_set_transport_cc(turbo_media_track_t *track, int value) {
+  track->transport_cc_ext_id = (value >= 1 && value <= 14) ? value : 0;
+}
+
+static int media_track_field_owner(void *context) {
+  media_track_field_operation_t *operation = context;
+  turbo_media_track_t *track = operation->track;
+  switch (operation->field) {
+  case MEDIA_TRACK_USER_DATA:
+    if (operation->read) operation->value.user_data = track->user_data;
+    else track->user_data = operation->value.user_data;
+    break;
+  case MEDIA_TRACK_FRAME_CB:
+    track->frame_cb = operation->value.frame_cb;
+    break;
+  case MEDIA_TRACK_STATE_CB:
+    track->state_cb = operation->value.state_cb;
+    break;
+  case MEDIA_TRACK_KEYFRAME_CB:
+    track->keyframe_cb = operation->value.keyframe_cb;
+    break;
+  case MEDIA_TRACK_RTP_CB:
+    track->rtp_packet_cb = operation->value.rtp_cb;
+    break;
+  case MEDIA_TRACK_SR_CB:
+    track->sender_report_cb = operation->value.sr_cb;
+    break;
+  case MEDIA_TRACK_CNAME_CB:
+    track->cname_cb = operation->value.cname_cb;
+    break;
+  case MEDIA_TRACK_PAYLOAD_TYPE:
+    if (operation->read) operation->value.payload_type = track->payload_type;
+    else media_set_payload_type(track, operation->value.payload_type);
+    break;
+  case MEDIA_TRACK_REMOTE_SSRC:
+    if (operation->read) operation->value.remote_ssrc = rtp_session_get_remote_ssrc(track->rtp_session);
+    else media_set_remote_ssrc(track, operation->value.remote_ssrc);
+    break;
+  case MEDIA_TRACK_TRANSPORT_CC:
+    if (operation->read) operation->value.transport_cc = track->transport_cc_ext_id;
+    else media_set_transport_cc(track, operation->value.transport_cc);
+    break;
+  }
+  return 0;
+}
+
+static int media_track_field(turbo_media_track_t *track, media_track_field_t field,
+    int read, media_track_value_t *value) {
+  if (!track) return -1;
+  media_track_field_operation_t operation = {
+    .track = track, .field = field, .read = read, .value = *value
+  };
+  int result = media_run_on_owner(track->ctx, media_track_field_owner, &operation);
+  if (result == 0 && read) *value = operation.value;
+  return result;
+}
+
+/* The enclosing DTLS commit owns this operation. No new lease, dispatch,
+ * allocation or application callback is needed at publication. */
+int turbo_media_publish_remote_track(turbo_media_track_t *track, uint8_t payload_type,
+    int transport_cc_ext_id, uint32_t remote_ssrc, int prepared, int notify) {
+  media_set_payload_type(track, payload_type);
+  media_set_transport_cc(track, transport_cc_ext_id);
+  if (remote_ssrc) media_set_remote_ssrc(track, remote_ssrc);
+  if (prepared) media_commit_prepared_track(track);
+  if (!notify || track->remote_notified) return 0;
+  track->remote_notified = 1;
+  return 1;
+}
+
+void turbo_media_track_set_user_data(turbo_media_track_t *track, void * user_data) {
+  media_track_value_t value = {.user_data = user_data};
+  (void)media_track_field(track, MEDIA_TRACK_USER_DATA, 0, &value);
+}
+
 void turbo_media_track_on_frame(turbo_media_track_t *track, turbo_rtc_media_frame_cb cb) {
-  if (track) track->frame_cb = cb;
-}
-
-void turbo_media_track_set_user_data(turbo_media_track_t *track, void *user_data) {
-  if (track) track->user_data = user_data;
-}
-
-void *turbo_media_track_get_user_data(turbo_media_track_t *track) {
-  return track ? track->user_data : NULL;
+  media_track_value_t value = {.frame_cb = cb};
+  (void)media_track_field(track, MEDIA_TRACK_FRAME_CB, 0, &value);
 }
 
 void turbo_media_track_on_state(turbo_media_track_t *track, turbo_media_state_cb cb) {
-  if (track) track->state_cb = cb;
+  media_track_value_t value = {.state_cb = cb};
+  (void)media_track_field(track, MEDIA_TRACK_STATE_CB, 0, &value);
 }
 
 void turbo_media_track_on_keyframe_request(turbo_media_track_t *track, turbo_media_keyframe_cb cb) {
-  if (track) track->keyframe_cb = cb;
+  media_track_value_t value = {.keyframe_cb = cb};
+  (void)media_track_field(track, MEDIA_TRACK_KEYFRAME_CB, 0, &value);
 }
 
 void turbo_media_track_on_rtp_packet(turbo_media_track_t *track, turbo_media_rtp_packet_cb cb) {
-  if (track) track->rtp_packet_cb = cb;
+  media_track_value_t value = {.rtp_cb = cb};
+  (void)media_track_field(track, MEDIA_TRACK_RTP_CB, 0, &value);
 }
 
 void turbo_media_track_on_sender_report(turbo_media_track_t *track, turbo_media_sender_report_cb cb) {
-  if (track) track->sender_report_cb = cb;
+  media_track_value_t value = {.sr_cb = cb};
+  (void)media_track_field(track, MEDIA_TRACK_SR_CB, 0, &value);
 }
 
 void turbo_media_track_on_cname(turbo_media_track_t *track, turbo_media_cname_cb cb) {
-  if (track) track->cname_cb = cb;
+  media_track_value_t value = {.cname_cb = cb};
+  (void)media_track_field(track, MEDIA_TRACK_CNAME_CB, 0, &value);
+}
+
+void * turbo_media_track_get_user_data(turbo_media_track_t *track) {
+  media_track_value_t value = {0};
+  return media_track_field(track, MEDIA_TRACK_USER_DATA, 1, &value) == 0
+      ? value.user_data : NULL;
 }
 
 int turbo_media_track_start(turbo_media_track_t *track) {
@@ -2454,17 +2620,14 @@ turbo_codec_type_t turbo_media_track_get_codec(turbo_media_track_t *track) {
 }
 
 uint8_t turbo_media_track_get_payload_type(turbo_media_track_t *track) {
-  return track ? track->payload_type : 0;
+  media_track_value_t value = {0};
+  return media_track_field(track, MEDIA_TRACK_PAYLOAD_TYPE, 1, &value) == 0
+      ? value.payload_type : 0;
 }
 
 void turbo_media_track_set_payload_type(turbo_media_track_t *track, uint8_t payload_type) {
-  if (!track) {
-    return;
-  }
-  track->payload_type = payload_type;
-  if (track->rtp_session) {
-    rtp_session_set_payload_type(track->rtp_session, payload_type);
-  }
+  media_track_value_t value = {.payload_type = payload_type};
+  (void)media_track_field(track, MEDIA_TRACK_PAYLOAD_TYPE, 0, &value);
 }
 
 uint32_t turbo_media_track_get_ssrc(turbo_media_track_t *track) {
@@ -2472,15 +2635,14 @@ uint32_t turbo_media_track_get_ssrc(turbo_media_track_t *track) {
 }
 
 uint32_t turbo_media_track_get_remote_ssrc(turbo_media_track_t *track) {
-  return track && track->rtp_session ? rtp_session_get_remote_ssrc(track->rtp_session) : 0;
+  media_track_value_t value = {0};
+  return media_track_field(track, MEDIA_TRACK_REMOTE_SSRC, 1, &value) == 0
+      ? value.remote_ssrc : 0;
 }
 
 void turbo_media_track_set_remote_ssrc(turbo_media_track_t *track, uint32_t ssrc) {
-  if (track && track->rtp_session) {
-    if (track->jitter && rtp_session_get_remote_ssrc(track->rtp_session) != ssrc)
-      jitter_buffer_reset(track->jitter);
-    rtp_session_set_remote_ssrc(track->rtp_session, ssrc);
-  }
+  media_track_value_t value = {.remote_ssrc = ssrc};
+  (void)media_track_field(track, MEDIA_TRACK_REMOTE_SSRC, 0, &value);
 }
 
 typedef enum {
@@ -2540,14 +2702,14 @@ int turbo_media_track_sender_rate_error_ppm(const turbo_media_track_t *track,
 }
 
 void turbo_media_track_set_transport_cc_ext_id(turbo_media_track_t *track, int ext_id) {
-  if (!track) {
-    return;
-  }
-  track->transport_cc_ext_id = (ext_id >= 1 && ext_id <= 14) ? ext_id : 0;
+  media_track_value_t value = {.transport_cc = ext_id};
+  (void)media_track_field(track, MEDIA_TRACK_TRANSPORT_CC, 0, &value);
 }
 
 int turbo_media_track_get_transport_cc_ext_id(turbo_media_track_t *track) {
-  return track ? track->transport_cc_ext_id : 0;
+  media_track_value_t value = {0};
+  return media_track_field(track, MEDIA_TRACK_TRANSPORT_CC, 1, &value) == 0
+      ? value.transport_cc : 0;
 }
 
 #if defined(TURBO_MEDIA_PRODUCT_CLIENT)
