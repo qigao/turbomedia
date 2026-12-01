@@ -707,9 +707,11 @@ static void pump_native_sctp_timers(void *context) {
 
 static void qualify_sctp_timer_progress(turbo_dc_peer_t *client) {
   struct sctpstat before = {0}, observed = {0};
-  /* Account for elapsed time before creating a timer-bearing association. */
+  /* Establish a known previous pump, then leave SCTP idle longer than
+   * the new association's 300 ms initial RTO. Do not pump again before
+   * native Connect; otherwise the test would conceal a stale tick epoch. */
   turbo_dc_handle_timers();
-  usrsctp_get_stat(&before);
+  sleep_ms(450);
   sctp_timer_output_probe_t probe = {.peer = client};
   atomic_init(&probe.packets, 0u);
   assert(dc_peer_post_owner_sync(client, install_sctp_timer_output_probe,
@@ -717,15 +719,16 @@ static void qualify_sctp_timer_progress(turbo_dc_peer_t *client) {
   assert(dc_peer_post_owner_sync(client, start_unanswered_sctp,
                                   client, &probe.packets) == SALTS_OK);
   const uint64_t started = monotonic_ms();
+  usrsctp_get_stat(&before);
   const uint64_t initial_deadline = started + 3000u;
   while (!atomic_load_explicit(&probe.packets, memory_order_acquire) &&
          monotonic_ms() < initial_deadline) sleep_ms(1);
   const unsigned initial_packets = atomic_load_explicit(&probe.packets, memory_order_acquire);
   assert(initial_packets > 0u);
 
-  /* Repeated calls in the same wall-clock interval must not behave like
-   * a fixed time step per peer. A second initialized context already
-   * exists in the direct DTLS test. */
+  /* The first pump must not charge the earlier 450 ms idle interval to
+   * this new association. Repeated calls must not multiply elapsed time
+   * either; a second initialized context already exists in this test. */
   do {
     turbo_dc_handle_timers();
     turbo_dc_handle_timers();
