@@ -29,13 +29,51 @@ static atomic_int g_sctp_timer_ready = 0;
 static atomic_flag g_sctp_timer_running = ATOMIC_FLAG_INIT;
 static uint64_t g_sctp_timer_ms;
 
+/* AF_CONN addresses and ulp_info are opaque identities, never Peer pointers.
+ * Register each socket exactly once with a non-reused token. The registry
+ * lock covers lookup and acquisition of the existing Peer lease together,
+ * and is never held across usrsctp or DataChannel owner calls. */
+static sync_mutex_t g_sctp_identity_mutex;
+static hash_map_t g_sctp_identities;
+static uintptr_t g_sctp_last_identity;
+
+static void *sctp_identity_register(turbo_dc_peer_t *peer) {
+    sync_mutex_lock(&g_sctp_identity_mutex);
+    void *identity = NULL;
+    if (g_sctp_last_identity != UINTPTR_MAX) {
+        const uintptr_t token = ++g_sctp_last_identity;
+        if (hash_map_put(&g_sctp_identities, &token, &peer) == STL_OK)
+            identity = (void *)token;
+    }
+    sync_mutex_unlock(&g_sctp_identity_mutex);
+    return identity;
+}
+
+static turbo_dc_peer_t *sctp_identity_acquire(void *identity) {
+    if (!identity) return NULL;
+    const uintptr_t token = (uintptr_t)identity;
+    sync_mutex_lock(&g_sctp_identity_mutex);
+    turbo_dc_peer_t **entry = hash_map_get(&g_sctp_identities, &token);
+    turbo_dc_peer_t *peer = entry ? *entry : NULL;
+    if (peer && dc_peer_acquire(peer) != 0) peer = NULL;
+    sync_mutex_unlock(&g_sctp_identity_mutex);
+    return peer;
+}
+
+static void sctp_identity_revoke(void *identity) {
+    const uintptr_t token = (uintptr_t)identity;
+    sync_mutex_lock(&g_sctp_identity_mutex);
+    hash_map_remove(&g_sctp_identities, &token, NULL);
+    sync_mutex_unlock(&g_sctp_identity_mutex);
+}
+
 /* Native timer callbacks can run with SCTP association locks held. Borrow
  * each affected peer and collect its callback records for this one tick.
  * Do not wait for an owner or invoke application code until native unwind. */
 typedef struct sctp_timer_record_s {
     struct sctp_timer_record_s *next;
     turbo_dc_peer_t *peer;
-    struct socket *socket;
+    void *identity;
     void *data;
     size_t length;
     struct sctp_rcvinfo rcv;
@@ -59,6 +97,12 @@ static void sctp_timer_append(sctp_timer_record_t *record) {
 }
 
 static void sctp_global_init_once(void) {
+    if (hash_map_init_bytes(&g_sctp_identities, sizeof(uintptr_t),
+            CMETA_ALIGNOF(uintptr_t), sizeof(turbo_dc_peer_t *),
+            CMETA_ALIGNOF(turbo_dc_peer_t *), SIZE_MAX,
+            hash_bytes, hash_key_equal, NULL) != STL_OK)
+        return;
+    sync_mutex_init(&g_sctp_identity_mutex);
     usrsctp_init_nothreads(0, sctp_outbound_packet_cb, NULL);
     usrsctp_sysctl_set_sctp_ecn_enable(0);
     usrsctp_sysctl_set_sctp_nr_outgoing_streams_default(SCTP_MAX_STREAMS);
@@ -166,7 +210,8 @@ void sctp_global_cleanup(void) {
 
 typedef struct sctp_outbound_owner_command_s {
     turbo_dc_peer_t *peer;
-    uint8_t *packet;
+    void *identity;
+    const uint8_t *packet;
     size_t length;
     int result;
 } sctp_outbound_owner_command_t;
@@ -176,10 +221,8 @@ static void sctp_outbound_owner_task(void *arg1, void *arg2) {
         (sctp_outbound_owner_command_t *)arg1;
     (void)arg2;
 
-    if (!command || !command->peer || !command->packet ||
-        command->length == 0 || command->length > INT_MAX) {
+    if (command->peer->sctp.address != command->identity)
         return;
-    }
     command->result = dtls_write_application_data(command->peer, command->packet,
                                                    command->length);
 }
@@ -189,14 +232,11 @@ int sctp_outbound_packet_cb(void *addr, void *data, size_t length,
     (void)tos;
     (void)set_df;
 
-    turbo_dc_peer_t *peer = (turbo_dc_peer_t *)addr;
+    if (!data || length == 0 || length > UINT16_MAX) return -1;
+    turbo_dc_peer_t *peer = sctp_identity_acquire(addr);
+    if (!peer) return -1;
     sctp_outbound_owner_command_t command;
     int dispatch_status;
-
-    if (!peer || !data || length == 0 || length > UINT16_MAX ||
-        dc_peer_acquire(peer) != 0) {
-        return -1;
-    }
 
     /* The timer callback cannot synchronously wait for a DataChannel
      * owner that may be entering usrsctp. Copy the native borrowed packet
@@ -208,6 +248,7 @@ int sctp_outbound_packet_cb(void *addr, void *data, size_t length,
             return -1;
         }
         record->peer = peer;
+        record->identity = addr;
         record->data = record + 1;
         record->length = length;
         memcpy(record->data, data, length);
@@ -217,8 +258,9 @@ int sctp_outbound_packet_cb(void *addr, void *data, size_t length,
 
     /* The normal send path is already on the owner. Its native bytes are
      * borrowed until synchronous dispatch returns; no extra copy is needed. */
-    command.packet = (uint8_t *)data;
+    command.packet = data;
     command.peer = peer;
+    command.identity = addr;
     command.length = length;
     command.result = -1;
 
@@ -472,7 +514,7 @@ static void sctp_handle_stream_reset_event(
 int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
                            void *data, size_t datalen,
                            struct sctp_rcvinfo rcv, int flags, void *ulp_info) {
-    turbo_dc_peer_t *peer = (turbo_dc_peer_t *)ulp_info;
+    turbo_dc_peer_t *peer;
     uint8_t *assembled = NULL;
     const uint8_t *message_data;
     size_t message_length;
@@ -483,9 +525,12 @@ int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
     int is_binary = 0;
     sctp_reassembly_result_t reassembly;
 
+    (void)sock;
     (void)addr;
-    if (!peer || !data || dc_peer_acquire(peer) != 0) {
-        if (data) free(data);
+    if (!data) return 1;
+    peer = sctp_identity_acquire(ulp_info);
+    if (!peer) {
+        free(data);
         return 1;
     }
 
@@ -503,7 +548,7 @@ int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
             return 1;
         }
         record->peer = peer;
-        record->socket = sock;
+        record->identity = ulp_info;
         record->data = data;
         record->length = datalen;
         record->rcv = rcv;
@@ -651,18 +696,17 @@ static void sctp_timer_record_owner(void *arg1, void *arg2) {
     sctp_timer_record_t *record = arg1;
     turbo_dc_peer_t *peer = record->peer;
     (void)arg2;
-    if (!peer->sctp.socket ||
+    if (peer->sctp.address != record->identity || !peer->sctp.socket ||
         peer->state == TURBO_DC_STATE_CLOSED ||
         peer->state == TURBO_DC_STATE_DISCONNECTING ||
         peer->state == TURBO_DC_STATE_FAILED)
         return;
     if (record->inbound) {
-        if (record->socket != peer->sctp.socket) return;
         union sctp_sockstore address = {0};
         void *data = record->data;
         record->data = NULL; /* The canonical callback owns this allocation. */
-        sctp_inbound_packet_cb(record->socket, address, data, record->length,
-                               record->rcv, record->flags, peer);
+        sctp_inbound_packet_cb(peer->sctp.socket, address, data, record->length,
+                               record->rcv, record->flags, record->identity);
     } else if (dtls_write_application_data(peer, record->data, record->length) != 0) {
         dc_set_peer_error(peer, TURBO_DC_ERROR_SCTP_SEND,
                           "SCTP timer packet rejected by DTLS output");
@@ -787,29 +831,47 @@ void sctp_session_cleanup(turbo_dc_peer_t *peer) {
     peer->sctp.connected = 0;
 }
 
+void sctp_session_close(turbo_dc_peer_t *peer) {
+    void *identity = peer->sctp.address;
+    if (!identity) return;
+
+    /* Revoke before native shutdown/close. A delayed callback may still
+     * present this token, but cannot obtain a new Peer lease. Existing
+     * admitted callbacks retain their leases until they return. */
+    sctp_identity_revoke(identity);
+    peer->sctp.address = NULL;
+    if (peer->sctp.socket) {
+        usrsctp_shutdown(peer->sctp.socket, SHUT_RDWR);
+        usrsctp_close(peer->sctp.socket);
+        peer->sctp.socket = NULL;
+    }
+    usrsctp_deregister_address(identity);
+}
+
 int sctp_session_init(turbo_dc_peer_t *peer) {
+    void *identity = sctp_identity_register(peer);
+    if (!identity) {
+        dc_set_peer_error(peer, TURBO_DC_ERROR_SCTP_SOCKET,
+                          "SCTP callback identity registration failed");
+        return -1;
+    }
+    peer->sctp.address = identity;
+    usrsctp_register_address(identity);
     struct socket *sock = usrsctp_socket(AF_CONN, SOCK_STREAM, IPPROTO_SCTP,
-                                         sctp_inbound_packet_cb, NULL, 0, peer);
+                                         sctp_inbound_packet_cb, NULL, 0, identity);
     if (!sock) {
+        sctp_session_close(peer);
         dc_set_peer_error(peer, TURBO_DC_ERROR_SCTP_SOCKET, NULL);
         return -1;
     }
 
+    peer->sctp.socket = sock;
     usrsctp_set_non_blocking(sock, 1);
-    usrsctp_register_address(peer);
-    peer->sctp_address_registered = 1;
-
     if (configure_sctp_socket(peer, sock) != 0) {
-        if (peer->sctp_address_registered) {
-            usrsctp_deregister_address(peer);
-            peer->sctp_address_registered = 0;
-        }
-        usrsctp_close(sock);
+        sctp_session_close(peer);
         dc_set_peer_error(peer, TURBO_DC_ERROR_SCTP_CONFIG, NULL);
         return -1;
     }
-
-    peer->sctp.socket = sock;
     return 0;
 }
 
@@ -819,7 +881,7 @@ int sctp_start_association(turbo_dc_peer_t *peer) {
     memset(&local_addr, 0, sizeof(local_addr));
     local_addr.sconn_family = AF_CONN;
     local_addr.sconn_port = htons(SCTP_ASSOCIATION_PORT);
-    local_addr.sconn_addr = peer;
+    local_addr.sconn_addr = peer->sctp.address;
 #ifdef HAVE_SCONN_LEN
     local_addr.sconn_len = sizeof(local_addr);
 #endif
@@ -827,7 +889,7 @@ int sctp_start_association(turbo_dc_peer_t *peer) {
     memset(&remote_addr, 0, sizeof(remote_addr));
     remote_addr.sconn_family = AF_CONN;
     remote_addr.sconn_port = htons(SCTP_ASSOCIATION_PORT);
-    remote_addr.sconn_addr = peer;
+    remote_addr.sconn_addr = peer->sctp.address;
 #ifdef HAVE_SCONN_LEN
     remote_addr.sconn_len = sizeof(remote_addr);
 #endif

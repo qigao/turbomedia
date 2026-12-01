@@ -1325,14 +1325,7 @@ turbo_dc_peer_t *turbo_dc_peer_create(
     return peer;
 
 peer_create_fail:
-    if (peer->sctp.socket) {
-        usrsctp_close(peer->sctp.socket);
-        peer->sctp.socket = NULL;
-    }
-    if (peer->sctp_address_registered) {
-        usrsctp_deregister_address(peer);
-        peer->sctp_address_registered = 0;
-    }
+    sctp_session_close(peer);
     dtls_session_cleanup(peer);
     if (peer->channels_initialized) {
         hash_map_destroy(&peer->channels);
@@ -1834,12 +1827,7 @@ static void dc_peer_close_impl(turbo_dc_peer_t *peer) {
     dc_notify_state(peer, TURBO_DC_STATE_DISCONNECTING);
     dtls_session_stop(peer);
 
-    if (peer->sctp.socket) {
-        usrsctp_shutdown(peer->sctp.socket, SHUT_RDWR);
-        usrsctp_close(peer->sctp.socket);
-        peer->sctp.socket = NULL;
-    }
-
+    sctp_session_close(peer);
 
     if (peer->transport_ops && peer->transport_ops->close) {
         peer->transport_ops->close(peer);
@@ -1874,14 +1862,7 @@ static void dc_peer_destroy_resources_owner_task(void *arg1, void *arg2) {
 #endif
     dtls_session_cleanup(peer);
 
-    if (peer->sctp.socket) {
-        usrsctp_close(peer->sctp.socket);
-        peer->sctp.socket = NULL;
-    }
-    if (peer->sctp_address_registered) {
-        usrsctp_deregister_address(peer);
-        peer->sctp_address_registered = 0;
-    }
+    sctp_session_close(peer);
 
     if (peer->transport_ops && peer->transport_ops->destroy) {
         peer->transport_ops->destroy(peer);

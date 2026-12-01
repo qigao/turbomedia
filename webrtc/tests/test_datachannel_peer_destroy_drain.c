@@ -859,7 +859,7 @@ static void receive_test_fragment(
   info.rcv_ppid = htonl(ppid);
   info.rcv_assoc_id = association_id;
   assert(sctp_inbound_packet_cb(NULL, address, packet, length, info,
-                                callback_flags, probe->peer) == 1);
+                                callback_flags, probe->peer->sctp.address) == 1);
 }
 
 static void receive_test_packet(channel_lease_probe *probe, uint32_t ppid,
@@ -1245,7 +1245,7 @@ static void receive_sctp_notification_on_owner(void *arg1, void *arg2) {
   memset(&address, 0, sizeof(address));
   memset(&info, 0, sizeof(info));
   assert(sctp_inbound_packet_cb(NULL, address, packet, command->length, info,
-                                MSG_NOTIFICATION, command->peer) == 1);
+                                MSG_NOTIFICATION, command->peer->sctp.address) == 1);
 }
 
 static void deliver_sctp_notification(turbo_dc_peer_t *peer,
@@ -1702,6 +1702,24 @@ static void test_outgoing_dcep_and_prinfo_use_full_policy(void) {
   turbo_dc_context_destroy(ctx);
 }
 
+/* Exercise the actual native callback admission entry points with the
+ * retained opaque address, never a freed Peer pointer. A stale token must
+ * reject both callbacks, including a state-changing association event. */
+static void assert_retired_sctp_identity(void *identity) {
+  uint8_t wire[12] = {0};
+  assert(identity);
+  assert(sctp_outbound_packet_cb(identity, wire, sizeof(wire), 0, 0) == -1);
+  struct sctp_assoc_change *notification = calloc(1, sizeof(*notification));
+  assert(notification);
+  notification->sac_type = SCTP_ASSOC_CHANGE;
+  notification->sac_length = sizeof(*notification);
+  notification->sac_state = SCTP_COMM_UP;
+  union sctp_sockstore address = {0};
+  struct sctp_rcvinfo info = {0};
+  assert(sctp_inbound_packet_cb(NULL, address, notification, sizeof(*notification),
+                                info, MSG_NOTIFICATION, identity) == 1);
+}
+
 static void test_sctp_callback_retains_closed_channel(void) {
   turbo_dc_config_t config = {0};
   channel_lease_probe probe = {0};
@@ -1747,7 +1765,21 @@ static void test_sctp_callback_retains_closed_channel(void) {
   sync_mutex_lock(&probe.peer->operation_mutex);
   assert(!roaring_bitmap_contains(probe.peer->channel_ids, probe.sid));
   sync_mutex_unlock(&probe.peer->operation_mutex);
+
+  void *retired_identity = probe.peer->sctp.address;
+  assert(retired_identity);
+  turbo_dc_peer_close(probe.peer);
+  assert(probe.peer->sctp.address == NULL);
+  assert_retired_sctp_identity(retired_identity);
   turbo_dc_peer_destroy(probe.peer);
+
+  /* A subsequent native socket may reuse storage addresses, but must
+   * never reuse the old AF_CONN/ulp_info identity. */
+  turbo_dc_peer_t *next = turbo_dc_peer_create(ctx, NULL, 0u, NULL);
+  assert(next && next->sctp.address && next->sctp.address != retired_identity);
+  assert_retired_sctp_identity(retired_identity);
+  assert(turbo_dc_peer_get_state(next) == TURBO_DC_STATE_NEW);
+  turbo_dc_peer_destroy(next);
   turbo_dc_context_destroy(ctx);
   sync_cond_destroy(&probe.changed);
   sync_mutex_destroy(&probe.mutex);
