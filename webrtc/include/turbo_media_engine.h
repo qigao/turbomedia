@@ -264,7 +264,11 @@ TURBO_MEDIA_API int turbo_media_get_path_rtt(const turbo_media_context_t *ctx,
 /**
  * Process media timers (call periodically from event loop)
  *
- * Handles RTCP sending, jitter buffer playout, etc.
+ * Handles RTCP sending, jitter buffer playout, etc. The entire timer
+ * pass runs synchronously on the same DataChannel owner as packet ingress.
+ * Decoded frame callbacks run on that owner before the call returns.
+ * Do not recursively drive timers or synchronously retire resources from
+ * callbacks, or hold an application lock needed by those callbacks.
  *
  * @param ctx       Media context
  * @return          Time until next timer in ms, or 0 if none
@@ -276,6 +280,8 @@ TURBO_MEDIA_API int turbo_media_handle_timers(turbo_media_context_t *ctx);
  *
  * Called when media data is received from network. The context must have
  * completed turbo_media_setup_srtp(); unauthenticated packets are rejected.
+ * The packet is borrowed until return; direct feed and network ingress run
+ * on the same DataChannel owner and dispatch receive callbacks there.
  *
  * @param ctx       Media context
  * @param data      Packet data
@@ -508,7 +514,7 @@ TURBO_MEDIA_API void turbo_media_track_get_stats(turbo_media_track_t *track, tur
  */
 TURBO_MEDIA_API turbo_media_state_t turbo_media_track_get_state(turbo_media_track_t *track);
 
-/* Read on the media receive/poll owner. True only when the track has
+/* Synchronous receive-owner observation. True only when the track has
  * joined an authenticated SR/CNAME playout group. This describes a
  * packet delivery alignment group, not zero residual or a device
  * presentation guarantee. */
@@ -522,7 +528,7 @@ TURBO_MEDIA_API int turbo_media_track_playout_synchronized(const turbo_media_tra
 TURBO_MEDIA_API int turbo_media_track_playout_phase_error_ms(
     const turbo_media_track_t *track, int64_t *error_ms);
 
-/* Receive/poll owner only: duration-weighted RTP rate relative to nominal
+/* Synchronous receive-owner observation: duration-weighted RTP rate relative to nominal
  * clock in parts per million (positive = faster). Based on authenticated
  * SR intervals, not packet arrival or a verified physical oscillator.
  * Invalid intervals or raw magnitudes above 2000 ppm invalidate the

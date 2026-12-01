@@ -128,6 +128,11 @@ struct turbo_media_context_s {
   /* Timing */
   uint64_t last_rtcp_time;
   uint32_t rtcp_interval_ms;
+
+  /* Only the DataChannel owner uses this bounded depacketization scratch.
+   * Timer callbacks cannot recursively run another playout pass. */
+  uint8_t receive_frame[TURBO_CODEC_MAX_FRAME_SIZE];
+  int timer_running;
 };
 
 /* =============================================================================
@@ -151,6 +156,16 @@ static void media_work_leave(turbo_media_context_t *ctx) {
   sync_mutex_lock(&ctx->srtp_mutex);
   if (--ctx->active_work == 0) sync_cond_broadcast(&ctx->work_drained);
   sync_mutex_unlock(&ctx->srtp_mutex);
+}
+
+/* Keep the media lease until the synchronous owner command has returned.
+ * No SRTP mutex is held while the external caller waits for that owner. */
+static int media_run_on_owner(turbo_media_context_t *ctx,
+    turbo_dc_owner_operation_fn operation, void *context) {
+  if (!ctx || media_work_enter(ctx) != 0) return -1;
+  int result = turbo_dc_peer_run_on_owner(ctx->peer, operation, context);
+  media_work_leave(ctx);
+  return result;
 }
 
 /* External control owner only. No admitted callback may synchronously
@@ -590,11 +605,12 @@ fail:
   return -1;
 }
 
+static int media_setup_srtp_owner(void *context) {
+  return media_setup_srtp(context);
+}
+
 int turbo_media_setup_srtp(turbo_media_context_t *ctx) {
-  if (!ctx || media_work_enter(ctx) != 0) return -1;
-  int result = media_setup_srtp(ctx);
-  media_work_leave(ctx);
-  return result;
+  return media_run_on_owner(ctx, media_setup_srtp_owner, ctx);
 }
 
 /* DTLS owner activation is one admitted registry traversal. It cannot retain
@@ -633,8 +649,10 @@ int turbo_media_get_path_rtt(const turbo_media_context_t *ctx, uint32_t *rtt_ms,
   return 0;
 }
 
-int turbo_media_handle_timers(turbo_media_context_t *ctx) {
-  if (!ctx || media_work_enter(ctx) != 0) return 0;
+static int media_handle_timers_owner(void *context) {
+  turbo_media_context_t *ctx = context;
+  if (ctx->timer_running) return 0;
+  ctx->timer_running = 1;
 
   uint64_t now = get_time_ms();
   int next_timer = 1000; /* Default 1 second */
@@ -650,8 +668,13 @@ int turbo_media_handle_timers(turbo_media_context_t *ctx) {
   /* Process jitter buffers for receive tracks */
   process_jitter_buffers(ctx, now);
 
-  media_work_leave(ctx);
+  ctx->timer_running = 0;
   return next_timer;
+}
+
+int turbo_media_handle_timers(turbo_media_context_t *ctx) {
+  int result = media_run_on_owner(ctx, media_handle_timers_owner, ctx);
+  return result < 0 ? 0 : result;
 }
 
 int turbo_media_get_track_count(turbo_media_context_t *ctx) { return ctx ? ctx->track_count : 0; }
@@ -800,7 +823,7 @@ static void process_jitter_buffers(turbo_media_context_t *ctx, uint64_t now) {
 
     if (track->jitter) {
       uint8_t payload_data[RTP_MAX_PACKET];
-      uint8_t frame_data[TURBO_CODEC_MAX_FRAME_SIZE];
+      uint8_t *frame_data = ctx->receive_frame;
       size_t payload_len;
       uint32_t timestamp;
       int marker = 0;
@@ -822,7 +845,7 @@ static void process_jitter_buffers(turbo_media_context_t *ctx, uint64_t now) {
 
           if (track->type == TURBO_RTC_MEDIA_TRACK_VIDEO && decoder->ops &&
               decoder->ops->depacketize) {
-            frame_len = sizeof(frame_data);
+            frame_len = sizeof(ctx->receive_frame);
             frame_complete = 0;
             if (decoder->ops->depacketize(decoder->decoder_ctx, payload_data, payload_len,
                                           frame_data, &frame_len,
@@ -840,7 +863,7 @@ static void process_jitter_buffers(turbo_media_context_t *ctx, uint64_t now) {
               frame_complete = 1;
             }
           } else {
-            if (payload_len > sizeof(frame_data)) {
+            if (payload_len > sizeof(ctx->receive_frame)) {
               free(decoded);
               continue;
             }
@@ -1050,11 +1073,20 @@ static int media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size
   return jitter_buffer_put(track->jitter, &pkt, get_time_ms());
 }
 
+typedef struct {
+  turbo_media_context_t *ctx;
+  const uint8_t *data;
+  size_t len;
+} media_receive_operation_t;
+
+static int media_feed_data_owner(void *context) {
+  const media_receive_operation_t *operation = context;
+  return media_feed_data(operation->ctx, operation->data, operation->len);
+}
+
 int turbo_media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size_t len) {
-  if (!ctx || media_work_enter(ctx) != 0) return -1;
-  int result = media_feed_data(ctx, data, len);
-  media_work_leave(ctx);
-  return result;
+  media_receive_operation_t operation = {.ctx = ctx, .data = data, .len = len};
+  return media_run_on_owner(ctx, media_feed_data_owner, &operation);
 }
 
 static void handle_rtcp_pli(turbo_media_context_t *ctx, const rtcp_pli_t *pli) {
@@ -2358,24 +2390,60 @@ void turbo_media_track_set_remote_ssrc(turbo_media_track_t *track, uint32_t ssrc
   }
 }
 
+typedef enum {
+  MEDIA_PLAYOUT_SYNCHRONIZED,
+  MEDIA_PLAYOUT_PHASE,
+  MEDIA_PLAYOUT_RATE
+} media_playout_query_t;
+
+typedef struct {
+  const turbo_media_track_t *track;
+  media_playout_query_t query;
+  union {
+    int64_t *phase;
+    double *rate;
+  } output;
+} media_playout_operation_t;
+
+static int media_observe_playout_owner(void *context) {
+  const media_playout_operation_t *operation = context;
+  const turbo_media_track_t *track = operation->track;
+  if (!track->jitter || atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE)
+    return -1;
+  if (operation->query == MEDIA_PLAYOUT_RATE) {
+    if (!(track->direction & TURBO_MEDIA_DIRECTION_RECVONLY)) return -1;
+    return jitter_buffer_sender_rate_error_ppm(track->jitter, operation->output.rate);
+  }
+  const int synchronized = track->jitter->sync_members >= 2u;
+  if (operation->query == MEDIA_PLAYOUT_SYNCHRONIZED) return synchronized;
+  if (!synchronized) return -1;
+  return jitter_buffer_playout_phase_error_ms(track->jitter, operation->output.phase);
+}
+
 int turbo_media_track_playout_synchronized(const turbo_media_track_t *track) {
-  return track && track->jitter &&
-      atomic_load(&track->state) == TURBO_MEDIA_STATE_ACTIVE &&
-      track->jitter->sync_members >= 2u;
+  if (!track) return 0;
+  media_playout_operation_t operation = {
+    .track = track, .query = MEDIA_PLAYOUT_SYNCHRONIZED
+  };
+  return media_run_on_owner(track->ctx, media_observe_playout_owner, &operation) > 0;
 }
 
 int turbo_media_track_playout_phase_error_ms(const turbo_media_track_t *track,
     int64_t *error_ms) {
-  if (!turbo_media_track_playout_synchronized(track)) return -1;
-  return jitter_buffer_playout_phase_error_ms(track->jitter, error_ms);
+  if (!track || !error_ms) return -1;
+  media_playout_operation_t operation = {
+    .track = track, .query = MEDIA_PLAYOUT_PHASE, .output.phase = error_ms
+  };
+  return media_run_on_owner(track->ctx, media_observe_playout_owner, &operation);
 }
 
 int turbo_media_track_sender_rate_error_ppm(const turbo_media_track_t *track,
     double *ppm) {
-  if (!track || !track->jitter ||
-      atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE ||
-      !(track->direction & TURBO_MEDIA_DIRECTION_RECVONLY)) return -1;
-  return jitter_buffer_sender_rate_error_ppm(track->jitter, ppm);
+  if (!track || !ppm) return -1;
+  media_playout_operation_t operation = {
+    .track = track, .query = MEDIA_PLAYOUT_RATE, .output.rate = ppm
+  };
+  return media_run_on_owner(track->ctx, media_observe_playout_owner, &operation);
 }
 
 void turbo_media_track_set_transport_cc_ext_id(turbo_media_track_t *track, int ext_id) {

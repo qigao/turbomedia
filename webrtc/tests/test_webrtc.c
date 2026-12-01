@@ -9,6 +9,7 @@
 #include <turbo_sdp.h>
 #include <ice/salts_ice.h>
 #include <core/clock.h>
+#include <core/platform.h>
 #include <core/uuid.h>
 #include <tinytest.h>
 #include <threads/threads.h>
@@ -1094,16 +1095,37 @@ done:
 typedef struct {
     uint32_t timestamps[3];
     unsigned frames;
+    unsigned received;
     int error;
 } rtc_restart_pcm_t;
+
+/* Mark the actual DataChannel owner once. Both authenticated direct-feed
+ * callbacks and timer-decoded frames must execute on this same thread. */
+static SALTS_THREAD_LOCAL rtc_restart_pcm_t *rtc_restart_receive_owner;
+
+static int rtc_restart_mark_receive_owner(void *context) {
+    rtc_restart_receive_owner = context;
+    return 0;
+}
+
+static void rtc_restart_received(turbo_media_track_t *track, const uint8_t *data,
+    size_t len, void *context) {
+    rtc_restart_pcm_t *capture = context;
+    (void)track;
+    (void)data;
+    if (rtc_restart_receive_owner != capture || len < 12u)
+        capture->error = 1;
+    else
+        ++capture->received;
+}
 
 static void rtc_restart_pcm(turbo_media_track_t *track, const uint8_t *data,
     size_t len, uint64_t timestamp, void *context) {
     rtc_restart_pcm_t *capture = context;
     (void)track;
     (void)data;
-    if (capture->frames >= 3u || len != 3840u ||
-        timestamp != capture->timestamps[capture->frames])
+    if (rtc_restart_receive_owner != capture || capture->frames >= 3u ||
+        len != 3840u || timestamp != capture->timestamps[capture->frames])
         capture->error = 1;
     else
         ++capture->frames;
@@ -1304,7 +1326,10 @@ static int rtc_native_qualify_restart(void) {
      * state. Only the two neighbors are admitted. */
     stage = "old path encrypted originals";
     turbo_dc_peer_set_transport_data_handler(dc, NULL, NULL);
+    if (turbo_dc_peer_run_on_owner(dc, rtc_restart_mark_receive_owner, &pcm) != 0)
+        goto done;
     turbo_media_track_set_user_data(recv, &pcm);
+    turbo_media_track_on_rtp_packet(recv, rtc_restart_received);
     turbo_media_track_on_frame(recv, rtc_restart_pcm);
     turbo_dc_peer_set_transport_data_handler(dc, rtc_whep_capture_wire, &wire);
     for (unsigned i = 0; i < 3u; ++i) {
@@ -1400,7 +1425,7 @@ static int rtc_native_qualify_restart(void) {
             atomic_load_explicit(&wire.overflow, memory_order_acquire)) goto done;
         const int measured = turbo_media_get_path_rtt(ctx, &rtt, &age, &generation) == 0;
         if (measured && (generation == old_generation || rtt >= 120u)) goto done;
-        if (repaired && pcm.frames == 3u && measured &&
+        if (repaired && pcm.frames == 3u && pcm.received == 3u && measured &&
             rtc_whep_proxy_nacks(new_proxy) > 0u &&
             rtc_whep_proxy_nacks(old_proxy) == old_feedback) {
             result = 0;
@@ -1414,7 +1439,10 @@ static int rtc_native_qualify_restart(void) {
     }
 done:
     if (dc) turbo_dc_peer_set_transport_data_handler(dc, NULL, NULL);
-    if (recv) turbo_media_track_on_frame(recv, NULL);
+    if (recv) {
+        turbo_media_track_on_rtp_packet(recv, NULL);
+        turbo_media_track_on_frame(recv, NULL);
+    }
     if (receiver) turbo_peer_connection_destroy(receiver);
     if (sender) turbo_peer_connection_destroy(sender);
     rtc_whep_proxy_destroy(new_proxy);

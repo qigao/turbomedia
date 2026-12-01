@@ -313,6 +313,15 @@ TURBO_MEDIA_API int turbo_dc_peer_set_transport_data_handler(
 TURBO_MEDIA_API int turbo_dc_peer_set_transport_data_enabled(
     turbo_dc_peer_t *peer, int enabled);
 
+/* Run one synchronous peer-owned operation on the existing DataChannel
+ * transport owner. Borrow context until return; the callback result is
+ * returned directly. An owner dispatch failure returns -1. Same-owner
+ * calls execute inline. The caller retains the peer and its borrowed
+ * context and must not wait for a different owner that waits for this one. */
+typedef int (*turbo_dc_owner_operation_fn)(void *context);
+TURBO_MEDIA_API int turbo_dc_peer_run_on_owner(turbo_dc_peer_t *peer,
+    turbo_dc_owner_operation_fn operation, void *context);
+
 /**
  * Set ICE agent for this peer (ICE transport mode only)
  *
