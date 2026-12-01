@@ -498,13 +498,12 @@ TURBO_MEDIA_API turbo_dc_channel_config_t turbo_dc_default_channel_config(void);
  *
  * Call periodically (e.g., every 10 ms) from an external control loop.
  * PeerConnection poll already invokes this function. All callers share
- * one clock and a single active pump; repeated calls do not multiply
- * elapsed time. A competing or recursive pump, or a call on a
- * DataChannel owner, does not advance the clock. The next admitted
- * external pump accounts for the remaining elapsed time. All SCTP native
- * callbacks, including those produced on the peer owner, are delivered
- * after the native callback returns, on the existing owner poll path.
- * Returning from this function does not imply application delivery.
+ * one clock; repeated calls do not multiply elapsed time. The pump
+ * may wait for an in-progress clock advance or association creation.
+ * Association creation advances the shared clock before installing INIT
+ * timers. An explicit pump on a DataChannel owner is rejected. All SCTP
+ * native callbacks are deferred to the owner poll path. Returning from
+ * this function does not imply application delivery.
  */
 TURBO_MEDIA_API void turbo_dc_handle_timers(void);
 
