@@ -3,6 +3,7 @@
 #include "turbo_media_webrtc_backend.h"
 #include "turbo_pipeline.h"
 #include "turbo_peer_connection.h"
+#include "turbo_srtp.h"
 #include <turbo_rtp_packet.h>
 #include <turbo_rtsp_rtp.h>
 #include <turbo_rtcp_cname.h>
@@ -1297,6 +1298,61 @@ done:
     return result;
 }
 
+/* Exercise the real media ingress with authenticated, structurally invalid
+ * SRTCP from the already negotiated peer. A separate verifier proves that
+ * parser rejection is not simply a bad authentication tag. Use an SSRC
+ * outside the sender's live RTP/SRTCP stream to avoid its replay index. */
+static int rtc_qualify_authenticated_rtcp(turbo_peer_connection_t *sender,
+    turbo_media_context_t *receiver, uint32_t live_ssrc) {
+    turbo_dc_peer_t *dc = turbo_peer_connection_get_dc_peer(sender);
+    srtp_keying_material_t keys;
+    const uint16_t profile = turbo_dc_peer_get_srtp_keys(dc, &keys);
+    if (!profile) return -1;
+    srtp_session_config_t config = {
+        .is_sender = 1, .is_dtls_client = !turbo_dc_peer_is_dtls_server(dc),
+        .profile = profile, .keys = &keys
+    };
+    srtp_session_t *out = srtp_session_create(&config);
+    config.is_sender = 0;
+    config.is_dtls_client = !config.is_dtls_client;
+    srtp_session_t *verify = srtp_session_create(&config);
+    int result = -1;
+    if (!out || !verify) goto done;
+
+    const uint32_t probe = (live_ssrc ^ UINT32_C(0x80000000))
+        ? (live_ssrc ^ UINT32_C(0x80000000)) : UINT32_C(1);
+    uint8_t packet[128] = {0x81u, 206u, 0u, 1u,
+        (uint8_t)(probe >> 24u), (uint8_t)(probe >> 16u),
+        (uint8_t)(probe >> 8u), (uint8_t)probe};
+    uint8_t plain[8], copy[128];
+    memcpy(plain, packet, sizeof(plain));
+    size_t len = sizeof(plain);
+    /* Truncated PLI: authenticated header and sender SSRC, no media SSRC. */
+    if (turbo_srtcp_protect(out, packet, &len, sizeof(packet)) != 0) goto done;
+    memcpy(copy, packet, len);
+    size_t verified_len = len;
+    if (turbo_srtcp_unprotect(verify, copy, &verified_len) != 0 ||
+        verified_len != sizeof(plain) || memcmp(copy, plain, sizeof(plain)) != 0 ||
+        turbo_media_feed_data(receiver, packet, len) != -1)
+        goto done;
+
+    /* A valid RR after rejection must still be admitted exactly once. */
+    memcpy(packet, plain, sizeof(plain));
+    packet[0] = 0x80u;
+    packet[1] = 201u;
+    len = sizeof(plain);
+    if (turbo_media_feed_data(receiver, packet, len) != -1 ||
+        turbo_srtcp_protect(out, packet, &len, sizeof(packet)) != 0 ||
+        turbo_media_feed_data(receiver, packet, len) != 0 ||
+        turbo_media_feed_data(receiver, packet, len) != -1)
+        goto done;
+    result = 0;
+done:
+    srtp_session_destroy(verify);
+    srtp_session_destroy(out);
+    return result;
+}
+
 static int rtc_native_qualify_restart(void) {
     rtc_native_capture_t rcv = {0}, snd = {0};
     rtc_native_capture_init(&rcv);
@@ -1492,6 +1548,8 @@ static int rtc_native_qualify_restart(void) {
             turbo_media_feed_data(ctx, original[1]->bytes, original[1]->len) != -1 ||
             pcm.received != 3u || pcm.error)
             goto done;
+        stage = "authenticated RTCP structure and replay rejection";
+        if (rtc_qualify_authenticated_rtcp(sender, ctx, ssrc) != 0) goto done;
         stage = "admitted SRTP send drains before track retirement";
         result = rtc_qualify_send_retirement(sender, send);
     }

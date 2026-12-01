@@ -176,10 +176,6 @@ set(TURBO_MEDIA_RTC_SOURCES
     src/rtc/media/turbo_peer_connection.c)
 
 add_library(turbo_media_rtc SHARED)
-if(MINGW AND CMAKE_C_COMPILER_ID STREQUAL "Clang")
-  set_property(SOURCE src/rtc/media/turbo_media_engine.c APPEND PROPERTY
-               COMPILE_OPTIONS -fms-extensions)
-endif()
 turbo_media_configure_component(turbo_media_rtc RTC)
 target_sources(turbo_media_rtc PRIVATE ${TURBO_MEDIA_RTC_SOURCES})
 target_include_directories(

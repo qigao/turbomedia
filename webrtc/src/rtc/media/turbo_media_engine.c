@@ -24,10 +24,6 @@
 #include <string.h>
 #include <stdatomic.h>
 
-#if defined(_WIN32) && (defined(_MSC_VER) || defined(__clang__))
-#include <windows.h>
-#endif
-
 #if defined(TURBO_MEDIA_PRODUCT_CLIENT)
 #define MEDIA_MAX_NATIVE_VIDEO_MODES 256
 #endif
@@ -376,8 +372,7 @@ static const char *media_video_codec_name(turbo_codec_type_t codec_type) {
  * ============================================================================= */
 
 static void on_rtcp_packet(int type, const void *data, size_t len, void *user_data);
-static void handle_rtcp_pli(turbo_media_context_t *ctx, const rtcp_pli_t *pli);
-static void handle_rtcp_fir(turbo_media_context_t *ctx, const rtcp_fir_t *fir);
+static void handle_rtcp_keyframe(turbo_media_context_t *ctx, uint32_t media_ssrc);
 static void handle_rtcp_nack(turbo_media_context_t *ctx, const void *data, size_t len);
 static void handle_rtcp_twcc(turbo_media_context_t *ctx, const rtcp_twcc_t *twcc);
 static void send_rtcp_reports(turbo_media_context_t *ctx, uint64_t now);
@@ -388,7 +383,7 @@ static void send_nack_for_track(turbo_media_track_t *track, turbo_media_context_
 static void handle_rtcp_sr(turbo_media_context_t *ctx, const rtcp_sr_t *sr);
 static void handle_rtcp_rr(turbo_media_context_t *ctx, const rtcp_rr_block_t *block);
 static void handle_rtcp_psfb(turbo_media_context_t *ctx, const void *data, size_t len);
-static void handle_rtcp_remb(turbo_media_context_t *ctx, const void *data, size_t len);
+static void handle_rtcp_remb(turbo_media_context_t *ctx, const uint8_t *packet);
 static int init_encoder(turbo_media_track_t *track);
 static int init_decoder(turbo_media_track_t *track);
 
@@ -931,35 +926,18 @@ static int media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size
   if (!ctx || !data || len < 4) return -1;
   if (len > sizeof(packet_buf)) return -1;
   packet_type = data[1];
-  looks_rtcp = packet_type >= RTCP_SR && packet_type <= RTCP_PSFB;
-
-  if (!looks_rtcp && len < 12) return -1;
+  /* RTP/RTCP mux reserves the entire RTCP packet-type range. */
+  looks_rtcp = packet_type >= 192u && packet_type <= 223u;
 
   if (looks_rtcp) {
-    {
-      size_t srtcp_len = len;
-      memcpy(packet_buf, data, len);
-      if (turbo_srtcp_unprotect(ctx->rtcp_session, packet_buf, &srtcp_len) == 0) {
-#if defined(_WIN32) && (defined(_MSC_VER) || defined(__clang__))
-        /* Windows can raise SEH here when a bad or racing control packet
-         * reaches the RTCP dispatcher. Treat it as a dropped feedback
-         * packet instead of taking down the whole media pipeline. */
-        __try {
-#endif
-          int parsed = rtcp_compound_parse(packet_buf, srtcp_len, on_rtcp_packet, ctx);
-          if (parsed > 0) {
-            return 0;
-          }
-#if defined(_WIN32) && (defined(_MSC_VER) || defined(__clang__))
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-          return 0;
-        }
-#endif
-        return 0;
-      }
-      return 0;
-    }
+    size_t srtcp_len = len;
+    memcpy(packet_buf, data, len);
+    if (turbo_srtcp_unprotect(ctx->rtcp_session, packet_buf, &srtcp_len) != 0)
+      return -1;
+    return rtcp_compound_parse(packet_buf, srtcp_len, on_rtcp_packet, ctx) > 0 ? 0 : -1;
   }
+
+  if (len < 12u) return -1;
 
   rtp_packet_t pkt;
   memset(&pkt, 0, sizeof(pkt));
@@ -1031,7 +1009,9 @@ static int media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size
 
   /* Extract TWCC sequence number if present */
   if (track->twcc_receiver && track->transport_cc_ext_id > 0 && pkt.header.extension) {
-    uint8_t twcc_data[2];
+    /* The shared RTP getter copies a complete one-byte extension (up to
+     * 16 bytes). Validate its negotiated two-byte TWCC format after copying. */
+    uint8_t twcc_data[sizeof(pkt.extensions[0].data)];
     uint8_t twcc_len;
     if (rtp_packet_get_extension(&pkt, (uint8_t)track->transport_cc_ext_id, twcc_data, &twcc_len) ==
             0 &&
@@ -1075,32 +1055,15 @@ int turbo_media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size_
   return media_run_on_owner(ctx, media_feed_data_owner, &operation);
 }
 
-static void handle_rtcp_pli(turbo_media_context_t *ctx, const rtcp_pli_t *pli) {
-  /* Find SENDONLY track by media SSRC */
+static void handle_rtcp_keyframe(turbo_media_context_t *ctx, uint32_t media_ssrc) {
   for (int i = 0; i < ctx->track_count; i++) {
     turbo_media_track_t *track = ctx->tracks[i];
-    if (track->direction & TURBO_MEDIA_DIRECTION_SENDONLY) {
-      if (rtp_session_get_ssrc(track->rtp_session) == pli->media_ssrc) {
-        if (track->encoder) {
-          turbo_codec_request_keyframe((turbo_codec_t *)track->encoder);
-        }
-        break;
-      }
-    }
-  }
-}
-
-static void handle_rtcp_fir(turbo_media_context_t *ctx, const rtcp_fir_t *fir) {
-  /* Similar to PLI */
-  for (int i = 0; i < ctx->track_count; i++) {
-    turbo_media_track_t *track = ctx->tracks[i];
-    if (track->direction & TURBO_MEDIA_DIRECTION_SENDONLY) {
-      if (rtp_session_get_ssrc(track->rtp_session) == fir->media_ssrc) {
-        if (track->encoder) {
-          turbo_codec_request_keyframe((turbo_codec_t *)track->encoder);
-        }
-        break;
-      }
+    if ((track->direction & TURBO_MEDIA_DIRECTION_SENDONLY) &&
+        track->type == TURBO_RTC_MEDIA_TRACK_VIDEO &&
+        rtp_session_get_ssrc(track->rtp_session) == media_ssrc) {
+      if (track->encoder)
+        turbo_codec_request_keyframe((turbo_codec_t *)track->encoder);
+      break;
     }
   }
 }
@@ -1109,21 +1072,12 @@ static void on_rtcp_packet(int type, const void *data, size_t len, void *user_da
   turbo_media_context_t *ctx = (turbo_media_context_t *)user_data;
   const uint8_t *packet = (const uint8_t *)data;
 
-  if (!packet || len < 4) {
-    return;
-  }
+  /* The compound parser has already validated lengths and final padding. */
+  const size_t body_len = len - ((packet[0] & 0x20u) ? packet[len - 1u] : 0u);
 
   switch (type) {
   case RTCP_SR: {
     rtcp_sr_t sr;
-
-    size_t body_len = len;
-    if (packet[0] & 0x20u) {
-      const size_t padding = packet[len - 1u];
-      if (!padding || padding > len - 4u) break;
-      body_len -= padding;
-    }
-    if (body_len < 28u + (size_t)(packet[0] & 0x1fu) * 24u) break;
 
     memset(&sr, 0, sizeof(sr));
     sr.ssrc = read_u32(packet + 4);
@@ -1167,10 +1121,6 @@ static void on_rtcp_packet(int type, const void *data, size_t len, void *user_da
   case RTCP_RR: {
     uint8_t block_count = packet[0] & 0x1F;
 
-    if (len < 8 + ((size_t)block_count * 24u)) {
-      break;
-    }
-
     for (uint8_t i = 0; i < block_count; ++i) {
       rtcp_rr_block_t block;
       parse_rtcp_rr_block(packet + 8 + ((size_t)i * 24u), &block);
@@ -1194,7 +1144,7 @@ static void on_rtcp_packet(int type, const void *data, size_t len, void *user_da
     break;
   }
   case RTCP_PSFB: {
-    handle_rtcp_psfb(ctx, data, len);
+    handle_rtcp_psfb(ctx, data, body_len);
     break;
   }
   }
@@ -1240,54 +1190,32 @@ static void handle_rtcp_rr(turbo_media_context_t *ctx, const rtcp_rr_block_t *bl
 
 /* Handle RTCP PSFB (Payload-Specific Feedback) */
 static void handle_rtcp_psfb(turbo_media_context_t *ctx, const void *data, size_t len) {
-  uint8_t fmt = ((const uint8_t *)data)[0] & 0x1F;
+  const uint8_t *packet = data;
+  const uint8_t fmt = packet[0] & 0x1fu;
   if (fmt == RTCP_PLI) {
-    rtcp_pli_t pli;
-    pli.sender_ssrc = read_u32((const uint8_t *)data + 4);
-    pli.media_ssrc = read_u32((const uint8_t *)data + 8);
-    handle_rtcp_pli(ctx, &pli);
+    handle_rtcp_keyframe(ctx, read_u32(packet + 8));
   } else if (fmt == RTCP_FIR) {
-    rtcp_fir_t fir;
-    fir.sender_ssrc = read_u32((const uint8_t *)data + 4);
-    fir.media_ssrc = read_u32((const uint8_t *)data + 8);
-    handle_rtcp_fir(ctx, &fir);
-  } else if (fmt == RTCP_REMB) {
-    handle_rtcp_remb(ctx, data, len);
+    /* RFC 5104: each complete FCI entry names its own target SSRC. */
+    for (size_t offset = 12u; offset < len; offset += 8u)
+      handle_rtcp_keyframe(ctx, read_u32(packet + offset));
+  } else if (fmt == RTCP_REMB && len >= 16u && memcmp(packet + 12, "REMB", 4) == 0) {
+    handle_rtcp_remb(ctx, packet);
   }
 }
 
-/* Handle RTCP REMB (Receiver Estimated Maximum Bitrate) */
-static void handle_rtcp_remb(turbo_media_context_t *ctx, const void *data, size_t len) {
-  const uint8_t *packet = (const uint8_t *)data;
-  uint8_t num_ssrcs;
-  uint8_t exp;
-  uint32_t mantissa;
-  uint32_t bitrate;
-  uint64_t bitrate64;
-  size_t ssrcs_offset = 20;
+/* The compound parser validates the REMB identifier's count and body size. */
+static void handle_rtcp_remb(turbo_media_context_t *ctx, const uint8_t *packet) {
+  const uint8_t num_ssrcs = packet[16];
+  const uint8_t exp = (uint8_t)(packet[17] >> 2);
+  const uint32_t mantissa = ((uint32_t)(packet[17] & 0x03u) << 16) |
+      ((uint32_t)packet[18] << 8) | packet[19];
+  const size_t ssrcs_offset = 20u;
   int matched = 0;
 
-  if (!ctx || !packet || len < 24) {
-    return;
-  }
-
-  if (packet[12] != 'R' || packet[13] != 'E' || packet[14] != 'M' || packet[15] != 'B') {
-    return;
-  }
-
-  num_ssrcs = packet[16];
-  if (num_ssrcs == 0 || len < ssrcs_offset + ((size_t)num_ssrcs * 4U)) {
-    return;
-  }
-
-  exp = (uint8_t)((packet[17] >> 2) & 0x3FU);
-  mantissa =
-      (((uint32_t)packet[17] & 0x03U) << 16) | ((uint32_t)packet[18] << 8) | (uint32_t)packet[19];
-  bitrate64 = ((uint64_t)mantissa) << exp;
-  bitrate = bitrate64 > 0xFFFFFFFFULL ? 0xFFFFFFFFu : (uint32_t)bitrate64;
-  if (bitrate == 0) {
-    return;
-  }
+  if (mantissa == 0) return;
+  /* Saturate before shifting, including wire exponents above 31. */
+  const uint32_t bitrate = exp >= 32u || mantissa > (UINT32_MAX >> exp)
+      ? UINT32_MAX : mantissa << exp;
 
   for (int i = 0; i < ctx->track_count; i++) {
     turbo_media_track_t *track = ctx->tracks[i];
