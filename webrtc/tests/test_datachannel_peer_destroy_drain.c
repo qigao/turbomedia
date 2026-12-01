@@ -634,9 +634,9 @@ static void get_listener_port(void *user, void *result) {
 /* Both endpoints have a real DTLS session, but the remote endpoint has
  * SCTP disabled. Start one genuine native association and observe the
  * library's INIT timeout counter rather than a synthetic timer callback. */
-static void start_unanswered_sctp(void *user, void *witness) {
+static void prepare_unanswered_sctp(void *user, void *unused) {
   turbo_dc_peer_t *peer = user;
-  atomic_uint *packets = witness;
+  (void)unused;
   assert(turbo_dc_peer_is_on_owner(peer));
   assert(peer->dtls.handshake_done && !peer->sctp.socket);
   assert(sctp_session_init(peer) == 0);
@@ -653,6 +653,12 @@ static void start_unanswered_sctp(void *user, void *witness) {
   };
   assert(usrsctp_setsockopt(peer->sctp.socket, IPPROTO_SCTP, SCTP_INITMSG,
                            &init, sizeof(init)) == 0);
+}
+
+static void start_unanswered_sctp(void *user, void *witness) {
+  turbo_dc_peer_t *peer = user;
+  atomic_uint *packets = witness;
+  assert(turbo_dc_peer_is_on_owner(peer));
   assert(sctp_start_association(peer) == 0);
   /* connect() ran on this same owner and produced a native INIT. It must
    * publish the packet, not invoke DTLS transport code on the native stack. */
@@ -707,10 +713,19 @@ static void pump_native_sctp_timers(void *context) {
 
 static void qualify_sctp_operation_clock(void *user, void *witness) {
   turbo_dc_peer_t *peer = user;
-  const enum { CLOCK_INPUT, CLOCK_SEND, CLOCK_STREAM_RESET } operations[] = {
-    CLOCK_INPUT, CLOCK_SEND, CLOCK_STREAM_RESET
+  turbo_dc_peer_t *sibling = turbo_dc_peer_create(peer->ctx, NULL, 0, NULL);
+  assert(sibling && !sibling->sctp.socket);
+  const enum {
+    CLOCK_INPUT, CLOCK_SEND, CLOCK_STREAM_RESET, CLOCK_SOCKET_CREATE, CLOCK_SOCKET_CLOSE
+  } operations[] = {
+    CLOCK_INPUT, CLOCK_SEND, CLOCK_STREAM_RESET, CLOCK_SOCKET_CREATE, CLOCK_SOCKET_CLOSE
   };
   for (size_t i = 0; i < sizeof(operations) / sizeof(operations[0]); ++i) {
+    if (operations[i] == CLOCK_SOCKET_CLOSE) {
+      assert(sctp_session_init(sibling) == 0);
+      assert(sctp_start_association(sibling) == 0);
+    }
+    prepare_unanswered_sctp(peer, NULL);
     start_unanswered_sctp(peer, witness);
     struct sctpstat before = {0}, after = {0};
     usrsctp_get_stat(&before);
@@ -734,13 +749,28 @@ static void qualify_sctp_operation_clock(void *user, void *witness) {
     case CLOCK_STREAM_RESET:
       (void)sctp_reset_channel_stream(peer, 0u);
       break;
+    case CLOCK_SOCKET_CREATE:
+      assert(sctp_session_init(sibling) == 0);
+      break;
+    case CLOCK_SOCKET_CLOSE: {
+      void *identity = sibling->sctp.address;
+      uint8_t wire[12] = {0};
+      sctp_session_close(sibling);
+      assert(!sibling->sctp.socket && !sibling->sctp.address);
+      assert(!sibling->sctp.callback_count);
+      assert(sctp_outbound_packet_cb(identity, wire, sizeof(wire), 0, 0) == -1);
+      break;
+    }
     }
 
     usrsctp_get_stat(&after);
     assert(after.sctps_timoinit == before.sctps_timoinit + 1u);
     /* Retire before owner progress can deliver any queued test packets. */
     sctp_session_close(peer);
+    if (operations[i] == CLOCK_SOCKET_CREATE)
+      sctp_session_close(sibling);
   }
+  turbo_dc_peer_destroy(sibling);
 }
 
 static void qualify_sctp_timer_progress(turbo_dc_peer_t *client) {
@@ -751,9 +781,10 @@ static void qualify_sctp_timer_progress(turbo_dc_peer_t *client) {
                                   client, &probe) == SALTS_OK);
   assert(dc_peer_post_owner_sync(client, qualify_sctp_operation_clock,
                                   client, &probe.packets) == SALTS_OK);
-  /* Establish a known previous pump, then leave SCTP idle longer than
-   * the new association's 300 ms initial RTO. Do not pump again before
-   * native Connect; otherwise the test would conceal a stale tick epoch. */
+  assert(dc_peer_post_owner_sync(client, prepare_unanswered_sctp,
+                                  client, NULL) == SALTS_OK);
+  /* Prepare before the idle interval so socket creation does not advance
+   * the clock immediately before native Connect. */
   turbo_dc_handle_timers();
   sleep_ms(450);
   assert(dc_peer_post_owner_sync(client, start_unanswered_sctp,
