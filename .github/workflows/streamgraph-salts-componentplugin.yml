@@ -1,21 +1,23 @@
 name: StreamGraph native ACE generation
 
-on:
+'on':
   pull_request:
     paths:
-      - 'streamgraph/**'
-      - 'cmake/ci/sdk-lock.json'
-      - 'cmake/ci/restore-split-sdks.py'
-      - '.github/actions/restore-native-sdks/**'
-      - '.github/workflows/streamgraph-salts-componentplugin.yml'
+      - 'streamgraph/src/**/*.[ch]'
+      - 'streamgraph/include/**/*.[ch]'
+      - 'media/codec/include/turbo_export.h'
+      - 'streamgraph/tests/installed_salts/real_component_provider.c'
+      - 'streamgraph/tests/installed_salts/provider_contract.h'
+      - 'streamgraph/tests/installed_salts/test_native_ace_generation.c'
   push:
     branches: [master]
     paths:
-      - 'streamgraph/**'
-      - 'cmake/ci/sdk-lock.json'
-      - 'cmake/ci/restore-split-sdks.py'
-      - '.github/actions/restore-native-sdks/**'
-      - '.github/workflows/streamgraph-salts-componentplugin.yml'
+      - 'streamgraph/src/**/*.[ch]'
+      - 'streamgraph/include/**/*.[ch]'
+      - 'media/codec/include/turbo_export.h'
+      - 'streamgraph/tests/installed_salts/real_component_provider.c'
+      - 'streamgraph/tests/installed_salts/provider_contract.h'
+      - 'streamgraph/tests/installed_salts/test_native_ace_generation.c'
   workflow_dispatch:
 
 permissions:

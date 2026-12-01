@@ -1,16 +1,25 @@
 name: StreamGraph native FFmpeg decode provider
 
 'on':
-  push:
-    paths:
-      - 'cmake/ci/m16-sdk-lock.json'
-      - 'streamgraph/**'
-      - '.github/workflows/streamgraph-ffmpeg-provider.yml'
   pull_request:
     paths:
-      - 'cmake/ci/m16-sdk-lock.json'
-      - 'streamgraph/**'
-      - '.github/workflows/streamgraph-ffmpeg-provider.yml'
+      - 'streamgraph/src/**/*.[ch]'
+      - 'streamgraph/include/**/*.[ch]'
+      - 'media/codec/include/turbo_export.h'
+      - 'streamgraph/adapters/ffmpeg/src/**/*.[ch]'
+      - 'streamgraph/adapters/ffmpeg/include/**/*.[ch]'
+      - 'streamgraph/adapters/ffmpeg/tests/test_*.c'
+      - 'streamgraph/adapters/ffmpeg/tests/*.h'
+  push:
+    branches: [master]
+    paths:
+      - 'streamgraph/src/**/*.[ch]'
+      - 'streamgraph/include/**/*.[ch]'
+      - 'media/codec/include/turbo_export.h'
+      - 'streamgraph/adapters/ffmpeg/src/**/*.[ch]'
+      - 'streamgraph/adapters/ffmpeg/include/**/*.[ch]'
+      - 'streamgraph/adapters/ffmpeg/tests/test_*.c'
+      - 'streamgraph/adapters/ffmpeg/tests/*.h'
   workflow_dispatch:
 
 permissions:
