@@ -107,6 +107,13 @@ struct turbo_media_context_s {
   sync_mutex_t srtp_mutex;
   int srtp_mutex_initialized;
 
+  /* A lifetime gate, not a lock held during codec work, callbacks or
+   * cross-owner transport submission. The external control owner closes
+   * admission and drains users before retiring resources. */
+  sync_cond_t work_drained;
+  unsigned active_work;
+  int work_paused;
+
   /* Tracks */
   turbo_media_track_t *tracks[TURBO_MEDIA_MAX_TRACKS];
   int track_count;
@@ -128,6 +135,49 @@ struct turbo_media_context_s {
  * ============================================================================= */
 
 #define MEDIA_RTP_PAYLOAD_MTU 1100
+
+static int media_work_enter(turbo_media_context_t *ctx) {
+  sync_mutex_lock(&ctx->srtp_mutex);
+  if (ctx->work_paused) {
+    sync_mutex_unlock(&ctx->srtp_mutex);
+    return -1;
+  }
+  ++ctx->active_work;
+  sync_mutex_unlock(&ctx->srtp_mutex);
+  return 0;
+}
+
+static void media_work_leave(turbo_media_context_t *ctx) {
+  sync_mutex_lock(&ctx->srtp_mutex);
+  if (--ctx->active_work == 0) sync_cond_broadcast(&ctx->work_drained);
+  sync_mutex_unlock(&ctx->srtp_mutex);
+}
+
+/* External control owner only. No admitted callback may synchronously
+ * retire its own context or track. cond_wait releases the SRTP mutex. */
+static void media_work_quiesce(turbo_media_context_t *ctx, turbo_media_track_t *track) {
+  sync_mutex_lock(&ctx->srtp_mutex);
+  ctx->work_paused = 1;
+  if (track && atomic_load(&track->state) != TURBO_MEDIA_STATE_STOPPED)
+    atomic_store(&track->state, TURBO_MEDIA_STATE_STOPPING);
+  while (ctx->active_work)
+    sync_cond_wait(&ctx->work_drained, &ctx->srtp_mutex);
+  sync_mutex_unlock(&ctx->srtp_mutex);
+}
+
+static void media_work_resume(turbo_media_context_t *ctx) {
+  sync_mutex_lock(&ctx->srtp_mutex);
+  ctx->work_paused = 0;
+  sync_mutex_unlock(&ctx->srtp_mutex);
+}
+
+static void media_remove_track(turbo_media_track_t *track);
+static void media_stop_track(turbo_media_track_t *track);
+static int media_start_track(turbo_media_track_t *track);
+static int media_send_frame(turbo_media_track_t *track, const uint8_t *data,
+                            size_t len, uint64_t timestamp);
+static void media_request_keyframe(turbo_media_track_t *track);
+
 
 static uint64_t get_time_ms(void) { return monotonic_ms(); }
 
@@ -430,16 +480,19 @@ turbo_media_context_t *turbo_media_create(turbo_dc_peer_t *peer, void *user_data
   ctx->user_data = user_data;
   ctx->rtcp_interval_ms = 5000; /* Default 5 second RTCP interval */
   sync_mutex_init(&ctx->srtp_mutex);
+  sync_cond_init(&ctx->work_drained);
   ctx->srtp_mutex_initialized = 1;
 
   /* Initialize SRTP library */
   if (srtp_lib_init() != 0) {
+    sync_cond_destroy(&ctx->work_drained);
     sync_mutex_destroy(&ctx->srtp_mutex);
     free(ctx);
     return NULL;
   }
 
   if (turbo_dc_peer_set_transport_data_handler(peer, on_transport_data, ctx) != 0) {
+    sync_cond_destroy(&ctx->work_drained);
     sync_mutex_destroy(&ctx->srtp_mutex);
     free(ctx);
     return NULL;
@@ -456,15 +509,11 @@ void turbo_media_destroy(turbo_media_context_t *ctx) {
     (void)turbo_dc_peer_set_transport_data_handler(ctx->peer, NULL, NULL);
   }
 
-  /* Destroy all tracks */
-  while (ctx->track_count > 0) {
-    turbo_media_track_t *track = ctx->tracks[ctx->track_count - 1];
-    if (!track) {
-      ctx->track_count--;
-      continue;
-    }
-    turbo_media_remove_track(track);
-  }
+  /* Revoke and drain admitted timer, direct ingress and send work too.
+   * The context remains alive until all leases and capture callbacks exit. */
+  media_work_quiesce(ctx, NULL);
+  while (ctx->track_count > 0)
+    media_remove_track(ctx->tracks[ctx->track_count - 1]);
 
   sync_mutex_lock(&ctx->srtp_mutex);
   if (ctx->rtcp_session) {
@@ -474,6 +523,7 @@ void turbo_media_destroy(turbo_media_context_t *ctx) {
   sync_mutex_unlock(&ctx->srtp_mutex);
 
   if (ctx->srtp_mutex_initialized) {
+    sync_cond_destroy(&ctx->work_drained);
     sync_mutex_destroy(&ctx->srtp_mutex);
   }
   free(ctx);
@@ -481,7 +531,7 @@ void turbo_media_destroy(turbo_media_context_t *ctx) {
 
 void *turbo_media_get_user_data(turbo_media_context_t *ctx) { return ctx ? ctx->user_data : NULL; }
 
-int turbo_media_setup_srtp(turbo_media_context_t *ctx) {
+static int media_setup_srtp(turbo_media_context_t *ctx) {
   if (!ctx || !ctx->peer) return -1;
 
   srtp_keying_material_t material;
@@ -540,6 +590,33 @@ fail:
   return -1;
 }
 
+int turbo_media_setup_srtp(turbo_media_context_t *ctx) {
+  if (!ctx || media_work_enter(ctx) != 0) return -1;
+  int result = media_setup_srtp(ctx);
+  media_work_leave(ctx);
+  return result;
+}
+
+/* DTLS owner activation is one admitted registry traversal. It cannot retain
+ * an unleased track pointer across an external retirement. */
+int turbo_media_activate_receive_tracks(turbo_media_context_t *ctx) {
+  if (media_work_enter(ctx) != 0) return -1;
+  int result = media_setup_srtp(ctx);
+  if (result == 0) {
+    for (int i = 0; i < ctx->track_count; ++i) {
+      turbo_media_track_t *track = ctx->tracks[i];
+      if ((track->direction & TURBO_MEDIA_DIRECTION_RECVONLY) &&
+          atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE &&
+          media_start_track(track) != 0) {
+        result = -1;
+        break;
+      }
+    }
+  }
+  media_work_leave(ctx);
+  return result;
+}
+
 void turbo_media_bind_ice_owner(turbo_media_context_t *ctx, turbo_ice_owner_t *owner) {
   ctx->ice_owner = owner;
 }
@@ -557,7 +634,7 @@ int turbo_media_get_path_rtt(const turbo_media_context_t *ctx, uint32_t *rtt_ms,
 }
 
 int turbo_media_handle_timers(turbo_media_context_t *ctx) {
-  if (!ctx) return 0;
+  if (!ctx || media_work_enter(ctx) != 0) return 0;
 
   uint64_t now = get_time_ms();
   int next_timer = 1000; /* Default 1 second */
@@ -573,6 +650,7 @@ int turbo_media_handle_timers(turbo_media_context_t *ctx) {
   /* Process jitter buffers for receive tracks */
   process_jitter_buffers(ctx, now);
 
+  media_work_leave(ctx);
   return next_timer;
 }
 
@@ -750,7 +828,7 @@ static void process_jitter_buffers(turbo_media_context_t *ctx, uint64_t now) {
                                           frame_data, &frame_len,
                                           &frame_complete) != TURBO_CODEC_OK) {
               free(decoded);
-              turbo_media_track_request_keyframe(track);
+              media_request_keyframe(track);
               continue;
             }
 
@@ -782,7 +860,7 @@ static void process_jitter_buffers(turbo_media_context_t *ctx, uint64_t now) {
             track->stats.frames_recv++;
           } else if (track->type == TURBO_RTC_MEDIA_TRACK_VIDEO) {
             /* Decoding failed, likely due to packet loss, request keyframe */
-            turbo_media_track_request_keyframe(track);
+            media_request_keyframe(track);
           }
           free(decoded);
         } else {
@@ -834,7 +912,7 @@ static void send_nack_for_track(turbo_media_track_t *track, turbo_media_context_
   turbo_dc_peer_send_transport_data(ctx->peer, nack_buf, nack_len);
 }
 
-int turbo_media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size_t len) {
+static int media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size_t len) {
   uint8_t packet_buf[RTP_MAX_PACKET + SRTP_MAX_TRAILER_LEN];
   const uint8_t *packet = data;
   size_t packet_len = len;
@@ -970,6 +1048,13 @@ int turbo_media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size_
 
   /* Insert into jitter buffer */
   return jitter_buffer_put(track->jitter, &pkt, get_time_ms());
+}
+
+int turbo_media_feed_data(turbo_media_context_t *ctx, const uint8_t *data, size_t len) {
+  if (!ctx || media_work_enter(ctx) != 0) return -1;
+  int result = media_feed_data(ctx, data, len);
+  media_work_leave(ctx);
+  return result;
 }
 
 static void handle_rtcp_pli(turbo_media_context_t *ctx, const rtcp_pli_t *pli) {
@@ -1285,7 +1370,11 @@ static void on_audio_captured(capture_t *capture, const uint8_t *samples, size_t
   turbo_media_track_t *track = (turbo_media_track_t *)user_data;
   turbo_speech_audio_frame_t speech_frame;
   turbo_recognition_audio_frame_t recognition_frame;
-  if (!track || atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE) return;
+  if (!track || media_work_enter(track->ctx) != 0) return;
+  if (atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE) {
+    media_work_leave(track->ctx);
+    return;
+  }
 
   if (track->asr) {
     speech_frame.data = samples;
@@ -1314,20 +1403,22 @@ static void on_audio_captured(capture_t *capture, const uint8_t *samples, size_t
   }
 
   /* Capture clocks are microseconds; RTP pacing is owned by the track. */
-  turbo_media_track_send_frame(track, samples, len, 0);
+  media_send_frame(track, samples, len, 0);
+  media_work_leave(track->ctx);
 }
 
 static void on_video_captured(capture_t *capture, const uint8_t *frame, size_t len, int width,
                               int height, uint64_t timestamp, void *user_data) {
   turbo_media_track_t *track = (turbo_media_track_t *)user_data;
-  if (!track || atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE) return;
+  if (!track || media_work_enter(track->ctx) != 0) return;
 
   (void)timestamp;
   (void)width;
   (void)height;
 
   /* Capture clocks are microseconds; RTP pacing is owned by the track. */
-  turbo_media_track_send_frame(track, frame, len, 0);
+  media_send_frame(track, frame, len, 0);
+  media_work_leave(track->ctx);
 }
 #endif
 
@@ -1513,8 +1604,14 @@ turbo_media_track_t *turbo_media_add_video_track(turbo_media_context_t *ctx, int
 
 void turbo_media_remove_track(turbo_media_track_t *track) {
   if (!track) return;
+  turbo_media_context_t *ctx = track->ctx;
+  media_work_quiesce(ctx, track);
+  media_remove_track(track);
+  media_work_resume(ctx);
+}
 
-  turbo_media_track_stop(track);
+static void media_remove_track(turbo_media_track_t *track) {
+  media_stop_track(track);
 
   /* Remove from context */
   turbo_media_context_t *ctx = track->ctx;
@@ -1524,7 +1621,7 @@ void turbo_media_remove_track(turbo_media_track_t *track) {
       for (int j = i; j < ctx->track_count - 1; j++) {
         ctx->tracks[j] = ctx->tracks[j + 1];
       }
-      ctx->track_count--;
+      ctx->tracks[--ctx->track_count] = NULL;
       break;
     }
   }
@@ -1767,6 +1864,13 @@ void turbo_media_track_on_cname(turbo_media_track_t *track, turbo_media_cname_cb
 }
 
 int turbo_media_track_start(turbo_media_track_t *track) {
+  if (!track || media_work_enter(track->ctx) != 0) return -1;
+  int result = media_start_track(track);
+  media_work_leave(track->ctx);
+  return result;
+}
+
+static int media_start_track(turbo_media_track_t *track) {
   if (!track) return -1;
   if (atomic_load(&track->state) == TURBO_MEDIA_STATE_ACTIVE) return 0;
 
@@ -1891,6 +1995,13 @@ static int start_capture_if_present(turbo_media_track_t *track) {
 
 void turbo_media_track_stop(turbo_media_track_t *track) {
   if (!track) return;
+  turbo_media_context_t *ctx = track->ctx;
+  media_work_quiesce(ctx, track);
+  media_stop_track(track);
+  media_work_resume(ctx);
+}
+
+static void media_stop_track(turbo_media_track_t *track) {
   if (atomic_load(&track->state) == TURBO_MEDIA_STATE_STOPPED) return;
 
   atomic_store(&track->state, TURBO_MEDIA_STATE_STOPPING);
@@ -1924,6 +2035,14 @@ void turbo_media_track_stop(turbo_media_track_t *track) {
 
 int turbo_media_track_send_frame(turbo_media_track_t *track, const uint8_t *data, size_t len,
                                  uint64_t timestamp) {
+  if (!track || media_work_enter(track->ctx) != 0) return -1;
+  int result = media_send_frame(track, data, len, timestamp);
+  media_work_leave(track->ctx);
+  return result;
+}
+
+static int media_send_frame(turbo_media_track_t *track, const uint8_t *data, size_t len,
+                            uint64_t timestamp) {
   if (!track || !data) return -1;
   if (atomic_load(&track->state) != TURBO_MEDIA_STATE_ACTIVE) return -1;
   if (!(track->direction & TURBO_MEDIA_DIRECTION_SENDONLY)) return -1;
@@ -2053,8 +2172,8 @@ int turbo_media_track_send_frame(turbo_media_track_t *track, const uint8_t *data
   return 0;
 }
 
-int turbo_media_track_send_speech_frame(turbo_media_track_t *track,
-                                        const turbo_speech_audio_frame_t *frame) {
+static int media_send_speech_frame(turbo_media_track_t *track,
+                                   const turbo_speech_audio_frame_t *frame) {
   size_t bytes_per_frame;
   size_t expected_samples;
   size_t expected_bytes;
@@ -2072,10 +2191,18 @@ int turbo_media_track_send_speech_frame(turbo_media_track_t *track,
       (size_t)track->config.audio.sample_rate * (size_t)track->config.audio.frame_size_ms / 1000U;
   expected_bytes = expected_samples * bytes_per_frame;
   if (expected_samples == 0 || frame->len != expected_bytes) return -1;
-  return turbo_media_track_send_frame(track, frame->data, frame->len, 0);
+  return media_send_frame(track, frame->data, frame->len, 0);
 }
 
-int turbo_media_track_send_rtp_packet(turbo_media_track_t *track, const uint8_t *packet,
+int turbo_media_track_send_speech_frame(turbo_media_track_t *track,
+                                        const turbo_speech_audio_frame_t *frame) {
+  if (!track || media_work_enter(track->ctx) != 0) return -1;
+  int result = media_send_speech_frame(track, frame);
+  media_work_leave(track->ctx);
+  return result;
+}
+
+static int media_send_rtp_packet(turbo_media_track_t *track, const uint8_t *packet,
     size_t len, const turbo_media_rtp_sender_clock_t *source_clock) {
   rtp_packet_t incoming;
   rtp_packet_t outgoing;
@@ -2134,7 +2261,21 @@ int turbo_media_track_send_rtp_packet(turbo_media_track_t *track, const uint8_t 
   return 0;
 }
 
+int turbo_media_track_send_rtp_packet(turbo_media_track_t *track, const uint8_t *packet,
+    size_t len, const turbo_media_rtp_sender_clock_t *source_clock) {
+  if (!track || media_work_enter(track->ctx) != 0) return -1;
+  int result = media_send_rtp_packet(track, packet, len, source_clock);
+  media_work_leave(track->ctx);
+  return result;
+}
+
 void turbo_media_track_request_keyframe(turbo_media_track_t *track) {
+  if (!track || media_work_enter(track->ctx) != 0) return;
+  media_request_keyframe(track);
+  media_work_leave(track->ctx);
+}
+
+static void media_request_keyframe(turbo_media_track_t *track) {
   if (!track || !track->ctx) return;
   if (track->direction & TURBO_MEDIA_DIRECTION_RECVONLY) {
     /* We are receiving, send PLI to the remote sender */

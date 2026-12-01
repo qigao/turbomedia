@@ -338,7 +338,12 @@ TURBO_MEDIA_API turbo_media_track_t *turbo_media_add_video_track(turbo_media_con
 #endif
 
 /**
- * Remove media track
+ * Remove media track and retire its resources after admitted runtime work
+ * drains. The application serializes registry/lifecycle changes on its
+ * external control owner (not a media or transport callback). Stop initiating
+ * work with borrowed track handles before removal; handles do not retain
+ * lifetime after removal returns. Never synchronously retire from a callback
+ * of an admitted operation.
  */
 TURBO_MEDIA_API void turbo_media_remove_track(turbo_media_track_t *track);
 
@@ -423,7 +428,10 @@ TURBO_MEDIA_API void turbo_media_track_on_cname(turbo_media_track_t *track,
 TURBO_MEDIA_API int turbo_media_track_start(turbo_media_track_t *track);
 
 /**
- * Stop media track
+ * Stop media track. Closes runtime admission for the context, drains
+ * existing sends, receives and timers, stops owned capture, and releases
+ * codec resources. Same external control-owner contract as remove_track.
+ * The stopped track remains registered; other tracks resume admission.
  */
 TURBO_MEDIA_API void turbo_media_track_stop(turbo_media_track_t *track);
 
@@ -434,6 +442,10 @@ TURBO_MEDIA_API void turbo_media_track_stop(turbo_media_track_t *track);
  * one configured audio frame: sample_rate * frame_size_ms / 1000 samples per
  * channel. Extra or short PCM is rejected rather than truncated/coerced.
  * For video: YUV420 or RGB frame.
+ *
+ * An admitted call keeps resources alive through synchronous transport
+ * handoff. New work is rejected while the context is retiring resources.
+ * The caller keeps the borrowed track handle alive until admission.
  *
  * @param track     Media track
  * @param data      Frame data

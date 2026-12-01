@@ -8,6 +8,9 @@
  * context before the borrowed ICE owner. Standalone media has no path. */
 void turbo_media_bind_ice_owner(turbo_media_context_t *ctx, turbo_ice_owner_t *owner);
 
+/* DTLS owner installs SRTP and activates receive tracks in one lifetime lease. */
+int turbo_media_activate_receive_tracks(turbo_media_context_t *ctx);
+
 /* Owner-only negotiation preparation: the track is not visible in ctx until
  * commit. The caller reserves capacity for the whole batch before preparing.
  * Commit does not allocate or invoke application callbacks. */

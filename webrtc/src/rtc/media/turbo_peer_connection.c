@@ -409,7 +409,6 @@ static void on_ice_data(salts_ice_agent_t *agent, const void *data, size_t len, 
 static void on_dc_state(turbo_dc_peer_t *peer, turbo_dc_state_t old_state,
                         turbo_dc_state_t new_state, void *user_data) {
     turbo_peer_connection_t *pc = (turbo_peer_connection_t *)user_data;
-    int track_count;
     (void)peer; (void)old_state;
 
     if (!pc || pc->destroying || atomic_load(&pc->negotiation_terminal)) {
@@ -418,32 +417,11 @@ static void on_dc_state(turbo_dc_peer_t *peer, turbo_dc_state_t old_state,
 
     if (new_state == TURBO_DC_STATE_CONNECTED) {
         pc->dtls_connected = 1;
-        /* Initialize SRTP for media */
-        if (pc->media_ctx) {
-             if (turbo_media_setup_srtp(pc->media_ctx) != 0) {
-                 TLOG_ERROR("PeerConnection SRTP setup failed");
-                 notify_state_change(pc, TURBO_PEER_STATE_FAILED);
-                 return;
-             }
-
-             track_count = turbo_media_get_track_count(pc->media_ctx);
-             for (int i = 0; i < track_count; i++) {
-                 turbo_media_track_t *track = turbo_media_get_track(pc->media_ctx, i);
-                 if (!track) {
-                     continue;
-                 }
-                 /* Remote tracks are safe to activate after SRTP keys exist.
-                  * Send tracks may own cameras/screens and remain app-controlled. */
-                 if (turbo_media_track_get_direction(track) & TURBO_MEDIA_DIRECTION_RECVONLY) {
-                     if (turbo_media_track_get_state(track) != TURBO_MEDIA_STATE_ACTIVE &&
-                         turbo_media_track_start(track) != 0) {
-                         TLOG_ERRORF("PeerConnection failed to start recv track[{}]", i);
-                         notify_state_change(pc, TURBO_PEER_STATE_FAILED);
-                         return;
-                     }
-                 }
-             }
-         }
+        if (pc->media_ctx && turbo_media_activate_receive_tracks(pc->media_ctx) != 0) {
+            TLOG_ERROR("PeerConnection SRTP/receive activation failed");
+            notify_state_change(pc, TURBO_PEER_STATE_FAILED);
+            return;
+        }
 
         notify_state_change(pc, TURBO_PEER_STATE_CONNECTED);
     } else if (new_state == TURBO_DC_STATE_FAILED) {
@@ -1171,15 +1149,20 @@ void turbo_peer_connection_destroy(turbo_peer_connection_t *pc) {
     pc->destroying = 1;
     pc->state = TURBO_PEER_STATE_CLOSED;
 
+    /* Revoke and drain the DataChannel owner state/channel callbacks before
+     * destroying the media context they borrow. Leave the transport alive
+     * until admitted media work has completed. */
+    if (pc->dc_peer) {
+        turbo_dc_peer_on_state(pc->dc_peer, NULL);
+        turbo_dc_peer_on_channel(pc->dc_peer, NULL);
+        turbo_dc_peer_on_error(pc->dc_peer, NULL);
+    }
     if (pc->media_ctx) {
         turbo_media_destroy(pc->media_ctx);
         pc->media_ctx = NULL;
     }
 
     if (pc->dc_peer) {
-        turbo_dc_peer_on_state(pc->dc_peer, NULL);
-        turbo_dc_peer_on_channel(pc->dc_peer, NULL);
-        turbo_dc_peer_on_error(pc->dc_peer, NULL);
         turbo_dc_peer_set_external_transport(pc->dc_peer, NULL, NULL);
         turbo_dc_peer_destroy(pc->dc_peer);
         pc->dc_peer = NULL;
