@@ -29,6 +29,35 @@ static atomic_int g_sctp_timer_ready = 0;
 static atomic_flag g_sctp_timer_running = ATOMIC_FLAG_INIT;
 static uint64_t g_sctp_timer_ms;
 
+/* Native timer callbacks can run with SCTP association locks held. Borrow
+ * each affected peer and collect its callback records for this one tick.
+ * Do not wait for an owner or invoke application code until native unwind. */
+typedef struct sctp_timer_record_s {
+    struct sctp_timer_record_s *next;
+    turbo_dc_peer_t *peer;
+    struct socket *socket;
+    void *data;
+    size_t length;
+    struct sctp_rcvinfo rcv;
+    int flags;
+    int inbound;
+} sctp_timer_record_t;
+
+typedef struct {
+    sctp_timer_record_t *head;
+    sctp_timer_record_t *tail;
+} sctp_timer_batch_t;
+
+static SALTS_THREAD_LOCAL sctp_timer_batch_t *sctp_native_timer_batch;
+static void sctp_timer_dispatch(sctp_timer_batch_t *batch);
+
+static void sctp_timer_append(sctp_timer_record_t *record) {
+    sctp_timer_batch_t *batch = sctp_native_timer_batch;
+    if (batch->tail) batch->tail->next = record;
+    else batch->head = record;
+    batch->tail = record;
+}
+
 static void sctp_global_init_once(void) {
     usrsctp_init_nothreads(0, sctp_outbound_packet_cb, NULL);
     usrsctp_sysctl_set_sctp_ecn_enable(0);
@@ -50,7 +79,11 @@ void sctp_global_handle_timers(void) {
         const uint64_t elapsed = now - g_sctp_timer_ms;
         const uint32_t step = elapsed > INT32_MAX ? INT32_MAX : (uint32_t)elapsed;
         g_sctp_timer_ms += step;
+        sctp_timer_batch_t batch = {0};
+        sctp_native_timer_batch = &batch;
         usrsctp_handle_timers(step);
+        sctp_native_timer_batch = NULL;
+        sctp_timer_dispatch(&batch);
     }
     atomic_flag_clear_explicit(&g_sctp_timer_running, memory_order_release);
 }
@@ -165,22 +198,32 @@ int sctp_outbound_packet_cb(void *addr, void *data, size_t length,
         return -1;
     }
 
-    /* usrsctp may emit packets from its timer pump as well as sendv(). Copy
-     * callback-owned bytes before synchronously dispatching DTLS work to
-     * the Peer owner. The packet is bounded to one SCTP wire packet. */
-    command.packet = (uint8_t *)malloc(length);
-    if (!command.packet) {
-        dc_peer_release(peer);
-        return -1;
+    /* The timer callback cannot synchronously wait for a DataChannel
+     * owner that may be entering usrsctp. Copy the native borrowed packet
+     * and transfer this lease to the current tick's handoff batch. */
+    if (sctp_native_timer_batch) {
+        sctp_timer_record_t *record = calloc(1, sizeof(*record) + length);
+        if (!record) {
+            dc_peer_release(peer);
+            return -1;
+        }
+        record->peer = peer;
+        record->data = record + 1;
+        record->length = length;
+        memcpy(record->data, data, length);
+        sctp_timer_append(record);
+        return 0;
     }
-    memcpy(command.packet, data, length);
+
+    /* The normal send path is already on the owner. Its native bytes are
+     * borrowed until synchronous dispatch returns; no extra copy is needed. */
+    command.packet = (uint8_t *)data;
     command.peer = peer;
     command.length = length;
     command.result = -1;
 
     dispatch_status = dc_peer_post_owner_sync(
         peer, sctp_outbound_owner_task, &command, NULL);
-    free(command.packet);
     dc_peer_release(peer);
     return dispatch_status == SALTS_OK ? command.result : -1;
 }
@@ -440,10 +483,33 @@ int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
     int is_binary = 0;
     sctp_reassembly_result_t reassembly;
 
-    (void)sock;
     (void)addr;
     if (!peer || !data || dc_peer_acquire(peer) != 0) {
         if (data) free(data);
+        return 1;
+    }
+
+    if (sctp_native_timer_batch) {
+        sctp_timer_record_t *record = calloc(1, sizeof(*record));
+        if (!record) {
+            /* Receive callbacks own their payload and cannot report an
+             * allocation error to usrsctp. Publish a terminal owner error
+             * instead of silently losing an association notification. */
+            sync_mutex_lock(&peer->operation_mutex);
+            peer->sctp.timer_delivery_failed = 1;
+            sync_mutex_unlock(&peer->operation_mutex);
+            free(data);
+            dc_peer_release(peer);
+            return 1;
+        }
+        record->peer = peer;
+        record->socket = sock;
+        record->data = data;
+        record->length = datalen;
+        record->rcv = rcv;
+        record->flags = flags;
+        record->inbound = 1;
+        sctp_timer_append(record);
         return 1;
     }
 
@@ -576,6 +642,53 @@ int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
     free(data);
     dc_peer_release(peer);
     return 1;
+}
+
+/* The native tick has returned before this task is posted. The retained
+ * peer lease covers owner dispatch and release; closed/replaced sockets do
+ * not receive stale records from a previous association. */
+static void sctp_timer_record_owner(void *arg1, void *arg2) {
+    sctp_timer_record_t *record = arg1;
+    turbo_dc_peer_t *peer = record->peer;
+    (void)arg2;
+    if (!peer->sctp.socket ||
+        peer->state == TURBO_DC_STATE_CLOSED ||
+        peer->state == TURBO_DC_STATE_DISCONNECTING ||
+        peer->state == TURBO_DC_STATE_FAILED)
+        return;
+    if (record->inbound) {
+        if (record->socket != peer->sctp.socket) return;
+        union sctp_sockstore address = {0};
+        void *data = record->data;
+        record->data = NULL; /* The canonical callback owns this allocation. */
+        sctp_inbound_packet_cb(record->socket, address, data, record->length,
+                               record->rcv, record->flags, peer);
+    } else if (dtls_write_application_data(peer, record->data, record->length) != 0) {
+        dc_set_peer_error(peer, TURBO_DC_ERROR_SCTP_SEND,
+                          "SCTP timer packet rejected by DTLS output");
+    }
+}
+
+static void sctp_timer_dispatch(sctp_timer_batch_t *batch) {
+    while (batch->head) {
+        sctp_timer_record_t *record = batch->head;
+        batch->head = record->next;
+        (void)dc_peer_post_owner_sync(record->peer, sctp_timer_record_owner,
+                                      record, NULL);
+        if (record->inbound) free(record->data);
+        dc_peer_release(record->peer);
+        free(record);
+    }
+}
+
+void sctp_timer_deliver_failure(turbo_dc_peer_t *peer) {
+    sync_mutex_lock(&peer->operation_mutex);
+    const int failed = peer->sctp.timer_delivery_failed;
+    peer->sctp.timer_delivery_failed = 0;
+    sync_mutex_unlock(&peer->operation_mutex);
+    if (failed && peer->sctp.socket)
+        dc_fail_peer(peer, TURBO_DC_ERROR_SCTP_RECEIVE,
+                     "SCTP timer callback allocation failed");
 }
 
 /* ============================================================================

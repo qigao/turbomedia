@@ -648,6 +648,35 @@ static void start_unanswered_sctp(void *user, void *unused) {
   assert(sctp_start_association(peer) == 0);
 }
 
+typedef struct {
+  turbo_dc_peer_t *peer;
+  unsigned packets;
+} sctp_timer_output_probe_t;
+
+/* Intercept only retransmitted encrypted application records, after the
+ * actual UDP/DTLS handshake and initial native SCTP INIT. Query the real
+ * socket from the owner during the send callback: the native timer must
+ * have unwound instead of waiting for this owner with its locks held. */
+static void observe_sctp_timer_output(void *context, const void *data, size_t length) {
+  sctp_timer_output_probe_t *probe = context;
+  assert(turbo_dc_peer_is_on_owner(probe->peer));
+  if (length < 13u || ((const uint8_t *)data)[0] != 23u) return;
+  struct sctp_rtoinfo rto = {.srto_assoc_id = SCTP_FUTURE_ASSOC};
+  socklen_t size = sizeof(rto);
+  assert(usrsctp_getsockopt(probe->peer->sctp.socket, IPPROTO_SCTP, SCTP_RTOINFO,
+                           &rto, &size) == 0);
+  ++probe->packets;
+}
+
+static void install_sctp_timer_output_probe(void *arg1, void *arg2) {
+  turbo_dc_peer_t *peer = arg1;
+  assert(turbo_dc_peer_is_on_owner(peer));
+  /* The direct transport remains owned and will be destroyed normally.
+   * dc_submit_dtls uses an explicit external send when one is installed. */
+  peer->external_transport = arg2;
+  peer->external_transport_send = arg2 ? observe_sctp_timer_output : NULL;
+}
+
 static void qualify_sctp_timer_progress(turbo_dc_peer_t *client) {
   struct sctpstat before = {0}, observed = {0};
   /* Account for elapsed time before creating a timer-bearing association. */
@@ -655,6 +684,9 @@ static void qualify_sctp_timer_progress(turbo_dc_peer_t *client) {
   usrsctp_get_stat(&before);
   assert(dc_peer_post_owner_sync(client, start_unanswered_sctp, client, NULL) == SALTS_OK);
   const uint64_t started = monotonic_ms();
+  sctp_timer_output_probe_t probe = {.peer = client};
+  assert(dc_peer_post_owner_sync(client, install_sctp_timer_output_probe,
+                                  client, &probe) == SALTS_OK);
 
   /* Repeated calls in the same wall-clock interval must not behave like
    * a fixed time step per peer. A second initialized context already
@@ -671,11 +703,14 @@ static void qualify_sctp_timer_progress(turbo_dc_peer_t *client) {
   do {
     turbo_dc_handle_timers();
     usrsctp_get_stat(&observed);
-    if (observed.sctps_timoinit != before.sctps_timoinit) break;
+    if (observed.sctps_timoinit != before.sctps_timoinit && probe.packets) break;
     sleep_ms(2);
   } while (monotonic_ms() < deadline);
   assert(observed.sctps_timoinit > before.sctps_timoinit);
   assert(monotonic_ms() - started >= 200u);
+  assert(dc_peer_post_owner_sync(client, install_sctp_timer_output_probe,
+                                  client, NULL) == SALTS_OK);
+  assert(probe.packets > 0u);
 }
 
 static void test_direct_dtls(turbo_dc_transport_t transport) {

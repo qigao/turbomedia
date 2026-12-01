@@ -109,6 +109,7 @@ typedef struct {
     struct socket *socket;
     int connected;
     int reassembly_blocked;
+    int timer_delivery_failed; /* operation_mutex; owner publishes terminal error. */
     sctp_reassembly_slot_t reassembly[SCTP_REASSEMBLY_SLOTS];
 } sctp_session_t;
 
@@ -316,6 +317,7 @@ void dtls_handle_incoming(turbo_dc_peer_t *peer, const void *data, size_t len);
 int sctp_global_init(void);
 void sctp_global_cleanup(void);
 void sctp_global_handle_timers(void);
+void sctp_timer_deliver_failure(turbo_dc_peer_t *peer);
 
 int sctp_session_init(turbo_dc_peer_t *peer);
 void sctp_session_cleanup(turbo_dc_peer_t *peer);
