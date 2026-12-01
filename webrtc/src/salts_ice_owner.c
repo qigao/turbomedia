@@ -18,11 +18,9 @@ enum {
 typedef enum turbo_ice_command_e {
     TURBO_ICE_COMMAND_NONE = 0,
     TURBO_ICE_COMMAND_GET_LOCAL_CREDENTIALS,
-    TURBO_ICE_COMMAND_SET_REMOTE_CREDENTIALS,
+    TURBO_ICE_COMMAND_APPLY_REMOTE_ICE,
     TURBO_ICE_COMMAND_RESTART,
     TURBO_ICE_COMMAND_GATHER,
-    TURBO_ICE_COMMAND_ADD_REMOTE_CANDIDATE,
-    TURBO_ICE_COMMAND_END_OF_CANDIDATES,
     TURBO_ICE_COMMAND_START_CHECKS,
     TURBO_ICE_COMMAND_SEND,
     TURBO_ICE_COMMAND_SET_ALLOW_LOOPBACK,
@@ -39,6 +37,11 @@ typedef enum turbo_ice_command_phase_e {
 typedef struct turbo_ice_command_args_s {
     const char *text_a;
     const char *text_b;
+    const char *const *candidates;
+    size_t candidate_count;
+    int restart;
+    int end_of_candidates;
+    turbo_ice_credentials_t *local_credentials;
     const void *data;
     size_t data_len;
     char *output_a;
@@ -181,21 +184,21 @@ static int turbo_ice_owner_execute(
                 owner->agent, args->output_a, args->output_a_len,
                 args->output_b, args->output_b_len);
             return 0;
-        case TURBO_ICE_COMMAND_SET_REMOTE_CREDENTIALS:
-            return ice_agent_set_remote_credentials(
-                owner->agent, args->text_a, args->text_b);
+        case TURBO_ICE_COMMAND_APPLY_REMOTE_ICE: {
+            const int rc = ice_agent_apply_remote_ice(owner->agent,
+                args->text_a, args->text_b, args->restart, args->candidates,
+                args->candidate_count, args->end_of_candidates);
+            if (rc == 0 && args->local_credentials) {
+                turbo_ice_credentials_t *local = args->local_credentials;
+                ice_agent_get_local_credentials(owner->agent,
+                    local->ufrag, sizeof(local->ufrag), local->pwd, sizeof(local->pwd));
+            }
+            return rc;
+        }
         case TURBO_ICE_COMMAND_RESTART:
             return ice_agent_restart(owner->agent, &args->restart_options);
         case TURBO_ICE_COMMAND_GATHER:
             return ice_agent_gather_candidates(owner->agent);
-        case TURBO_ICE_COMMAND_ADD_REMOTE_CANDIDATE:
-            return ice_agent_add_remote_candidate(owner->agent, args->text_a);
-        case TURBO_ICE_COMMAND_END_OF_CANDIDATES:
-            if (ice_agent_get_state(owner->agent) == ICE_STATE_CLOSED) {
-                return ICE_AGENT_ERROR_CLOSED;
-            }
-            ice_agent_end_of_candidates(owner->agent);
-            return 0;
         case TURBO_ICE_COMMAND_START_CHECKS:
             return ice_agent_start_checks(owner->agent);
         case TURBO_ICE_COMMAND_SEND:
@@ -240,9 +243,8 @@ static void turbo_ice_owner_refresh_path_rtt(turbo_ice_owner_t *owner) {
 static int turbo_ice_owner_execute_command(
     turbo_ice_owner_t *owner, turbo_ice_command_t command,
     const turbo_ice_command_args_t *args) {
-    const int changes_path = command == TURBO_ICE_COMMAND_SET_REMOTE_CREDENTIALS ||
+    const int changes_path = command == TURBO_ICE_COMMAND_APPLY_REMOTE_ICE ||
         command == TURBO_ICE_COMMAND_RESTART ||
-        command == TURBO_ICE_COMMAND_ADD_REMOTE_CANDIDATE ||
         command == TURBO_ICE_COMMAND_START_CHECKS ||
         command == TURBO_ICE_COMMAND_SET_ALLOW_LOOPBACK ||
         command == TURBO_ICE_COMMAND_SET_ROLE ||
@@ -494,14 +496,19 @@ int turbo_ice_owner_get_local_credentials(
         owner, TURBO_ICE_COMMAND_GET_LOCAL_CREDENTIALS, &args);
 }
 
-int turbo_ice_owner_set_remote_credentials(
-    turbo_ice_owner_t *owner, const char *ufrag, const char *pwd) {
+int turbo_ice_owner_apply_remote_ice(
+    turbo_ice_owner_t *owner, const char *ufrag, const char *pwd, int restart,
+    const char *const *candidates, size_t candidate_count, int end_of_candidates,
+    turbo_ice_credentials_t *local) {
     turbo_ice_command_args_t args = {0};
-    if (!ufrag || !pwd) return -1;
     args.text_a = ufrag;
     args.text_b = pwd;
-    return turbo_ice_owner_submit(
-        owner, TURBO_ICE_COMMAND_SET_REMOTE_CREDENTIALS, &args);
+    args.restart = restart;
+    args.candidates = candidates;
+    args.candidate_count = candidate_count;
+    args.end_of_candidates = end_of_candidates;
+    args.local_credentials = local;
+    return turbo_ice_owner_submit(owner, TURBO_ICE_COMMAND_APPLY_REMOTE_ICE, &args);
 }
 
 int turbo_ice_owner_restart(
@@ -515,21 +522,6 @@ int turbo_ice_owner_restart(
 int turbo_ice_owner_gather_candidates(turbo_ice_owner_t *owner) {
     turbo_ice_command_args_t args = {0};
     return turbo_ice_owner_submit(owner, TURBO_ICE_COMMAND_GATHER, &args);
-}
-
-int turbo_ice_owner_add_remote_candidate(
-    turbo_ice_owner_t *owner, const char *candidate) {
-    turbo_ice_command_args_t args = {0};
-    if (!candidate) return -1;
-    args.text_a = candidate;
-    return turbo_ice_owner_submit(
-        owner, TURBO_ICE_COMMAND_ADD_REMOTE_CANDIDATE, &args);
-}
-
-int turbo_ice_owner_end_of_candidates(turbo_ice_owner_t *owner) {
-    turbo_ice_command_args_t args = {0};
-    return turbo_ice_owner_submit(
-        owner, TURBO_ICE_COMMAND_END_OF_CANDIDATES, &args);
 }
 
 int turbo_ice_owner_start_checks(turbo_ice_owner_t *owner) {

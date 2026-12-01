@@ -314,59 +314,59 @@
     },
     {
       "repo": "salts-netutils",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "root": "SALTSNET_ROOT",
       "pkg": "SaltsNet",
-      "release_id": 463266204,
-      "source": "2e9134ec3765b4a28f2631c7a59c68045c638d6a",
-      "producer": "46407725566",
+      "release_id": 464117787,
+      "source": "ed226996db9a586725fd51cb076b5b34e5aeab11",
+      "producer": "46545951773",
       "manifest": {
-        "name": "salts-netutils-0.1.4-manifest.json",
-        "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.4/salts-netutils-0.1.4-manifest.json",
-        "sha256": "d0bc1a1898e5ba3c16471f7d9ad3cd4b271570ea6f507f260655a2c48219f57d",
+        "name": "salts-netutils-0.1.5-manifest.json",
+        "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.5/salts-netutils-0.1.5-manifest.json",
+        "sha256": "a3d7b1516c164ecbe10a761d789f6a22b668cd62df9544f39e271342b4c44c93",
         "size": 13782
       },
       "assets": {
         "linux-clang-x64": {
-          "name": "salts-netutils-0.1.4-linux-clang-x64.tar",
-          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.4/salts-netutils-0.1.4-linux-clang-x64.tar",
-          "sha256": "608dd3675e7bb18559e4eee62e3c718e4f4fb52a7fb0c8e2b60a65db41f73239",
-          "size": 1177600
+          "name": "salts-netutils-0.1.5-linux-clang-x64.tar",
+          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.5/salts-netutils-0.1.5-linux-clang-x64.tar",
+          "sha256": "03c514d10f0632158db87b0b714a608c62eca166b8cace455fee00800b0448f4",
+          "size": 1167360
         },
         "linux-clang-arm64": {
-          "name": "salts-netutils-0.1.4-linux-clang-arm64.tar",
-          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.4/salts-netutils-0.1.4-linux-clang-arm64.tar",
-          "sha256": "214801bed9881825f62a1348cc0ce1ae5ce37a791f67efc5e59e795897cf8083",
+          "name": "salts-netutils-0.1.5-linux-clang-arm64.tar",
+          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.5/salts-netutils-0.1.5-linux-clang-arm64.tar",
+          "sha256": "84d06abe5eb5dbe7fac509fd7a346acae538509bbca9f9049e05d14871be4221",
           "size": 1382400
         },
         "macos-clang-arm64": {
-          "name": "salts-netutils-0.1.4-macos-clang-arm64.tar",
-          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.4/salts-netutils-0.1.4-macos-clang-arm64.tar",
-          "sha256": "15c6365aec278ce2dbe9516fb357768af7d0d94ec381c94365baf8524bc4f60c",
-          "size": 1073664
+          "name": "salts-netutils-0.1.5-macos-clang-arm64.tar",
+          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.5/salts-netutils-0.1.5-macos-clang-arm64.tar",
+          "sha256": "495968d149ff4d9309d090a4e5caaa2b6b51c93f1d935ffaf0fb5fab35e4ab4b",
+          "size": 1075712
         },
         "windows-llvm-mingw-x64": {
-          "name": "salts-netutils-0.1.4-windows-llvm-mingw-x64.tar",
-          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.4/salts-netutils-0.1.4-windows-llvm-mingw-x64.tar",
-          "sha256": "f657bd6a991acd876f5cd88f6a0b1bf40cc18a548e52bb13cded427aeb820482",
-          "size": 1262592
+          "name": "salts-netutils-0.1.5-windows-llvm-mingw-x64.tar",
+          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.5/salts-netutils-0.1.5-windows-llvm-mingw-x64.tar",
+          "sha256": "c48b09188f8478df52d71b1bd613a6d6dbe93ae5df81d8dd1638deccc39eb6cf",
+          "size": 1265664
         },
         "windows-llvm-mingw-arm64": {
-          "name": "salts-netutils-0.1.4-windows-llvm-mingw-arm64.tar",
-          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.4/salts-netutils-0.1.4-windows-llvm-mingw-arm64.tar",
-          "sha256": "3f3761179573cd4e6b65bdaaabc1840c9ba11692ed60ebf070a8f0c234dda92b",
-          "size": 1175552
+          "name": "salts-netutils-0.1.5-windows-llvm-mingw-arm64.tar",
+          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.5/salts-netutils-0.1.5-windows-llvm-mingw-arm64.tar",
+          "sha256": "6f49c5d0ac816bc3b995e81530b54f3ee8a25f5b2d5f7fb4f66ed5dfa1a97251",
+          "size": 1180672
         },
         "android-x64": {
-          "name": "salts-netutils-0.1.4-android-x64.tar",
-          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.4/salts-netutils-0.1.4-android-x64.tar",
-          "sha256": "dcff5b02fef45ab3348316a5c70e68538382abd8362cd37a2ea82a857a7c9cef",
+          "name": "salts-netutils-0.1.5-android-x64.tar",
+          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.5/salts-netutils-0.1.5-android-x64.tar",
+          "sha256": "926366487f703c7031ef1fbb3677df01742ad7b6afa51a2b4f6ac0f5a8888012",
           "size": 1126400
         },
         "android-arm64": {
-          "name": "salts-netutils-0.1.4-android-arm64.tar",
-          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.4/salts-netutils-0.1.4-android-arm64.tar",
-          "sha256": "9a68d3c2d8d0f5907280b8da1cdfa17e8e1eba8914e0b3c48d5fd1046c39dfab",
+          "name": "salts-netutils-0.1.5-android-arm64.tar",
+          "url": "https://github.com/qigao/salts-netutils/releases/download/v0.1.5/salts-netutils-0.1.5-android-arm64.tar",
+          "sha256": "b3f227bcfc4bd851cf536c9e1af783cf90bf919d7ef9a8b97a3ae49abffdd290",
           "size": 1095680
         }
       }

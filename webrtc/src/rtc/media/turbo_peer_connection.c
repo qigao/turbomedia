@@ -49,8 +49,7 @@ struct turbo_peer_connection_s {
     turbo_peer_state_t state;
     
     /* Local credentials */
-    tstr local_ufrag;
-    tstr local_pwd;
+    turbo_ice_credentials_t local_ice;
     
     /* Remote info */
     tstr remote_fingerprint;
@@ -65,7 +64,7 @@ struct turbo_peer_connection_s {
     int dtls_connect_pending;
     int gathering_start_pending;
     int checks_start_pending;
-    int remote_candidate_count;
+    int have_remote_candidates;
     int have_ice_role;
     int have_dtls_role;
     int ice_controlling;
@@ -171,36 +170,9 @@ static int configure_ice_servers(const turbo_peer_config_t *source,
 }
 
 static int refresh_local_ice_credentials(turbo_peer_connection_t *pc) {
-    char ufrag[32];
-    char pwd[64];
-    tstr next_ufrag;
-    tstr next_pwd;
-
-    if (!pc || !pc->ice_owner) {
-        return -1;
-    }
-
-    if (turbo_ice_owner_get_local_credentials(
-            pc->ice_owner, ufrag, sizeof(ufrag), pwd, sizeof(pwd)) != 0) {
-        return -1;
-    }
-    if (!ufrag[0] || !pwd[0]) {
-        return -1;
-    }
-
-    next_ufrag = tstr_dup(ufrag);
-    next_pwd = tstr_dup(pwd);
-    if (!next_ufrag || !next_pwd) {
-        tstr_free(next_ufrag);
-        tstr_free(next_pwd);
-        return -1;
-    }
-
-    tstr_free(pc->local_ufrag);
-    tstr_free(pc->local_pwd);
-    pc->local_ufrag = next_ufrag;
-    pc->local_pwd = next_pwd;
-    return 0;
+    return turbo_ice_owner_get_local_credentials(pc->ice_owner,
+        pc->local_ice.ufrag, sizeof(pc->local_ice.ufrag),
+        pc->local_ice.pwd, sizeof(pc->local_ice.pwd));
 }
 
 /* ============================================================================
@@ -382,14 +354,15 @@ static int import_remote_candidates(turbo_peer_connection_t *pc, const sdp_sessi
             if (sdp_candidate_to_ice_line(&media->candidates[j], candidate_line, sizeof(candidate_line)) < 0) {
                 continue;
             }
-            if (turbo_ice_owner_add_remote_candidate(
-                    pc->ice_owner, candidate_line) == 0) {
+            const char *line = candidate_line;
+            if (turbo_ice_owner_apply_remote_ice(
+                    pc->ice_owner, NULL, NULL, 0, &line, 1u, 0, NULL) == 0) {
                 added++;
             }
         }
     }
 
-    pc->remote_candidate_count += added;
+    if (added) pc->have_remote_candidates = 1;
     return added;
 }
 
@@ -400,7 +373,7 @@ static int maybe_start_checks(turbo_peer_connection_t *pc) {
         return -1;
     }
 
-    if (!pc->remote_ufrag || !pc->remote_ufrag[0] || pc->remote_candidate_count == 0) {
+    if (!pc->remote_ufrag || !pc->remote_ufrag[0] || pc->have_remote_candidates == 0) {
         return 0;
     }
 
@@ -655,7 +628,7 @@ static int restart_ice_generation(turbo_peer_connection_t *pc,
 
     pc->ice_connected = 0;
     pc->dtls_connect_pending = 0;
-    pc->remote_candidate_count = 0;
+    pc->have_remote_candidates = 0;
     pc->local_ice_restart_pending = locally_initiated ? 1 : 0;
     notify_state_change(pc, TURBO_PEER_STATE_CONNECTING);
     return 0;
@@ -883,7 +856,7 @@ static void add_common_media_security(turbo_peer_connection_t *pc, sdp_media_t *
         return;
     }
 
-    sdp_media_set_ice(media, pc->local_ufrag, pc->local_pwd);
+    sdp_media_set_ice(media, pc->local_ice.ufrag, pc->local_ice.pwd);
     media->setup = setup_role;
 
     if (turbo_dc_context_get_local_fingerprint(pc->dc_ctx, hash, sizeof(hash), fp, sizeof(fp)) == 0) {
@@ -1268,8 +1241,6 @@ turbo_peer_connection_t *turbo_peer_connection_create(
         turbo_ice_owner_destroy(pc->ice_owner);
         sync_cond_destroy(&pc->ice_cond);
         sync_mutex_destroy(&pc->ice_mutex);
-        tstr_free(pc->local_ufrag);
-        tstr_free(pc->local_pwd);
         free(pc);
         return NULL;
     }
@@ -1281,8 +1252,6 @@ turbo_peer_connection_t *turbo_peer_connection_create(
         turbo_ice_owner_destroy(pc->ice_owner);
         sync_cond_destroy(&pc->ice_cond);
         sync_mutex_destroy(&pc->ice_mutex);
-        tstr_free(pc->local_ufrag);
-        tstr_free(pc->local_pwd);
         free(pc);
         return NULL;
     }
@@ -1298,8 +1267,6 @@ turbo_peer_connection_t *turbo_peer_connection_create(
         turbo_ice_owner_destroy(pc->ice_owner);
         sync_cond_destroy(&pc->ice_cond);
         sync_mutex_destroy(&pc->ice_mutex);
-        tstr_free(pc->local_ufrag);
-        tstr_free(pc->local_pwd);
         free(pc);
         return NULL;
     }
@@ -1314,8 +1281,6 @@ turbo_peer_connection_t *turbo_peer_connection_create(
         turbo_ice_owner_destroy(pc->ice_owner);
         sync_cond_destroy(&pc->ice_cond);
         sync_mutex_destroy(&pc->ice_mutex);
-        tstr_free(pc->local_ufrag);
-        tstr_free(pc->local_pwd);
         free(pc);
         return NULL;
     }
@@ -1373,8 +1338,6 @@ void turbo_peer_connection_destroy(turbo_peer_connection_t *pc) {
         pc->ice_sync_initialized = 0;
     }
     
-    tstr_free(pc->local_ufrag);
-    tstr_free(pc->local_pwd);
     tstr_free(pc->remote_fingerprint);
     tstr_free(pc->remote_ufrag);
     tstr_free(pc->remote_pwd);
@@ -1669,9 +1632,9 @@ int turbo_peer_connection_set_remote_description(
         tstr_free(new_fingerprint);
         return -1;
     }
-    if (turbo_ice_owner_set_remote_credentials(
+    if (turbo_ice_owner_apply_remote_ice(
             pc->ice_owner, transport_media->ice_ufrag,
-            transport_media->ice_pwd) != 0) {
+            transport_media->ice_pwd, 0, NULL, 0u, 0, NULL) != 0) {
         tstr_free(new_ufrag);
         tstr_free(new_pwd);
         tstr_free(new_fingerprint);
@@ -1687,7 +1650,7 @@ int turbo_peer_connection_set_remote_description(
     pc->remote_sdp = remote_sdp;
     pc->have_remote_sdp = 1;
     if (remote_restart || completing_local_restart) {
-        pc->remote_candidate_count = 0;
+        pc->have_remote_candidates = 0;
     }
     pc->local_ice_restart_pending = 0;
 
@@ -1762,12 +1725,11 @@ int turbo_peer_connection_add_ice_candidate(
     turbo_peer_connection_t *pc,
     const char *candidate
 ) {
-    if (!pc || !pc->ice_owner) return -1;
-    pump_ice_context(pc);
-    if (turbo_ice_owner_add_remote_candidate(pc->ice_owner, candidate) != 0) {
+    if (!pc || !pc->ice_owner || !candidate || pc->local_ice_restart_pending)
         return -1;
-    }
-    pc->remote_candidate_count++;
+    if (turbo_ice_owner_apply_remote_ice(pc->ice_owner, NULL, NULL, 0,
+            &candidate, 1u, 0, NULL) != 0) return -1;
+    pc->have_remote_candidates = 1;
     return maybe_start_checks(pc);
 }
 
@@ -1778,6 +1740,7 @@ typedef struct turbo_ice_sdpfrag_s {
     int candidate_count;
     int have_ufrag;
     int have_pwd;
+    int end_of_candidates;
 } turbo_ice_sdpfrag_t;
 
 static int copy_sdpfrag_attribute(char *destination, size_t capacity,
@@ -1796,7 +1759,8 @@ static int parse_ice_sdpfrag(const char *sdpfrag, size_t sdpfrag_len,
     size_t offset = 0;
 
     if (!sdpfrag || !parsed || sdpfrag_len == 0 ||
-        sdpfrag_len > TURBO_ICE_SDPFRAG_MAX_LENGTH) {
+        sdpfrag_len > TURBO_ICE_SDPFRAG_MAX_LENGTH ||
+        memchr(sdpfrag, '\0', sdpfrag_len) != NULL) {
         return -1;
     }
     memset(parsed, 0, sizeof(*parsed));
@@ -1863,9 +1827,12 @@ static int parse_ice_sdpfrag(const char *sdpfrag, size_t sdpfrag_len,
             parsed->candidate_count++;
             continue;
         }
-        if ((line_len == strlen("a=end-of-candidates") &&
-             memcmp(sdpfrag + line_start, "a=end-of-candidates", line_len) == 0) ||
-            (line_len >= 2 &&
+        if (line_len == strlen("a=end-of-candidates") &&
+            memcmp(sdpfrag + line_start, "a=end-of-candidates", line_len) == 0) {
+            parsed->end_of_candidates = 1;
+            continue;
+        }
+        if ((line_len >= 2 &&
              memcmp(sdpfrag + line_start, "m=", 2) == 0) ||
             (line_len >= 6 &&
              memcmp(sdpfrag + line_start, "a=mid:", 6) == 0)) {
@@ -1875,7 +1842,8 @@ static int parse_ice_sdpfrag(const char *sdpfrag, size_t sdpfrag_len,
     }
 
     if (parsed->have_ufrag != parsed->have_pwd ||
-        (!parsed->have_ufrag && parsed->candidate_count == 0)) {
+        (!parsed->have_ufrag && parsed->candidate_count == 0 &&
+         !parsed->end_of_candidates)) {
         return -1;
     }
     return 0;
@@ -1887,74 +1855,76 @@ int turbo_peer_connection_apply_remote_ice_sdpfrag(
     size_t sdpfrag_len
 ) {
     turbo_ice_sdpfrag_t parsed;
-    tstr next_ufrag = NULL;
-    tstr next_pwd = NULL;
-    int completing_local_restart;
-    int restarted = 0;
+    if (!pc || !pc->ice_owner || !pc->have_remote_sdp)
+        return TURBO_ICE_SDPFRAG_REJECTED;
+    if (pc->destroying || pc->state == TURBO_PEER_STATE_CLOSED)
+        return TURBO_ICE_SDPFRAG_TERMINAL;
+    if (parse_ice_sdpfrag(sdpfrag, sdpfrag_len, &parsed) != 0)
+        return TURBO_ICE_SDPFRAG_REJECTED;
 
-    if (!pc || !pc->ice_owner || !pc->have_remote_sdp ||
-        parse_ice_sdpfrag(sdpfrag, sdpfrag_len, &parsed) != 0) {
-        return -1;
-    }
-    completing_local_restart = pc->local_ice_restart_pending;
-
-    if (parsed.have_ufrag &&
+    const int changed = parsed.have_ufrag &&
         (!pc->remote_ufrag || !pc->remote_pwd ||
          strcmp(pc->remote_ufrag, parsed.ufrag) != 0 ||
-         strcmp(pc->remote_pwd, parsed.pwd) != 0)) {
-        next_ufrag = tstr_dup(parsed.ufrag);
-        next_pwd = tstr_dup(parsed.pwd);
-        if (!next_ufrag || !next_pwd) {
-            tstr_free(next_ufrag);
-            tstr_free(next_pwd);
-            return -1;
-        }
-        if (!completing_local_restart) {
-            int restart_result = restart_ice_generation(pc, 0);
-            if (restart_result != 0) {
-                tstr_free(next_ufrag);
-                tstr_free(next_pwd);
-                return -1;
-            }
-        }
-        {
-            int credential_result = turbo_ice_owner_set_remote_credentials(
-                pc->ice_owner, parsed.ufrag, parsed.pwd);
-            if (credential_result != 0) {
-                tstr_free(next_ufrag);
-                tstr_free(next_pwd);
-                return -1;
-            }
-        }
+         strcmp(pc->remote_pwd, parsed.pwd) != 0);
+    /* Until the local restart has its new answer, untagged trickle or
+     * the old credential pair must not populate the empty generation. */
+    if (pc->local_ice_restart_pending && !changed)
+        return TURBO_ICE_SDPFRAG_REJECTED;
+    const int restart = changed && !pc->local_ice_restart_pending;
+    if (restart && pc->checks_start_pending)
+        return TURBO_ICE_SDPFRAG_REJECTED;
 
+    /* Allocate the peer's new remote credential copies before asking the
+     * owner to commit. Its fixed local credential output cannot allocate. */
+    tstr next_ufrag = changed ? tstr_dup(parsed.ufrag) : NULL;
+    tstr next_pwd = changed ? tstr_dup(parsed.pwd) : NULL;
+    if (changed && (!next_ufrag || !next_pwd)) {
+        tstr_free(next_ufrag);
+        tstr_free(next_pwd);
+        return TURBO_ICE_SDPFRAG_REJECTED;
+    }
+
+    const char *candidates[SDP_MAX_CANDIDATES];
+    for (int i = 0; i < parsed.candidate_count; ++i)
+        candidates[i] = parsed.candidates[i];
+    const int rc = turbo_ice_owner_apply_remote_ice(pc->ice_owner,
+        parsed.have_ufrag ? parsed.ufrag : NULL,
+        parsed.have_pwd ? parsed.pwd : NULL, restart, candidates,
+        (size_t)parsed.candidate_count, parsed.end_of_candidates,
+        restart ? &pc->local_ice : NULL);
+    if (rc != 0) {
+        tstr_free(next_ufrag);
+        tstr_free(next_pwd);
+        if (rc == ICE_AGENT_ERROR_CLOSED) {
+            pc->ice_connected = 0;
+            pc->dtls_connect_pending = 0;
+            notify_state_change(pc, TURBO_PEER_STATE_FAILED);
+            return TURBO_ICE_SDPFRAG_TERMINAL;
+        }
+        return TURBO_ICE_SDPFRAG_REJECTED;
+    }
+
+    if (changed) {
         tstr_free(pc->remote_ufrag);
         tstr_free(pc->remote_pwd);
         pc->remote_ufrag = next_ufrag;
         pc->remote_pwd = next_pwd;
-        pc->remote_candidate_count = 0;
+        pc->have_remote_candidates = 0;
         for (int i = 0; i < pc->remote_sdp.media_count; ++i) {
-            if (pc->remote_sdp.media[i].port != 0) {
-                sdp_media_set_ice(
-                    &pc->remote_sdp.media[i], parsed.ufrag, parsed.pwd);
-            }
+            if (pc->remote_sdp.media[i].port != 0)
+                sdp_media_set_ice(&pc->remote_sdp.media[i], parsed.ufrag, parsed.pwd);
         }
         pc->local_ice_restart_pending = 0;
-        restarted = 1;
-    } else if (parsed.have_ufrag && completing_local_restart) {
-        return -1;
+        pc->ice_connected = 0;
+        pc->dtls_connect_pending = 0;
+        notify_state_change(pc, TURBO_PEER_STATE_CONNECTING);
     }
-
-    /* Admit the complete fragment before starting checks. Starting
-     * checks on its first candidate can race the remaining admissions. */
-    for (int i = 0; i < parsed.candidate_count; ++i) {
-        if (turbo_ice_owner_add_remote_candidate(
-                pc->ice_owner, parsed.candidates[i]) != 0) {
-            return -1;
-        }
-        pc->remote_candidate_count++;
+    if (parsed.candidate_count) pc->have_remote_candidates = 1;
+    if (maybe_start_checks(pc) != 0) {
+        notify_state_change(pc, TURBO_PEER_STATE_FAILED);
+        return TURBO_ICE_SDPFRAG_TERMINAL;
     }
-    if (maybe_start_checks(pc) != 0) return -1;
-    return restarted;
+    return changed;
 }
 
 static int append_sdpfrag(char *output, size_t capacity, size_t *length,
@@ -1986,7 +1956,7 @@ int turbo_peer_connection_create_local_ice_sdpfrag(
     int candidate_count;
 
     if (!pc || !pc->ice_owner || !pc->have_remote_sdp ||
-        !pc->local_ufrag || !pc->local_pwd || !sdpfrag_out || max_len == 0) {
+        !pc->local_ice.ufrag[0] || !pc->local_ice.pwd[0] || !sdpfrag_out || max_len == 0) {
         return -1;
     }
     media = select_remote_transport_media(&pc->remote_sdp);
@@ -1999,7 +1969,7 @@ int turbo_peer_connection_create_local_ice_sdpfrag(
     if (!media_name ||
         append_sdpfrag(sdpfrag_out, max_len, &length,
                        "a=ice-ufrag:%s\r\na=ice-pwd:%s\r\n",
-                       pc->local_ufrag, pc->local_pwd) != 0 ||
+                       pc->local_ice.ufrag, pc->local_ice.pwd) != 0 ||
         append_sdpfrag(sdpfrag_out, max_len, &length, "m=%s 9 %s",
                        media_name, media->protocol) != 0) {
         return -1;

@@ -30,7 +30,8 @@ suite("SaltsNet ICE owner") {
       check_equal(turbo_ice_owner_get_path_rtt(owner, &sample),
                   TURBO_ICE_PATH_UNAVAILABLE);
       check_equal(sample.rtt_ms, 123u);
-      check_equal(turbo_ice_owner_end_of_candidates(owner),
+      check_equal(turbo_ice_owner_apply_remote_ice(owner, NULL, NULL,
+                      0, NULL, 0u, 1, NULL),
                   ICE_AGENT_ERROR_CLOSED);
       check_equal(turbo_ice_owner_set_allow_loopback(owner, 1),
                   ICE_AGENT_ERROR_CLOSED);

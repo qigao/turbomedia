@@ -141,6 +141,11 @@ TURBO_MEDIA_API int turbo_peer_connection_add_ice_candidate(
     const char *candidate
 );
 
+enum {
+    TURBO_ICE_SDPFRAG_REJECTED = -1,
+    TURBO_ICE_SDPFRAG_TERMINAL = -2
+};
+
 /**
  * Apply a WHIP/WHEP trickle ICE SDP fragment.
  *
@@ -149,8 +154,13 @@ TURBO_MEDIA_API int turbo_peer_connection_add_ice_candidate(
  * a remote-initiated ICE restart while retaining the negotiated DTLS/SRTP
  * session.
  *
- * @return 1 if a new ICE generation was applied, 0 for candidate-only update,
- *         or a negative value for malformed input or invalid state
+ * @return 1 if a new ICE generation was applied, 0 for same-generation
+ *         admission (including end-of-candidates), REJECTED if admission
+ *         failed without committing credentials/candidates, TERMINAL if
+ *         the peer is closing or failed after commit. An explicit candidate
+ *         ufrag must match the admitted generation. Callers authorize
+ *         untagged candidates and whole-credential changes using signaling
+ *         generation/ETag. No new checks start before the batch commits.
  */
 TURBO_MEDIA_API int turbo_peer_connection_apply_remote_ice_sdpfrag(
     turbo_peer_connection_t *pc,

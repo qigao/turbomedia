@@ -2359,6 +2359,12 @@ static int apply_remote_ice_sdpfrag_impl(
         sync_mutex_unlock(&server->mutex);
         return SFU_NODE_MEDIA_SESSION_PRECONDITION_FAILED;
     }
+    if (session->state == TURBO_PEER_STATE_CLOSED ||
+        session->state == TURBO_PEER_STATE_FAILED) {
+        sync_mutex_unlock(&session->mutex);
+        sync_mutex_unlock(&server->mutex);
+        return SFU_NODE_MEDIA_SESSION_TERMINAL;
+    }
     sync_mutex_unlock(&session->mutex);
 
     /* Restart retains local candidate storage and credential lengths.
@@ -2372,9 +2378,17 @@ static int apply_remote_ice_sdpfrag_impl(
     local_sdpfrag_out[0] = '\0';
     result = turbo_peer_connection_apply_remote_ice_sdpfrag(
         session->pc, sdpfrag, sdpfrag_len);
-    if (result < 0) {
+    if (result == TURBO_ICE_SDPFRAG_REJECTED) {
         sync_mutex_unlock(&server->mutex);
         return -1;
+    }
+    if (result == TURBO_ICE_SDPFRAG_TERMINAL) {
+        sync_mutex_lock(&session->mutex);
+        session->state = TURBO_PEER_STATE_FAILED;
+        ++session->resource_version;
+        sync_mutex_unlock(&session->mutex);
+        sync_mutex_unlock(&server->mutex);
+        return SFU_NODE_MEDIA_SESSION_TERMINAL;
     }
     sync_mutex_lock(&session->mutex);
     if (result > 0) ++session->resource_version;
@@ -2385,8 +2399,11 @@ static int apply_remote_ice_sdpfrag_impl(
     if (result > 0 && turbo_peer_connection_create_local_ice_sdpfrag(
             session->pc, local_sdpfrag_out, local_sdpfrag_capacity) < 0) {
         local_sdpfrag_out[0] = '\0';
+        sync_mutex_lock(&session->mutex);
+        session->state = TURBO_PEER_STATE_FAILED;
+        sync_mutex_unlock(&session->mutex);
         sync_mutex_unlock(&server->mutex);
-        return -1;
+        return SFU_NODE_MEDIA_SESSION_TERMINAL;
     }
     sync_mutex_unlock(&server->mutex);
     return result;

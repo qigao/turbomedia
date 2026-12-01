@@ -2437,6 +2437,31 @@ void test_sfu_node_whip_whep_resources_auth_restart_and_delete(void) {
     app_test_sleep_ms(SFU_NODE_TEST_ICE_POLL_INTERVAL_MS);
   }
   check_true(publisher_state.connected);
+  static const char invalid_restart[] =
+      "a=ice-ufrag:bad-restart\r\n"
+      "a=ice-pwd:bad-restart-password-123\r\n"
+      "a=candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host ufrag bad-restart\r\n"
+      "a=candidate:2 1 UDP 2130706431 127.0.0.1 65536 typ host\r\n";
+  response = http_media_request(
+      base_url, "PATCH", location,
+      "application/trickle-ice-sdpfrag", signed_trickle_token, etag,
+      invalid_restart, sizeof(invalid_restart) - 1u);
+  check_not_null(response);
+  check_equal((int)response->status_code, 400);
+  sfu_test_http_response_free(response);
+  response = NULL;
+
+  /* Reuse the same ETag with the still-current credential pair. A
+   * rejected batch must not silently advance the ICE generation. */
+  response = http_media_request(
+      base_url, "PATCH", location,
+      "application/trickle-ice-sdpfrag", signed_trickle_token, etag,
+      fragment, strlen(fragment));
+  check_not_null(response);
+  check_equal((int)response->status_code, 204);
+  check_equal(strcmp(response->etag, etag), 0);
+  sfu_test_http_response_free(response);
+  response = NULL;
   check_equal((int)(turbo_peer_connection_restart_ice(publisher)), (int)(0));
   check_greater(turbo_peer_connection_create_offer(
              publisher, restart_offer, sizeof(restart_offer)), 0);

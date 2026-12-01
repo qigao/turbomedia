@@ -740,6 +740,15 @@ static void test_peer_connection_applies_trickle_ice_sdpfrag_restart(void) {
       "a=end-of-candidates\r\n";
   static const char incomplete_restart_fragment[] =
       "a=ice-ufrag:missing-password\r\n";
+  static const char bad_batch[] =
+      "a=ice-ufrag:bad-restart\r\n"
+      "a=ice-pwd:bad-restart-password-123\r\n"
+      "a=candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host ufrag bad-restart\r\n"
+      "a=candidate:2 1 UDP 2130706431 127.0.0.1 65536 typ host\r\n";
+  static const char stale_candidate[] =
+      "a=candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host ufrag test\r\n";
+  static const char untagged_candidate[] =
+      "a=candidate:1 1 UDP 2130706431 127.0.0.1 41000 typ host\r\n";
   turbo_peer_connection_t *peer = create_test_peer();
   char first_answer[TEST_SDP_BUFFER_SIZE];
   char local_fragment[TEST_SDP_BUFFER_SIZE];
@@ -761,6 +770,15 @@ static void test_peer_connection_applies_trickle_ice_sdpfrag_restart(void) {
   check_equal((int)(turbo_peer_connection_apply_remote_ice_sdpfrag(
               peer, incomplete_restart_fragment,
               strlen(incomplete_restart_fragment))), (int)(-1));
+  check_equal(turbo_peer_connection_apply_remote_ice_sdpfrag(
+             peer, bad_batch, sizeof(bad_batch) - 1u), TURBO_ICE_SDPFRAG_REJECTED);
+  check_greater(turbo_peer_connection_create_local_ice_sdpfrag(
+             peer, local_fragment, sizeof(local_fragment)), 0);
+  check_equal(copy_sdp_attribute(local_fragment, "a=ice-ufrag:", restart_ufrag,
+             sizeof(restart_ufrag)), 0);
+  check_equal(strcmp(first_ufrag, restart_ufrag), 0);
+  check_equal(turbo_peer_connection_apply_remote_ice_sdpfrag(
+             peer, same_generation_fragment, sizeof(same_generation_fragment) - 1u), 0);
   check_equal((int)(turbo_peer_connection_apply_remote_ice_sdpfrag(
              peer, restart_fragment, strlen(restart_fragment))), (int)(1));
   check_greater(turbo_peer_connection_create_local_ice_sdpfrag(
@@ -771,6 +789,16 @@ static void test_peer_connection_applies_trickle_ice_sdpfrag_restart(void) {
   check_true(strcmp(first_ufrag, restart_ufrag) != 0);
   check_not_null(strstr(local_fragment, "m=video 9 UDP/TLS/RTP/SAVPF 96"));
   check_not_null(strstr(local_fragment, "a=mid:0\r\n"));
+  check_equal(turbo_peer_connection_apply_remote_ice_sdpfrag(
+      peer, stale_candidate, sizeof(stale_candidate) - 1u), TURBO_ICE_SDPFRAG_REJECTED);
+  check_equal(turbo_peer_connection_apply_remote_ice_sdpfrag(
+      peer, restart_fragment, sizeof(restart_fragment) - 1u), 0);
+  check_equal(turbo_peer_connection_restart_ice(peer), 0);
+  check_equal(turbo_peer_connection_apply_remote_ice_sdpfrag(
+      peer, untagged_candidate, sizeof(untagged_candidate) - 1u), TURBO_ICE_SDPFRAG_REJECTED);
+  check_equal(turbo_peer_connection_add_ice_candidate(peer, untagged_candidate + 2), -1);
+  check_equal(turbo_peer_connection_apply_remote_ice_sdpfrag(
+      peer, restart_fragment, sizeof(restart_fragment) - 1u), TURBO_ICE_SDPFRAG_REJECTED);
 
   turbo_peer_connection_destroy(peer);
 }

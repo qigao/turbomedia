@@ -1314,6 +1314,8 @@ static void handle_media_session_patch(Req *req, Res *res,
         send_text(res, NOT_FOUND, "Media session not found");
     } else if (result == SFU_NODE_MEDIA_SESSION_PRECONDITION_FAILED) {
         send_text(res, PRECONDITION_FAILED, "Media resource ETag is stale");
+    } else if (result == SFU_NODE_MEDIA_SESSION_TERMINAL) {
+        send_text(res, INTERNAL_SERVER_ERROR, "ICE session cannot continue");
     } else if (result < 0) {
         send_text(res, BAD_REQUEST, "Invalid ICE SDP fragment");
     } else {

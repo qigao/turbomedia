@@ -518,7 +518,9 @@ static int rtc_backend_apply_ice_sdpfrag(
     answer[0] = '\0';
     const int changed = turbo_peer_connection_apply_remote_ice_sdpfrag(
         peer->peer_connection, fragment, fragment_len);
-    if (changed < 0 || peer->failed) return TURBO_MEDIA_ERR_STATE;
+    if (peer->failed || changed == TURBO_ICE_SDPFRAG_TERMINAL)
+        return TURBO_MEDIA_ERR_STATE;
+    if (changed == TURBO_ICE_SDPFRAG_REJECTED) return TURBO_MEDIA_ERR_INVALID;
     if (!changed) return 0;
     const int bytes = turbo_peer_connection_create_local_ice_sdpfrag(
         peer->peer_connection, answer, answer_capacity);

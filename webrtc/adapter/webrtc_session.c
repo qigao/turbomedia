@@ -620,8 +620,8 @@ int turbo_media_webrtc_session_apply_ice_sdpfrag(
     if (rc < 0) {
         answer[0] = '\0';
         if (rc == TURBO_MEDIA_ERR_INVALID) return rc;
-        /* The existing peer operation can fail after mutating ICE.
-         * Do not claim rollback or silently recreate the media session. */
+        /* Terminal close or failure after commit is not rollback.
+         * A rejected atomic admission above leaves the session live. */
         if (session->last_error == TURBO_MEDIA_OK)
             session->last_error = TURBO_MEDIA_ERR_STATE;
         return session->last_error;

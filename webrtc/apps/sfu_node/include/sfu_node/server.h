@@ -18,6 +18,7 @@ typedef struct sfu_node_app_server_s sfu_node_app_server_t;
 
 #define SFU_NODE_MEDIA_SESSION_NOT_FOUND (-2)
 #define SFU_NODE_MEDIA_SESSION_PRECONDITION_FAILED (-3)
+#define SFU_NODE_MEDIA_SESSION_TERMINAL (-4)
 
 typedef enum {
     SFU_NODE_MEDIA_RESOURCE_NONE = 0, /* Management-owned, not an HTTP resource. */
