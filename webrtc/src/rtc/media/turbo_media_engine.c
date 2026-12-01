@@ -1586,6 +1586,8 @@ turbo_media_track_t *turbo_media_prepare_track(turbo_media_context_t *ctx,
 
 turbo_media_track_t *turbo_media_add_track(turbo_media_context_t *ctx,
     const turbo_media_track_config_t *config) {
+  if (!ctx || turbo_dc_peer_is_on_owner(ctx->peer) ||
+      turbo_media_callback_contains(ctx, NULL)) return NULL;
   media_track_create_operation_t operation = {
     .ctx = ctx, .config = config, .publish = 1
   };

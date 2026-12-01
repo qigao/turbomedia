@@ -27,8 +27,9 @@ typedef enum {
 } turbo_peer_state_t;
 
 /* Notifications borrow the peer and its media registry until return.
- * They may configure published tracks, but cannot synchronously retire
- * the peer, media context or tracks it owns. */
+ * They may configure published tracks, but cannot synchronously change the
+ * track registry, run SDP/ICE signaling transactions, or retire borrowed
+ * objects. The external control owner performs those operations after return. */
 typedef struct {
     void (*on_state_change)(turbo_peer_connection_t *pc, turbo_peer_state_t state, void *user_data);
     void (*on_track)(turbo_peer_connection_t *pc, turbo_media_track_t *track, void *user_data);
@@ -139,9 +140,10 @@ TURBO_MEDIA_API int turbo_peer_connection_create_answer(
  * Rejection before ICE admission leaves negotiated transport/track parameters
  * intact. If an owner fails after ICE has committed, the peer transitions to
  * FAILED and retires its transport; destroy it rather than retry negotiation.
- * The application serializes PeerConnection control-plane operations on a
- * thread outside the DataChannel owner. Track callbacks may configure the
- * published tracks but must not reenter negotiation or destroy the peer.
+ * The application serializes SDP/ICE signaling and registry operations on
+ * the external control owner. Attempts from the DataChannel owner or a
+ * callback borrowing this peer are rejected before changing signaling state.
+ * Track callbacks may still configure the published tracks.
  * Network RTP/RTCP delivery is paused and drained through publication and
  * track notification without replacing the registered handler or its context.
  * Packets arriving while delivery is paused are dropped.
