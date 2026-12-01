@@ -482,6 +482,17 @@ static void sctp_handle_stream_reset_event(
     }
 }
 
+/* One terminal SCTP failure path, whether the native association failed
+ * or a callback cannot be delivered. Revoke the identity and retire the
+ * socket before publishing FAILED: native timers can no longer acquire
+ * new peer leases, and queued records are cancelled on the owner. */
+static void sctp_fail_association_owner(turbo_dc_peer_t *peer,
+    turbo_dc_error_code_t code, const char *detail) {
+    sctp_session_cleanup(peer);
+    sctp_session_close(peer);
+    dc_fail_peer(peer, code, detail);
+}
+
 static void sctp_receive_owner(turbo_dc_peer_t *peer, void *data, size_t datalen,
                                struct sctp_rcvinfo rcv, int flags) {
     uint8_t *assembled = NULL;
@@ -521,11 +532,10 @@ static void sctp_receive_owner(turbo_dc_peer_t *peer, void *data, size_t datalen
                 turbo_dc_peer_close(peer);
             } else if (assoc->sac_state == SCTP_COMM_LOST ||
                        assoc->sac_state == SCTP_CANT_STR_ASSOC) {
-                sctp_reassembly_clear_all(peer);
-                dc_fail_peer(peer, TURBO_DC_ERROR_SCTP_CONNECT,
-                             assoc->sac_state == SCTP_CANT_STR_ASSOC
-                                 ? "SCTP association establishment failed"
-                                 : "SCTP association lost");
+                sctp_fail_association_owner(peer, TURBO_DC_ERROR_SCTP_CONNECT,
+                    assoc->sac_state == SCTP_CANT_STR_ASSOC
+                        ? "SCTP association establishment failed"
+                        : "SCTP association lost");
             }
         } else if (notif->sn_header.sn_type ==
                    SCTP_PARTIAL_DELIVERY_EVENT) {
@@ -639,16 +649,6 @@ int sctp_inbound_packet_cb(struct socket *sock, union sctp_sockstore addr,
     return 1;
 }
 
-/* Retire the native association before reporting an undeliverable
- * accepted record. The revoked identity cancels pending records and
- * prevents an application error callback from submitting more work. */
-static void sctp_fail_callback_owner(turbo_dc_peer_t *peer,
-    turbo_dc_error_code_t code, const char *detail) {
-    sctp_session_cleanup(peer);
-    sctp_session_close(peer);
-    dc_fail_peer(peer, code, detail);
-}
-
 /* Consume at most the initial queue count on this pass. A callback may
  * produce more records; they stay in the same bounded queue. Check the
  * sticky receive failure before admitting each next record, including
@@ -667,7 +667,7 @@ void sctp_owner_drain_callbacks(turbo_dc_peer_t *peer) {
         if (peer->sctp.callback_delivery_failed) {
             sync_mutex_unlock(&peer->operation_mutex);
             if (dc_peer_acquire(peer) == 0) {
-                sctp_fail_callback_owner(peer, TURBO_DC_ERROR_SCTP_RECEIVE,
+                sctp_fail_association_owner(peer, TURBO_DC_ERROR_SCTP_RECEIVE,
                                          "SCTP callback handoff exhausted");
                 dc_peer_release(peer);
             }
@@ -694,7 +694,7 @@ void sctp_owner_drain_callbacks(turbo_dc_peer_t *peer) {
                 record->data = NULL;
                 sctp_receive_owner(peer, data, record->length, record->rcv, record->flags);
             } else if (dtls_write_application_data(peer, record->data, record->length) != 0) {
-                sctp_fail_callback_owner(peer, TURBO_DC_ERROR_SCTP_SEND,
+                sctp_fail_association_owner(peer, TURBO_DC_ERROR_SCTP_SEND,
                     "SCTP callback packet rejected by DTLS output");
             }
             dc_peer_release(peer);

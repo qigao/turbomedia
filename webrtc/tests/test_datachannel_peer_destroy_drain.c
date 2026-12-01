@@ -646,6 +646,13 @@ static void start_unanswered_sctp(void *user, void *witness) {
   };
   assert(usrsctp_setsockopt(peer->sctp.socket, IPPROTO_SCTP, SCTP_RTOINFO,
                            &rto, sizeof(rto)) == 0);
+  /* Use the native association retry limit, not injected timer events.
+   * Leave at least one retry for the existing real retransmission gate. */
+  const struct sctp_initmsg init = {
+      .sinit_max_attempts = 2u, .sinit_max_init_timeo = 600u
+  };
+  assert(usrsctp_setsockopt(peer->sctp.socket, IPPROTO_SCTP, SCTP_INITMSG,
+                           &init, sizeof(init)) == 0);
   assert(sctp_start_association(peer) == 0);
   /* connect() ran on this same owner and produced a native INIT. It must
    * publish the packet, not invoke DTLS transport code on the native stack. */
@@ -682,6 +689,20 @@ static void install_sctp_timer_output_probe(void *arg1, void *arg2) {
    * dc_submit_dtls uses an explicit external send when one is installed. */
   peer->external_transport = arg2;
   peer->external_transport_send = arg2 ? observe_sctp_timer_output : NULL;
+}
+
+typedef struct {
+  atomic_int stop;
+  atomic_uint passes;
+} sctp_native_pump_probe_t;
+
+static void pump_native_sctp_timers(void *context) {
+  sctp_native_pump_probe_t *probe = context;
+  while (!atomic_load_explicit(&probe->stop, memory_order_acquire)) {
+    turbo_dc_handle_timers();
+    atomic_fetch_add_explicit(&probe->passes, 1u, memory_order_release);
+    sleep_ms(1);
+  }
 }
 
 static void qualify_sctp_timer_progress(turbo_dc_peer_t *client) {
@@ -726,6 +747,43 @@ static void qualify_sctp_timer_progress(turbo_dc_peer_t *client) {
   assert(dc_peer_post_owner_sync(client, install_sctp_timer_output_probe,
                                   client, NULL) == SALTS_OK);
   assert(atomic_load_explicit(&probe.packets, memory_order_acquire) > initial_packets);
+
+  /* Allow real T1-init retries to exhaust on a concurrent external timer
+   * driver. The owner must retire the socket on the natural CANT_STR_ASSOC
+   * notification, with no test-side notification injection. */
+  void *identity = client->sctp.address;
+  assert(identity);
+  sctp_native_pump_probe_t pump;
+  atomic_init(&pump.stop, 0);
+  atomic_init(&pump.passes, 0u);
+  sync_thread_t timer_thread;
+  assert(sync_thread_create(&timer_thread, pump_native_sctp_timers, &pump) == 0);
+  const uint64_t failure_deadline = monotonic_ms() + 6000u;
+  turbo_dc_state_t state;
+  do {
+    state = turbo_dc_peer_get_state(client);
+    if (state == TURBO_DC_STATE_FAILED) break;
+    sleep_ms(2);
+  } while (monotonic_ms() < failure_deadline);
+  assert(state == TURBO_DC_STATE_FAILED);
+  assert(turbo_dc_peer_get_error(client).code == TURBO_DC_ERROR_SCTP_CONNECT);
+  assert(!client->sctp.socket && !client->sctp.address);
+  uint8_t wire[12] = {0};
+  assert(sctp_outbound_packet_cb(identity, wire, sizeof(wire), 0, 0) == -1);
+
+  /* The timer producer remains live while the actual peer/context-owned
+   * native resources are destroyed, and continues after peer reclamation. */
+  assert(atomic_load_explicit(&pump.passes, memory_order_acquire) > 0u);
+  turbo_dc_peer_destroy(client);
+  const unsigned after_destroy = atomic_load_explicit(&pump.passes, memory_order_acquire);
+  const uint64_t drain_deadline = monotonic_ms() + 3000u;
+  while (atomic_load_explicit(&pump.passes, memory_order_acquire) == after_destroy &&
+         monotonic_ms() < drain_deadline) sleep_ms(1);
+  assert(atomic_load_explicit(&pump.passes, memory_order_acquire) > after_destroy);
+  assert(sctp_outbound_packet_cb(identity, wire, sizeof(wire), 0, 0) == -1);
+  atomic_store_explicit(&pump.stop, 1, memory_order_release);
+  assert(sync_thread_join(&timer_thread) == 0);
+  sync_thread_destroy(&timer_thread);
 }
 
 static void test_direct_dtls(turbo_dc_transport_t transport) {
@@ -766,6 +824,8 @@ static void test_direct_dtls(turbo_dc_transport_t transport) {
   const uint16_t profile = turbo_dc_peer_get_srtp_keys(client, &client_material);
   assert(profile && turbo_dc_peer_get_srtp_keys(server, &server_material) == profile);
   assert(memcmp(&client_material, &server_material, sizeof(client_material)) == 0);
+  /* UDP qualification also destroys the client while its native timer
+   * driver is still running; context destruction handles the other peers. */
   if (transport == TURBO_DC_TRANSPORT_UDP)
     qualify_sctp_timer_progress(client);
   turbo_dc_context_destroy(client_context);
@@ -1953,6 +2013,7 @@ static void test_sctp_callback_retains_closed_channel(void) {
   assert(dc_peer_post_owner_sync(next, queue_assoc_notification, next, &state) == SALTS_OK);
   assert(turbo_dc_peer_get_state(next) == TURBO_DC_STATE_FAILED);
   assert(turbo_dc_peer_get_error(next).code == TURBO_DC_ERROR_SCTP_CONNECT);
+  assert(!next->sctp.socket && !next->sctp.address);
   turbo_dc_peer_destroy(next);
 
   next = turbo_dc_peer_create(ctx, NULL, 0u, NULL);
