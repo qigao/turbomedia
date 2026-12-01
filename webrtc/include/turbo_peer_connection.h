@@ -58,9 +58,12 @@ TURBO_MEDIA_API turbo_peer_connection_t *turbo_peer_connection_create(
 
 
 /**
- * Destroy PeerConnection
+ * Destroy PeerConnection on the external control owner.
+ * Returns 0 after destruction (or NULL), -1 if called on the DataChannel
+ * owner or during an existing media/peer retirement. Rejected retirement
+ * leaves peer ownership with the caller.
  */
-TURBO_MEDIA_API void turbo_peer_connection_destroy(turbo_peer_connection_t *pc);
+TURBO_MEDIA_API int turbo_peer_connection_destroy(turbo_peer_connection_t *pc);
 
 /**
  * Add a media track

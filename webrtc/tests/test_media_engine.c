@@ -191,8 +191,10 @@ done:
 
 typedef struct {
   turbo_dc_peer_t *peer;
+  turbo_media_context_t *media;
   unsigned active_count;
   unsigned stopped_count;
+  unsigned rejected_retirements;
   int wrong_owner;
 } media_codec_lifecycle_test_t;
 
@@ -201,6 +203,17 @@ static void on_codec_lifecycle_state(turbo_media_track_t *track,
   media_codec_lifecycle_test_t *test = context;
   if (turbo_media_track_get_state(track) != state)
     test->wrong_owner = 1;
+  if (state == TURBO_MEDIA_STATE_ACTIVE || state == TURBO_MEDIA_STATE_STOPPED) {
+    /* ACTIVE owns a runtime lease; STOPPED owns the retirement gate.
+     * Neither callback may synchronously acquire the same gate. */
+    if (turbo_media_track_stop(track) == -1 &&
+        turbo_media_remove_track(track) == -1 &&
+        turbo_media_destroy(test->media) == -1 &&
+        turbo_media_track_get_state(track) == state)
+      ++test->rejected_retirements;
+    else
+      test->wrong_owner = 1;
+  }
   if (state == TURBO_MEDIA_STATE_ACTIVE) {
     if (!turbo_dc_peer_is_on_owner(test->peer)) test->wrong_owner = 1;
     ++test->active_count;
@@ -210,21 +223,25 @@ static void on_codec_lifecycle_state(turbo_media_track_t *track,
   }
 }
 
-static void qualify_codec_lifecycle(turbo_dc_peer_t *peer, turbo_media_track_t *track) {
-  media_codec_lifecycle_test_t test = {.peer = peer};
+static void qualify_codec_lifecycle(turbo_dc_peer_t *peer, turbo_media_context_t *media,
+    turbo_media_track_t *track) {
+  media_codec_lifecycle_test_t test = {.peer = peer, .media = media};
   turbo_media_track_set_user_data(track, &test);
   turbo_media_track_on_state(track, on_codec_lifecycle_state);
   check_equal(turbo_media_track_start(track), 0);
   check_equal(turbo_media_track_get_state(track), TURBO_MEDIA_STATE_ACTIVE);
   check_equal(turbo_media_track_start(track), 0);
   check_equal(test.active_count, 1u);
-  turbo_media_track_stop(track);
+  check_equal(turbo_media_track_stop(track), 0);
   check_equal(turbo_media_track_get_state(track), TURBO_MEDIA_STATE_STOPPED);
+  check_equal(turbo_media_get_track_count(media), 1);
+  check_true(turbo_media_get_track(media, 0) == track);
   check_equal(turbo_media_track_start(track), 0);
   check_equal(turbo_media_track_get_state(track), TURBO_MEDIA_STATE_ACTIVE);
-  turbo_media_track_stop(track);
+  check_equal(turbo_media_track_stop(track), 0);
   check_equal(test.active_count, 2u);
   check_equal(test.stopped_count, 2u);
+  check_equal(test.rejected_retirements, 4u);
   check_equal(test.wrong_owner, 0);
   turbo_media_track_on_state(track, NULL);
   turbo_media_track_set_user_data(track, NULL);
@@ -267,9 +284,11 @@ static void test_media_context_attach_tracks_and_detach(void) {
   check_equal((int)(turbo_media_track_get_type(track)), (int)(TURBO_RTC_MEDIA_TRACK_AUDIO));
   check_equal((int)(turbo_media_setup_srtp(media)), (int)(-1));
   check_equal(qualify_registry_owner(peer, media, track, &track_config), 0);
-  qualify_codec_lifecycle(peer, track);
+  qualify_codec_lifecycle(peer, media, track);
+  check_equal(turbo_media_remove_track(track), 0);
+  check_equal(turbo_media_get_track_count(media), 0);
 
-  turbo_media_destroy(media);
+  check_equal(turbo_media_destroy(media), 0);
   turbo_dc_peer_destroy(peer);
   turbo_dc_context_destroy(dc);
 }

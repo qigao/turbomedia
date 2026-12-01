@@ -171,16 +171,23 @@ static int media_run_on_owner(turbo_media_context_t *ctx,
   return result;
 }
 
-/* External control owner only. No admitted callback may synchronously
- * retire its own context or track. cond_wait releases the lifetime mutex. */
-static void media_work_quiesce(turbo_media_context_t *ctx, turbo_media_track_t *track) {
+/* The DataChannel owner cannot wait for its own lease. A second retirement,
+ * including one attempted by a STOPPED callback, cannot take over the
+ * closed admission gate. The external control caller retains all handles. */
+static int media_work_quiesce(turbo_media_context_t *ctx, turbo_media_track_t *track) {
+  if (turbo_dc_peer_is_on_owner(ctx->peer)) return -1;
   sync_mutex_lock(&ctx->work_mutex);
+  if (ctx->work_paused) {
+    sync_mutex_unlock(&ctx->work_mutex);
+    return -1;
+  }
   ctx->work_paused = 1;
   if (track && atomic_load(&track->state) != TURBO_MEDIA_STATE_STOPPED)
     atomic_store(&track->state, TURBO_MEDIA_STATE_STOPPING);
   while (ctx->active_work)
     sync_cond_wait(&ctx->work_drained, &ctx->work_mutex);
   sync_mutex_unlock(&ctx->work_mutex);
+  return 0;
 }
 
 static void media_work_resume(turbo_media_context_t *ctx) {
@@ -489,18 +496,18 @@ turbo_media_context_t *turbo_media_create(turbo_dc_peer_t *peer, void *user_data
   return ctx;
 }
 
-void turbo_media_destroy(turbo_media_context_t *ctx) {
-  if (!ctx) return;
-
-  /* Stop new transport callbacks before tearing down track state.
-   * PeerConnection destroy can race with DTLS/SCTP/RTCP traffic still in flight. */
-  if (ctx->peer) {
-    (void)turbo_dc_peer_set_transport_data_handler(ctx->peer, NULL, NULL);
+int turbo_media_begin_destroy(turbo_media_context_t *ctx) {
+  /* Acquire exclusive retirement before changing transport registration.
+   * A rejected recursive destroy must leave the live handler untouched. */
+  if (media_work_quiesce(ctx, NULL) != 0) return -1;
+  if (turbo_dc_peer_set_transport_data_handler(ctx->peer, NULL, NULL) != 0) {
+    media_work_resume(ctx);
+    return -1;
   }
+  return 0;
+}
 
-  /* Revoke and drain admitted timer, direct ingress and send work too.
-   * The context remains alive until all leases and capture callbacks exit. */
-  media_work_quiesce(ctx, NULL);
+void turbo_media_finish_destroy(turbo_media_context_t *ctx) {
   while (ctx->track_count > 0)
     media_remove_track(ctx->tracks[ctx->track_count - 1]);
 
@@ -508,6 +515,13 @@ void turbo_media_destroy(turbo_media_context_t *ctx) {
   sync_cond_destroy(&ctx->work_drained);
   sync_mutex_destroy(&ctx->work_mutex);
   free(ctx);
+}
+
+int turbo_media_destroy(turbo_media_context_t *ctx) {
+  if (!ctx) return 0;
+  if (turbo_media_begin_destroy(ctx) != 0) return -1;
+  turbo_media_finish_destroy(ctx);
+  return 0;
 }
 
 void *turbo_media_get_user_data(turbo_media_context_t *ctx) { return ctx ? ctx->user_data : NULL; }
@@ -1609,12 +1623,13 @@ turbo_media_track_t *turbo_media_add_video_track(turbo_media_context_t *ctx, int
 }
 #endif
 
-void turbo_media_remove_track(turbo_media_track_t *track) {
-  if (!track) return;
+int turbo_media_remove_track(turbo_media_track_t *track) {
+  if (!track) return -1;
   turbo_media_context_t *ctx = track->ctx;
-  media_work_quiesce(ctx, track);
+  if (media_work_quiesce(ctx, track) != 0) return -1;
   media_remove_track(track);
   media_work_resume(ctx);
+  return 0;
 }
 
 static void media_remove_track(turbo_media_track_t *track) {
@@ -2147,12 +2162,13 @@ static int init_decoder(turbo_media_track_t *track) {
   return track->decoder ? 0 : -1;
 }
 
-void turbo_media_track_stop(turbo_media_track_t *track) {
-  if (!track) return;
+int turbo_media_track_stop(turbo_media_track_t *track) {
+  if (!track) return -1;
   turbo_media_context_t *ctx = track->ctx;
-  media_work_quiesce(ctx, track);
+  if (media_work_quiesce(ctx, track) != 0) return -1;
   media_stop_track(track);
   media_work_resume(ctx);
+  return 0;
 }
 
 static void media_stop_track(turbo_media_track_t *track) {
