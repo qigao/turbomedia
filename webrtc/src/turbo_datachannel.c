@@ -2602,5 +2602,8 @@ turbo_dc_channel_config_t turbo_dc_default_channel_config(void) {
 }
 
 void turbo_dc_handle_timers(void) {
-    usrsctp_handle_timers(0);
+    /* A process-global SCTP timer can emit for any peer. Never pump from
+     * a DataChannel owner that another peer's callback might need. */
+    if (!g_dc_transport_owner)
+        sctp_global_handle_timers();
 }
