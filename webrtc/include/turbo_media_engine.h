@@ -271,8 +271,9 @@ TURBO_MEDIA_API int turbo_media_get_path_rtt(const turbo_media_context_t *ctx,
  * Handles RTCP sending, jitter buffer playout, etc. The entire timer
  * pass runs synchronously on the same DataChannel owner as packet ingress.
  * Decoded frame callbacks run on that owner before the call returns.
- * Do not recursively drive timers or synchronously retire resources from
- * callbacks, or hold an application lock needed by those callbacks.
+ * Nested timer passes during an active timer, receive or send operation
+ * return 0 without running playout or feedback. Do not synchronously retire
+ * resources from callbacks or hold application locks needed by them.
  *
  * @param ctx       Media context
  * @return          Time until next timer in ms, or 0 if none

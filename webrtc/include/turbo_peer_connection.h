@@ -201,15 +201,17 @@ TURBO_MEDIA_API int turbo_peer_connection_create_local_ice_sdpfrag(
 );
 
 /**
- * Drive the peer connection's ICE, DTLS, DataChannel, and media timers once
- * without blocking.
+ * Run one PeerConnection control and media progress pass on the external
+ * control owner. The ICE and DataChannel transport owners drive their own I/O.
+ * This call may wait for synchronous owner operations.
  *
- * Call this regularly from applications that manage their own loop so queued
- * transport work, socket I/O, RTCP, TWCC, and jitter-buffer delivery can make
- * progress. Callers must not drive the returned internal media context's timers
- * separately.
+ * Call regularly for handshake admission, SCTP progress, RTCP, TWCC and
+ * jitter-buffer playout. Do not independently drive the borrowed media
+ * context's timers. Returns 0 after a pass, -1 if control admission is
+ * rejected or ICE check scheduling fails. Calls from this peer's runtime
+ * owner or borrowed notification are rejected before any progress.
  */
-TURBO_MEDIA_API void turbo_peer_connection_poll(turbo_peer_connection_t *pc);
+TURBO_MEDIA_API int turbo_peer_connection_poll(turbo_peer_connection_t *pc);
 
 /**
  * Get internal context handles (for advanced usage)

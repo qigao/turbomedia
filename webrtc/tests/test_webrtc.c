@@ -1324,6 +1324,8 @@ static void rtc_restart_reentrant_cname(turbo_media_track_t *track, uint32_t ssr
         turbo_media_remove_track(track) != -1 ||
         turbo_media_destroy(capture->receive_ctx) != -1 ||
         turbo_peer_connection_destroy(capture->receive_peer) != -1 ||
+        turbo_peer_connection_poll(capture->receive_peer) != -1 ||
+        turbo_media_handle_timers(capture->receive_ctx) != 0 ||
         turbo_media_track_get_state(track) != TURBO_MEDIA_STATE_ACTIVE) {
         capture->error = 1;
         return;
