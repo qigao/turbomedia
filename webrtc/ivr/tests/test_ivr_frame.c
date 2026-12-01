@@ -108,7 +108,7 @@ void test_unknown_schema_version(void) {
     buf[10] = 1; /* retired major: reject before payload decoding */
     check_equal(ivr_frame_decode(buf, sizeof(buf), NULL), IVR_EVERSION);
     buf[10] = IVR_SCHEMA_MAJOR;
-    buf[11] = 1; /* unknown minor */
+    buf[11] = 0; /* retired minor: worker status layout has changed */
     check_equal(ivr_frame_decode(buf, sizeof(buf), NULL), IVR_EVERSION);
 }
 
@@ -127,6 +127,8 @@ void test_type_registry(void) {
     check_equal(ivr_frame_type_name(IVR_TYPE_MEDIA_SESSION_OPEN_COMMAND_V1), "MediaSessionOpenCommandV1");
     check_equal(ivr_frame_type_name(IVR_TYPE_MEDIA_SESSION_CLOSE_COMMAND_V1), "MediaSessionCloseCommandV1");
     check_equal(ivr_frame_type_name(IVR_TYPE_MEDIA_COMMAND_RESULT_V1), "MediaCommandResultV1");
+    check_equal(ivr_frame_type_name(IVR_TYPE_MEDIA_RECOVERED_RESULT_V1), "MediaRecoveredResultV1");
+    check_equal(ivr_frame_type_name(IVR_TYPE_MEDIA_RECOVERED_RECEIPT_V1), "MediaRecoveredReceiptV1");
     check_equal(ivr_frame_type_name(IVR_TYPE_WORKER_MEDIA_INVENTORY_QUERY_V1), "WorkerMediaInventoryQueryV1");
     check_equal(ivr_frame_type_name(IVR_TYPE_WORKER_MEDIA_INVENTORY_PAGE_V1), "WorkerMediaInventoryPageV1");
     check_equal(ivr_frame_type_name(IVR_TYPE_MEDIA_EVENT_V1), "MediaEventV1");

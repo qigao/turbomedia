@@ -240,6 +240,7 @@ static ivr_status_t ivr_control_gateway_encode_worker_status(
         status->connection_generation == 0 || status->max_sessions == 0 ||
         status->lease_duration_ms == 0 ||
         status->active_sessions > status->max_sessions ||
+        status->pending_recovery_results > IVR_MEDIA_RESULT_OUTBOX_CAPACITY ||
         status->reserved_sessions >
             status->max_sessions - status->active_sessions ||
         (status->draining != 0 && status->draining != 1) ||
@@ -266,6 +267,9 @@ static ivr_status_t ivr_control_gateway_encode_worker_status(
     ivr_json_builder_raw(&jb, ",\"reserved_sessions\":");
     snprintf(number, sizeof(number), "%u", status->reserved_sessions);
     ivr_json_builder_raw(&jb, number);
+    ivr_json_builder_raw(&jb, ",\"pending_recovery_results\":");
+    snprintf(number, sizeof(number), "%u", status->pending_recovery_results);
+    ivr_json_builder_raw(&jb, number);
     ivr_json_builder_raw(&jb, ",\"lease_duration_ms\":");
     snprintf(number, sizeof(number), "%llu",
              (unsigned long long)status->lease_duration_ms);
@@ -278,9 +282,10 @@ static ivr_status_t ivr_control_gateway_encode_worker_status(
              (unsigned long long)health_generation);
     ivr_json_builder_raw(&jb, number);
     ivr_json_builder_raw(&jb, ",\"health_ready\":");
-    health_ready = status->health_ready ||
-                   (status->capabilities &&
-                    strstr(status->capabilities, "health.ready") != NULL);
+    health_ready = status->pending_recovery_results == 0u &&
+                   (status->health_ready ||
+                    (status->capabilities &&
+                     strstr(status->capabilities, "health.ready") != NULL));
     ivr_json_builder_raw(&jb, health_ready ? "true" : "false");
     ivr_json_builder_raw(&jb, ",\"capabilities\":");
     ivr_json_builder_string_cstr(
@@ -1055,6 +1060,7 @@ void ivr_media_result_init(ivr_media_command_result_t *result,
     memcpy(result->call_id, command->call_id, sizeof(result->call_id));
     result->call_generation = command->call_generation;
     result->operation_generation = command->operation_generation;
+    result->operation_kind = command->kind;
 }
 
 int ivr_media_result_same_operation(const ivr_media_command_result_t *a,
@@ -1078,6 +1084,14 @@ int ivr_media_result_equal(const ivr_media_command_result_t *a,
            strcmp(a->error_message, b->error_message) == 0;
 }
 
+int ivr_media_recovery_equal(const ivr_media_command_result_t *a,
+                             const ivr_media_command_result_t *b) {
+    return ivr_media_result_equal(a, b) &&
+           a->origin_epoch == b->origin_epoch &&
+           a->operation_kind == b->operation_kind &&
+           strcmp(a->worker_instance_id, b->worker_instance_id) == 0;
+}
+
 static int media_result_valid(const ivr_media_command_result_t *result) {
     if (!result || result->call_generation == 0u ||
         result->operation_generation == 0u || result->status_code > 0) return 0;
@@ -1096,10 +1110,27 @@ static int media_result_valid(const ivr_media_command_result_t *result) {
 #undef RESULT_FIELD_VALID
 }
 
+static int media_result_is_recovery(ivr_media_result_kind_t kind) {
+    return kind == IVR_MEDIA_RESULT_RECOVERED ||
+           kind == IVR_MEDIA_RESULT_RECOVERED_RECEIPT;
+}
+
+static int media_recovery_valid(const ivr_media_command_result_t *result) {
+    return result->origin_epoch > 0u &&
+           result->delivery_epoch > result->origin_epoch &&
+           result->operation_kind >= IVR_MEDIA_COMMAND_SESSION_OPEN &&
+           result->operation_kind <= IVR_MEDIA_COMMAND_SESSION_CLOSE &&
+           result->worker_instance_id[0] != '\0' &&
+           memchr(result->worker_instance_id, '\0',
+                  sizeof(result->worker_instance_id)) != NULL;
+}
+
 static uint16_t media_result_type(ivr_media_result_kind_t kind) {
     switch (kind) {
     case IVR_MEDIA_RESULT_OUTCOME: return IVR_TYPE_MEDIA_COMMAND_RESULT_V1;
     case IVR_MEDIA_RESULT_RECEIPT: return IVR_TYPE_MEDIA_RESULT_RECEIPT_V1;
+    case IVR_MEDIA_RESULT_RECOVERED: return IVR_TYPE_MEDIA_RECOVERED_RESULT_V1;
+    case IVR_MEDIA_RESULT_RECOVERED_RECEIPT: return IVR_TYPE_MEDIA_RECOVERED_RECEIPT_V1;
     default: return 0u;
     }
 }
@@ -1112,7 +1143,9 @@ ivr_status_t ivr_media_result_encode(
     char number[32];
     ivr_json_builder_t builder;
     const uint16_t type = media_result_type(kind);
-    if (!media_result_valid(result) || !type) return IVR_EINVAL;
+    if (!media_result_valid(result) || !type ||
+        (media_result_is_recovery(kind) && !media_recovery_valid(result)))
+        return IVR_EINVAL;
     ivr_json_builder_init(&builder, json, sizeof(json));
 #define MEDIA_RESULT_STRING(name) \
     do { \
@@ -1140,6 +1173,20 @@ ivr_status_t ivr_media_result_encode(
     ivr_json_builder_raw(&builder, number);
     MEDIA_RESULT_STRING(error_code);
     MEDIA_RESULT_STRING(error_message);
+    if (media_result_is_recovery(kind)) {
+        MEDIA_RESULT_STRING(worker_instance_id);
+        ivr_json_builder_raw(&builder, ",\"origin_epoch\":");
+        snprintf(number, sizeof(number), "%llu",
+                 (unsigned long long)result->origin_epoch);
+        ivr_json_builder_raw(&builder, number);
+        ivr_json_builder_raw(&builder, ",\"delivery_epoch\":");
+        snprintf(number, sizeof(number), "%llu",
+                 (unsigned long long)result->delivery_epoch);
+        ivr_json_builder_raw(&builder, number);
+        ivr_json_builder_raw(&builder, ",\"operation_kind\":");
+        snprintf(number, sizeof(number), "%u", (unsigned)result->operation_kind);
+        ivr_json_builder_raw(&builder, number);
+    }
     ivr_json_builder_raw(&builder, "}");
 #undef MEDIA_RESULT_STRING
     if (!ivr_json_builder_ok(&builder)) return IVR_ENOSPC;
@@ -1169,17 +1216,29 @@ ivr_status_t ivr_media_result_decode(
     const DataBindValue *status = data_bind_value_get(root, "status_code");
 #define RESULT_COPY(field, required) \
     (copy_schema_string(root, #field, out->field, sizeof(out->field), required) == 0)
-    const int copied = RESULT_COPY(message_id, 1) &&
+    int copied = RESULT_COPY(message_id, 1) &&
         RESULT_COPY(tenant_id, 1) && RESULT_COPY(provider_session_id, 1) &&
         RESULT_COPY(dialog_id, 1) && RESULT_COPY(worker_id, 1) &&
         RESULT_COPY(room_id, 1) && RESULT_COPY(call_id, 1) &&
         RESULT_COPY(error_code, 0) && RESULT_COPY(error_message, 0);
+    if (media_result_is_recovery(kind)) {
+        copied = copied && RESULT_COPY(worker_instance_id, 1);
+        out->origin_epoch = dispatch_u64(root, "origin_epoch");
+        out->delivery_epoch = dispatch_u64(root, "delivery_epoch");
+        const uint64_t operation_kind = dispatch_u64(root, "operation_kind");
+        if (operation_kind >= IVR_MEDIA_COMMAND_SESSION_OPEN &&
+            operation_kind <= IVR_MEDIA_COMMAND_SESSION_CLOSE)
+            out->operation_kind = (ivr_media_command_kind_t)operation_kind;
+        else
+            copied = 0;
+    }
 #undef RESULT_COPY
     out->call_generation = dispatch_u64(root, "call_generation");
     out->operation_generation = dispatch_u64(root, "operation_generation");
     out->status_code = status ? data_bind_value_as_int(status) : 1;
     data_bind_object_free(object);
-    if (!copied || !media_result_valid(out)) {
+    if (!copied || !media_result_valid(out) ||
+        (media_result_is_recovery(kind) && !media_recovery_valid(out))) {
         memset(out, 0, sizeof(*out));
         return IVR_ESTATE;
     }
@@ -1237,13 +1296,47 @@ ivr_status_t ivr_media_result_outbox_accept(
     return IVR_OK;
 }
 
+ivr_status_t ivr_media_result_outbox_recovery_head(
+    const ivr_media_result_outbox_t *outbox, uint64_t delivery_epoch,
+    const char *worker_instance_id, ivr_media_command_result_t *out) {
+    if (!outbox || !worker_instance_id || !out) return IVR_EINVAL;
+    if (outbox->count == 0u) return IVR_ENOTFOUND;
+    if (delivery_epoch <= outbox->epoch) return IVR_ESTALE;
+    const size_t len = strlen(worker_instance_id);
+    if (!len || len >= sizeof(out->worker_instance_id)) return IVR_EINVAL;
+    *out = outbox->entries[outbox->head];
+    memcpy(out->worker_instance_id, worker_instance_id, len + 1u);
+    out->origin_epoch = outbox->epoch;
+    out->delivery_epoch = delivery_epoch;
+    return media_result_valid(out) && media_recovery_valid(out)
+        ? IVR_OK : IVR_EINVAL;
+}
+
+ivr_status_t ivr_media_result_outbox_accept_recovery(
+    ivr_media_result_outbox_t *outbox, uint64_t delivery_epoch,
+    const char *worker_instance_id, const ivr_media_command_result_t *receipt) {
+    ivr_media_command_result_t expected;
+    if (!receipt) return IVR_EINVAL;
+    const ivr_status_t rc = ivr_media_result_outbox_recovery_head(
+        outbox, delivery_epoch, worker_instance_id, &expected);
+    if (rc != IVR_OK) return rc;
+    if (!media_result_valid(receipt) || !media_recovery_valid(receipt) ||
+        receipt->delivery_epoch != delivery_epoch ||
+        !ivr_media_recovery_equal(&expected, receipt)) return IVR_ESTALE;
+    /* The exact recovery receipt settles the original slot, not a new op. */
+    return ivr_media_result_outbox_accept(outbox, outbox->epoch, receipt);
+}
+
 ivr_status_t ivr_control_gateway_send_media_result(
-    ivr_control_gateway_t *gateway, const ivr_media_command_result_t *result) {
+    ivr_control_gateway_t *gateway, ivr_media_result_kind_t kind,
+    const ivr_media_command_result_t *result) {
     uint8_t frame[IVR_FRAME_HEADER_SIZE + 4096u];
     size_t frame_size = 0u;
-    if (!gateway || !gateway->endpoint) return IVR_EINVAL;
+    if (!gateway || !gateway->endpoint ||
+        (kind != IVR_MEDIA_RESULT_OUTCOME && kind != IVR_MEDIA_RESULT_RECOVERED))
+        return IVR_EINVAL;
     ivr_status_t status = ivr_media_result_encode(
-        gateway->codec, IVR_MEDIA_RESULT_OUTCOME, result, frame, sizeof(frame),
+        gateway->codec, kind, result, frame, sizeof(frame),
         &frame_size);
     if (status != IVR_OK) return status;
     return ivr_control_gateway_send_frame(gateway, frame, frame_size);

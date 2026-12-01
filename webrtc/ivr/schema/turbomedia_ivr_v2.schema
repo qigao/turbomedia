@@ -81,6 +81,7 @@ message WorkerSyncCommandV2 {
   uint32 max_sessions;
   uint32 active_sessions;
   uint32 reserved_sessions;
+  uint32 pending_recovery_results;
   uint64 lease_duration_ms;
   bool draining;
   uint64 health_generation;
@@ -97,6 +98,7 @@ message WorkerHeartbeatV1 {
   uint32 max_sessions;
   uint32 active_sessions;
   uint32 reserved_sessions;
+  uint32 pending_recovery_results;
   uint64 lease_duration_ms;
   bool draining;
   uint64 health_generation;
@@ -330,6 +332,48 @@ message MediaResultReceiptV1 {
   string provider_session_id;
   string dialog_id;
   string worker_id;
+  string room_id;
+  string call_id;
+  string error_code;
+  string error_message;
+}
+
+// Cross-epoch recovery is an observation of a retained outcome, not a new
+// media command result. Only the reconciliation owner can accept it.
+[id(12010)]
+message MediaRecoveredResultV1 {
+  uint64 call_generation;
+  uint64 operation_generation;
+  uint64 origin_epoch;
+  uint64 delivery_epoch;
+  uint32 operation_kind;
+  int32 status_code;
+  string message_id;
+  string tenant_id;
+  string provider_session_id;
+  string dialog_id;
+  string worker_id;
+  string worker_instance_id;
+  string room_id;
+  string call_id;
+  string error_code;
+  string error_message;
+}
+
+[id(12011)]
+message MediaRecoveredReceiptV1 {
+  uint64 call_generation;
+  uint64 operation_generation;
+  uint64 origin_epoch;
+  uint64 delivery_epoch;
+  uint32 operation_kind;
+  int32 status_code;
+  string message_id;
+  string tenant_id;
+  string provider_session_id;
+  string dialog_id;
+  string worker_id;
+  string worker_instance_id;
   string room_id;
   string call_id;
   string error_code;

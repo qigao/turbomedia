@@ -564,6 +564,13 @@ static void control_queue_destroy(void) {
     }
 }
 
+/* Result storage belongs to the original owner epoch until every exact
+   receipt has settled. A replacement connection is not a new operation. */
+static int media_recovery_pending(void) {
+    return g_media_results.count != 0u &&
+           g_media_results.epoch != g_control_state.connection_generation;
+}
+
 static void health_publish(int content_ready, int schema_ready,
                            int command_ready, int event_ready, int sync_ready,
                            int speech_ready, int sfu_ready, int draining,
@@ -585,6 +592,7 @@ static void health_publish(int content_ready, int schema_ready,
     effective_ready =
         ready && content_ready && schema_ready && command_ready &&
         event_ready && sync_ready && speech_ready && sfu_ready && !draining &&
+        !media_recovery_pending() &&
         value.active_sessions + value.reserved_sessions < value.max_sessions;
     value.ready = effective_ready;
     snprintf(value.capabilities, sizeof(value.capabilities),
@@ -639,10 +647,12 @@ static void fill_worker_status(ivr_worker_status_view_t *status) {
     status->max_sessions = g_config.max_sessions;
     status->active_sessions = health.active_sessions;
     status->reserved_sessions = health.reserved_sessions;
+    status->pending_recovery_results = media_recovery_pending()
+        ? (uint32_t)g_media_results.count : 0u;
     status->lease_duration_ms = g_config.lease_ms;
     status->draining = health.draining;
     status->health_generation = health.generation;
-    status->health_ready = health.ready;
+    status->health_ready = health.ready && !media_recovery_pending();
     snprintf(capabilities, sizeof(capabilities), "%s", health.capabilities);
     status->capabilities = capabilities;
 }
@@ -1642,13 +1652,26 @@ static void media_result_owner_fail(const char *reason) {
 
 static void process_media_results(void) {
     if (!g_control_state.connected || !g_synced) return;
-    const ivr_media_command_result_t *result =
-        ivr_media_result_outbox_head(&g_media_results,
-                                    g_control_state.connection_generation);
+    ivr_media_command_result_t recovered;
+    const ivr_media_command_result_t *result = NULL;
+    ivr_media_result_kind_t kind = IVR_MEDIA_RESULT_OUTCOME;
+    if (media_recovery_pending()) {
+        if (ivr_media_result_outbox_recovery_head(
+                &g_media_results, g_control_state.connection_generation,
+                g_instance_id, &recovered) != IVR_OK) {
+            media_result_owner_fail("invalid retained recovery outcome");
+            return;
+        }
+        kind = IVR_MEDIA_RESULT_RECOVERED;
+        result = &recovered;
+    } else {
+        result = ivr_media_result_outbox_head(
+            &g_media_results, g_control_state.connection_generation);
+    }
     if (!result) return;
     /* One immutable result per owner turn. A successful socket enqueue
        does not release it; only the matching typed receipt does. */
-    if (ivr_control_gateway_send_media_result(g_gateway, result) != IVR_OK) {
+    if (ivr_control_gateway_send_media_result(g_gateway, kind, result) != IVR_OK) {
         fprintf(stderr, "ivr_worker: media result delivery pending message=%s\n",
                 result->message_id);
     }
@@ -1662,16 +1685,31 @@ static void handle_reply(const uint8_t *frame, size_t len) {
         return;
     }
     if (info.kind == IVR_KIND_RESULT &&
-        info.schema_type_id == IVR_TYPE_MEDIA_RESULT_RECEIPT_V1) {
+        (info.schema_type_id == IVR_TYPE_MEDIA_RESULT_RECEIPT_V1 ||
+         info.schema_type_id == IVR_TYPE_MEDIA_RECOVERED_RECEIPT_V1)) {
+        const int recovering =
+            info.schema_type_id == IVR_TYPE_MEDIA_RECOVERED_RECEIPT_V1;
         ivr_media_command_result_t receipt;
         DataBind *codec = ensure_codec();
+        const ivr_media_result_kind_t kind = recovering
+            ? IVR_MEDIA_RESULT_RECOVERED_RECEIPT : IVR_MEDIA_RESULT_RECEIPT;
         if (!g_control_state.connected || !codec ||
-            ivr_media_result_decode(codec, IVR_MEDIA_RESULT_RECEIPT,
-                                    frame, len, &receipt) != IVR_OK ||
-            ivr_media_result_outbox_accept(
-                &g_media_results, g_control_state.connection_generation,
-                &receipt) != IVR_OK) {
+            ivr_media_result_decode(codec, kind, frame, len, &receipt) != IVR_OK) {
             ivr_worker_metrics_inc(&g_metrics, IVR_WORKER_METRIC_REPLY_INVALID);
+            return;
+        }
+        const ivr_status_t status = recovering
+            ? ivr_media_result_outbox_accept_recovery(
+                &g_media_results, g_control_state.connection_generation,
+                g_instance_id, &receipt)
+            : ivr_media_result_outbox_accept(
+                &g_media_results, g_control_state.connection_generation, &receipt);
+        if (status != IVR_OK) {
+            ivr_worker_metrics_inc(&g_metrics, IVR_WORKER_METRIC_REPLY_INVALID);
+        } else if (recovering && !media_recovery_pending()) {
+            health_publish(1, 1, 1, 1, g_synced, g_remote_configured,
+                           g_sfu_base_url && g_sfu_base_url[0],
+                           0, g_synced, "retained outcomes handed off");
         }
         return;
     }
@@ -1681,8 +1719,9 @@ static void handle_reply(const uint8_t *frame, size_t len) {
         return;
     }
     if (info.kind == IVR_KIND_COMMAND &&
-        info.schema_type_id >= IVR_TYPE_MEDIA_SESSION_OPEN_COMMAND_V1 &&
-        info.schema_type_id <= IVR_TYPE_MEDIA_SESSION_CLOSE_COMMAND_V1) {
+        ((info.schema_type_id >= IVR_TYPE_MEDIA_SESSION_OPEN_COMMAND_V1 &&
+          info.schema_type_id <= IVR_TYPE_MEDIA_SESSION_CLOSE_COMMAND_V1) ||
+         info.schema_type_id == IVR_TYPE_MEDIA_CANCEL_COMMAND_V2)) {
         ivr_media_command_t command;
         DataBind *codec = ensure_codec();
         if (!codec ||
@@ -1699,11 +1738,17 @@ static void handle_reply(const uint8_t *frame, size_t len) {
                    command.worker_id);
             return;
         }
+        if (!g_control_state.connected || !g_synced || media_recovery_pending()) {
+            /* A new effect cannot enter before recovery acceptance. A queued
+               stale command cannot be promoted to the replacement epoch. */
+            ivr_worker_metrics_inc(&g_metrics, IVR_WORKER_METRIC_REPLY_INVALID);
+            fprintf(stderr, "ivr_worker: media command rejected before epoch admission\n");
+            return;
+        }
         {
             uint64_t received_at_ms = monotonic_ms();
             ivr_media_command_result_t *result = NULL;
-            if (!g_control_state.connected ||
-                ivr_media_result_outbox_reserve(
+            if (ivr_media_result_outbox_reserve(
                     &g_media_results, g_control_state.connection_generation,
                     &command, &result) != IVR_OK) {
                 /* Without reserved result ownership there can be no media
@@ -1793,7 +1838,8 @@ static void handle_reply(const uint8_t *frame, size_t len) {
                            g_remote_configured,
                            g_sfu_base_url && g_sfu_base_url[0],
                            0, command_ready,
-                           command_ready ? "ready" : "channel not connected");
+                           media_recovery_pending() ? "retained outcome recovery" :
+                           (command_ready ? "ready" : "channel not connected"));
             printf("[ivr_worker] worker.sync acknowledged (readiness)\n");
         } else {
             int command_ready = g_control_state.connected;
@@ -1867,14 +1913,15 @@ static void process_control_events(void) {
             atomic_store_explicit(&g_running, 0, memory_order_release);
             return;
         }
-        if (previous_epoch != g_control_state.connection_generation) {
+        if (!g_control_state.connected ||
+            previous_epoch != g_control_state.connection_generation) {
             g_synced = 0;
-            if (g_media_results.count != 0u) {
-                /* The new route cannot attest to the old route's receipt.
-                   Stop with an explicit unknown delivery outcome. */
-                media_result_owner_fail("connection epoch changed");
-                return;
-            }
+            /* Keep the original outbox epoch. Register and advertise the
+               retained count before sending recovery observations. */
+            health_publish(1, 1, g_control_state.connected,
+                           g_control_state.connected, 0, g_remote_configured,
+                           g_sfu_base_url && g_sfu_base_url[0], 0, 0,
+                           "connection epoch not yet reconciled");
         }
         if (event.kind == IVR_WORKER_CONTROL_DRAIN) {
             atomic_store_explicit(&g_running, 0, memory_order_release);

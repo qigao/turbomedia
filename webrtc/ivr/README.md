@@ -26,7 +26,8 @@ flowchart LR
 
 ## Wire contract
 
-Canonical schema: `schema/turbomedia_ivr_v2.schema`, TIVR schema major 2.
+Canonical schema: `schema/turbomedia_ivr_v2.schema`, TIVR schema 2.1.
+Schema 2.0 is rejected; both worker and RoomService must upgrade together.
 RoomService and worker must be upgraded together after draining active sessions.
 Major 1 frames and retired type IDs are rejected before payload decoding; there is
 no mixed-version fallback. Message-name suffixes identify semantic revisions, not
@@ -86,11 +87,11 @@ retransmission gets the same receipt without a second host call, while a
 conflicting result is rejected. The sender advances only after accepting the
 head receipt, so older receipts cannot release a newer result.
 
-This guarantee is process-local and scoped to one authenticated route and
-connection epoch. A changed epoch with unresolved results, exhausted result
-capacity, or shutdown with unacknowledged results fails explicitly; it does
-not retransmit media commands, claim detach success, or replay old receipts
-over a replacement route. The worker stops on an unresolved delivery fault.
+Normal result receipts remain scoped to one authenticated route and
+connection epoch. A replacement epoch retains the original outbox rather
+than re-executing a command or accepting an old normal receipt. Exhausted
+result capacity or shutdown with unacknowledged results still fails
+explicitly; it does not manufacture a media outcome.
 For cross-epoch reconciliation, RoomService retains the old route's
 `provider.media.worker_lost` observation until its observer accepts it. The
 payload carries the original worker instance and epoch. If an operation
@@ -108,10 +109,34 @@ only real ACTIVE, rebindable inventory observations; it cannot promote
 OPENING/CLOSING records. These rules preserve explicit unknown outcomes
 without inventing a media terminal.
 
-Recovery of retained actual Worker outcomes across epochs, process-restart
-durability, remote cleanup reconciliation, and actual SFU deletion evidence
-remain in #307. RoomService and worker must be updated together; no older
-wire protocol fallback is provided.
+Worker sync and heartbeat now report the bounded count
+`pending_recovery_results`. A nonzero count requires RECONCILING even if
+active_sessions is zero; it cannot be cleared by RoomService guessing an
+outcome. Rebind/cleanup admission and final reconcile completion are fenced
+until that count is reported zero. The Worker sends only a recovery
+observation for its retained head, with the original worker process
+identity, origin epoch, current delivery epoch, command kind, and exact
+result. `MediaRecoveredResultV1` (12010) and
+`MediaRecoveredReceiptV1` (12011) are distinct from ordinary completion
+frames. A normal receipt or stale delivery epoch cannot release an old slot.
+
+RoomService requires the old route facts to be handed off first, then calls
+the explicit `on_media_recovery` reconciliation observer. The observer
+must match the original operation and accept (or recognize a previously
+accepted original fact); it must never blindly turn recovery into a second
+workflow completion. Absence or rejection of that observer means no receipt,
+and the Worker retains its exact result. The bridge's current-route receipt
+and the registry's most recent accepted recovery are bounded by the worker
+route and instance. Stop-and-wait replay across a further connection epoch
+reissues an exact receipt, not another callback. No live resource counts are
+mutated by recovery acceptance; live inventory reconciliation remains explicit.
+
+This is process-local recovery for the same surviving worker instance and
+an accepting reconciliation observer. The Iris/provider owner must wire
+that observer and retain its original-operation dedup/acceptance evidence.
+Cross-process durable outcomes, process restart, explicit remote-resource
+cleanup verification, and actual SFU deletion evidence remain in #307.
+No older wire protocol fallback or CCXML success event is provided.
 
 Media callbacks copy events into a bounded MPSC-to-single-consumer queue. The application
 owner loop serializes those events to CHTTP H1 WebSocket. Queue full returns `IVR_ENOSPC`; shutdown

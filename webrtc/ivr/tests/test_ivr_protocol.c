@@ -74,7 +74,7 @@ static void assert_roundtrip(uint8_t format) {
                                           sizeof(frame), &frame_len), IVR_OK);
     check_true(frame_len > IVR_FRAME_HEADER_SIZE);
     const uint8_t expected_header[] = {
-        'T', 'I', 'V', 'R', 1, format, 1, 0, 0xf9, 0x2a, 2, 0};
+        'T', 'I', 'V', 'R', 1, format, 1, 0, 0xf9, 0x2a, 2, 1};
     check_equal(frame, expected_header, sizeof(expected_header));
     check_equal(ivr_protocol_decode(g_codec, frame, frame_len, &decoded,
                                           &decoded_info), IVR_OK);
@@ -100,11 +100,22 @@ void test_retired_schema_rejected_before_payload(void) {
                                         &decoded, NULL), IVR_EVERSION);
         check_null(decoded);
     }
-    /* Relabeling an old type as major 2 is also invalid. */
+    /* Relabeling an old type as the current schema is also invalid. */
     frame[10] = IVR_SCHEMA_MAJOR;
+    frame[11] = IVR_SCHEMA_MINOR;
     DataBindObject *decoded = (DataBindObject *)1;
     check_equal(ivr_protocol_decode(g_codec, frame, sizeof(frame),
                                     &decoded, NULL), IVR_EINVAL);
+    check_null(decoded);
+
+    /* TIVR 2.0 used the old worker-status layout: even a valid type
+       number must be rejected before payload decoding. */
+    frame[8] = 0xf9;
+    frame[9] = 0x2a;
+    frame[11] = 0;
+    decoded = (DataBindObject *)1;
+    check_equal(ivr_protocol_decode(g_codec, frame, sizeof(frame),
+                                    &decoded, NULL), IVR_EVERSION);
     check_null(decoded);
 }
 
