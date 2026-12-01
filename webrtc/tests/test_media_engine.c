@@ -36,6 +36,7 @@ typedef struct {
 typedef struct {
   int call_count;
   turbo_media_track_t *last_track;
+  int first_visible_track_count;
 } test_remote_track_context_t;
 
 static void on_test_peer_state(turbo_peer_connection_t *peer,
@@ -54,8 +55,9 @@ static void on_test_remote_track(turbo_peer_connection_t *peer,
                                  void *user_data) {
   test_remote_track_context_t *context =
       (test_remote_track_context_t *)user_data;
-  (void)peer;
-
+  if (!context->call_count)
+    context->first_visible_track_count = turbo_media_get_track_count(
+        turbo_peer_connection_get_media_context(peer));
   context->call_count++;
   context->last_track = track;
 }
@@ -549,6 +551,92 @@ static void test_peer_connection_answer_uses_offered_payload_type(void) {
   turbo_peer_connection_destroy(peer);
 }
 
+static void test_peer_connection_prepares_remote_track_batch(void) {
+  static const char offer_prefix[] =
+      "v=0\r\n"
+      "o=- 1 1 IN IP4 127.0.0.1\r\n"
+      "s=-\r\n"
+      "t=0 0\r\n";
+  static const char video[] =
+      "m=video 9 UDP/TLS/RTP/SAVPF 120\r\n"
+      "a=mid:0\r\n"
+      "a=ice-ufrag:test\r\n"
+      "a=ice-pwd:test-remote-password-123\r\n"
+      "a=fingerprint:sha-256 " TEST_SHA256_FINGERPRINT "\r\n"
+      "a=setup:actpass\r\n"
+      "a=sendonly\r\n"
+      "a=rtpmap:120 VP8/90000\r\n";
+  static const char audio[] =
+      "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+      "a=mid:1\r\n"
+      "a=ice-ufrag:test\r\n"
+      "a=ice-pwd:test-remote-password-123\r\n"
+      "a=fingerprint:sha-256 " TEST_SHA256_FINGERPRINT "\r\n"
+      "a=setup:actpass\r\n"
+      "a=sendonly\r\n"
+      "a=rtpmap:111 opus/48000/2\r\n";
+  static const char extra_audio[] =
+      "m=audio 9 UDP/TLS/RTP/SAVPF 112\r\n"
+      "a=mid:2\r\n"
+      "a=ice-ufrag:test\r\n"
+      "a=ice-pwd:test-remote-password-123\r\n"
+      "a=fingerprint:sha-256 " TEST_SHA256_FINGERPRINT "\r\n"
+      "a=setup:actpass\r\n"
+      "a=sendonly\r\n"
+      "a=rtpmap:112 opus/48000/2\r\n";
+  test_remote_track_context_t observed = {0};
+  turbo_peer_config_t config = {
+      .allow_loopback = 1, .disable_datachannel = 1, .user_data = &observed
+  };
+  turbo_peer_callbacks_t callbacks = {.on_track = on_test_remote_track};
+  turbo_peer_connection_t *peer = turbo_peer_connection_create(&config, &callbacks);
+  char offer[TEST_SDP_BUFFER_SIZE];
+  check_not_null(peer);
+  turbo_media_context_t *media = turbo_peer_connection_get_media_context(peer);
+  turbo_media_track_t *existing = turbo_peer_connection_add_track(
+      peer, TURBO_RTC_MEDIA_TRACK_VIDEO, TURBO_MEDIA_DIRECTION_RECVONLY);
+  check_not_null(existing);
+  const uint8_t original_pt = turbo_media_track_get_payload_type(existing);
+
+  /* Leave exactly one slot. Two new receive tracks cannot be admitted. */
+  for (int i = 1; i < TURBO_MEDIA_MAX_TRACKS - 1; ++i)
+    check_not_null(turbo_peer_connection_add_track(
+        peer, TURBO_RTC_MEDIA_TRACK_AUDIO, TURBO_MEDIA_DIRECTION_SENDONLY));
+  check_equal(turbo_media_get_track_count(media), TURBO_MEDIA_MAX_TRACKS - 1);
+  int length = snprintf(offer, sizeof(offer), "%sa=group:BUNDLE 0 1 2\r\n%s%s%s",
+      offer_prefix, video, audio, extra_audio);
+  check_true(length > 0 && (size_t)length < sizeof(offer));
+  check_equal(turbo_peer_connection_set_remote_description(peer, "offer", offer), -1);
+  check_equal(turbo_media_get_track_count(media), TURBO_MEDIA_MAX_TRACKS - 1);
+  check_equal(turbo_media_track_get_payload_type(existing), original_pt);
+  check_equal(observed.call_count, 0);
+  check_equal(turbo_peer_connection_create_answer(peer, offer, sizeof(offer)), -1);
+
+  /* An ICE rejection after preparation must discard the detached track. */
+  length = snprintf(offer, sizeof(offer), "%sa=group:BUNDLE 0 1\r\n%s"
+      "a=candidate:bad 1 UDP 2130706431 127.0.0.1 65536 typ host\r\n%s",
+      offer_prefix, video, audio);
+  check_true(length > 0 && (size_t)length < sizeof(offer));
+  check_equal(turbo_peer_connection_set_remote_description(peer, "offer", offer), -1);
+  check_equal(turbo_media_get_track_count(media), TURBO_MEDIA_MAX_TRACKS - 1);
+  check_equal(turbo_media_track_get_payload_type(existing), original_pt);
+  check_equal(observed.call_count, 0);
+
+  /* A valid retry publishes both updates before the first track callback. */
+  length = snprintf(offer, sizeof(offer), "%sa=group:BUNDLE 0 1\r\n%s%s",
+      offer_prefix, video, audio);
+  check_true(length > 0 && (size_t)length < sizeof(offer));
+  check_equal(turbo_peer_connection_set_remote_description(peer, "offer", offer), 0);
+  check_equal(turbo_media_get_track_count(media), TURBO_MEDIA_MAX_TRACKS);
+  check_equal((int)turbo_media_track_get_payload_type(existing), 120);
+  check_equal(observed.call_count, 2);
+  check_equal(observed.first_visible_track_count, TURBO_MEDIA_MAX_TRACKS);
+  check_equal(turbo_peer_connection_set_remote_description(peer, "offer", offer), 0);
+  check_equal(observed.call_count, 2);
+  check_equal(turbo_media_get_track_count(media), TURBO_MEDIA_MAX_TRACKS);
+  turbo_peer_connection_destroy(peer);
+}
+
 static void test_peer_connection_answer_preserves_rejected_media_sections(void) {
   static const char unsupported_video_offer[] =
       "v=0\r\n"
@@ -856,6 +944,7 @@ spec("test_media_engine") {
   it("test_peer_connection_propagates_datachannel_close") { test_peer_connection_propagates_datachannel_close(); };
   it("test_peer_connection_negotiates_dtls_setup_role") { test_peer_connection_negotiates_dtls_setup_role(); };
   it("test_peer_connection_answer_uses_offered_payload_type") { test_peer_connection_answer_uses_offered_payload_type(); };
+  it("test_peer_connection_prepares_remote_track_batch") { test_peer_connection_prepares_remote_track_batch(); };
   it("test_peer_connection_answer_preserves_rejected_media_sections") { test_peer_connection_answer_preserves_rejected_media_sections(); };
   it("test_peer_connection_local_ice_restart_changes_credentials") { test_peer_connection_local_ice_restart_changes_credentials(); };
   it("test_peer_connection_completes_local_ice_restart_with_new_answer") { test_peer_connection_completes_local_ice_restart_with_new_answer(); };

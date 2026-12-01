@@ -69,8 +69,6 @@ struct turbo_peer_connection_s {
     int ice_controlling;
     int dtls_server;
     int local_ice_restart_pending;
-    turbo_media_track_t *notified_remote_tracks[TURBO_MEDIA_MAX_TRACKS];
-    int notified_remote_track_count;
     int destroying;
 };
 
@@ -205,27 +203,6 @@ static void notify_state_change(turbo_peer_connection_t *pc, turbo_peer_state_t 
     if (pc->callbacks.on_state_change) {
         pc->callbacks.on_state_change(pc, state, pc->config.user_data);
     }
-}
-
-static int notify_remote_track_once(turbo_peer_connection_t *pc,
-                                    turbo_media_track_t *track) {
-    if (!pc || !track || pc->destroying) {
-        return -1;
-    }
-    for (int i = 0; i < pc->notified_remote_track_count; ++i) {
-        if (pc->notified_remote_tracks[i] == track) {
-            return 0;
-        }
-    }
-    if (pc->notified_remote_track_count >= TURBO_MEDIA_MAX_TRACKS) {
-        return -1;
-    }
-
-    pc->notified_remote_tracks[pc->notified_remote_track_count++] = track;
-    if (pc->callbacks.on_track) {
-        pc->callbacks.on_track(pc, track, pc->config.user_data);
-    }
-    return 0;
 }
 
 static void ice_worker_main(void *arg) {
@@ -1439,6 +1416,86 @@ int turbo_peer_connection_create_answer(
     return sdp_generate(&sdp, sdp_out, max_len);
 }
 
+/* One entry per selected media section. New tracks own their resources but
+ * remain detached until the transport admission has succeeded. Existing
+ * track metadata is not changed during preparation. */
+typedef struct {
+    turbo_media_track_t *track;
+    uint8_t payload_type;
+    int transport_cc_ext_id;
+    uint32_t remote_ssrc;
+    int prepared;
+    int notify;
+} remote_track_plan_t;
+
+static void discard_remote_track_plan(remote_track_plan_t *plan, int count) {
+    for (int i = 0; i < count; ++i) {
+        if (plan[i].prepared)
+            turbo_media_discard_prepared_track(plan[i].track);
+    }
+}
+
+static int prepare_remote_track_plan(turbo_peer_connection_t *pc,
+    const sdp_session_t *remote_sdp, remote_track_plan_t *plan, int *plan_count) {
+    turbo_media_track_t *claimed[TURBO_MEDIA_MAX_TRACKS] = {0};
+    int remaining = TURBO_MEDIA_MAX_TRACKS - turbo_media_get_track_count(pc->media_ctx);
+    if (!pc->media_ctx) return 0;
+
+    for (int i = 0; i < remote_sdp->media_count; ++i) {
+        const sdp_media_t *media = &remote_sdp->media[i];
+        const sdp_codec_t *codec = NULL;
+        int prepared = 0;
+        if (!media->port || media->type == SDP_MEDIA_APPLICATION) continue;
+
+        turbo_media_track_t *track = find_track_for_remote_media(
+            pc->media_ctx, media, claimed, *plan_count, &codec);
+        if (!track) {
+            if (!sdp_direction_can_send(media->direction)) continue;
+            turbo_rtc_media_track_type_t type = media->type == SDP_MEDIA_AUDIO
+                ? TURBO_RTC_MEDIA_TRACK_AUDIO : TURBO_RTC_MEDIA_TRACK_VIDEO;
+            codec = find_first_supported_codec(media, type);
+            if (!codec) continue; /* The answer rejects unsupported media. */
+        }
+        if (*plan_count >= TURBO_MEDIA_MAX_TRACKS ||
+            codec->payload_type < 0 || codec->payload_type > 127)
+            return -1;
+
+        if (!track) {
+            turbo_media_track_config_t config;
+            if (!remaining || fill_remote_track_config(media, codec, &config) != 0)
+                return -1;
+            track = turbo_media_prepare_track(pc->media_ctx, &config);
+            if (!track) return -1;
+            --remaining;
+            prepared = 1;
+        }
+
+        claimed[*plan_count] = track;
+        plan[*plan_count] = (remote_track_plan_t){
+            .track = track,
+            .payload_type = (uint8_t)codec->payload_type,
+            .transport_cc_ext_id = sdp_media_transport_cc_ext_id(media),
+            .remote_ssrc = prepared && media->ssrc_count > 0 ? media->ssrcs[0].ssrc : 0,
+            .prepared = prepared,
+            .notify = sdp_direction_can_send(media->direction)
+        };
+        ++*plan_count;
+    }
+    return 0;
+}
+
+static void commit_remote_track_plan(remote_track_plan_t *plan, int count) {
+    for (int i = 0; i < count; ++i) {
+        remote_track_plan_t *entry = &plan[i];
+        turbo_media_track_set_payload_type(entry->track, entry->payload_type);
+        turbo_media_track_set_transport_cc_ext_id(entry->track, entry->transport_cc_ext_id);
+        if (entry->remote_ssrc)
+            turbo_media_track_set_remote_ssrc(entry->track, entry->remote_ssrc);
+        if (entry->prepared) turbo_media_commit_prepared_track(entry->track);
+        entry->notify = entry->notify && turbo_media_mark_remote_track_notified(entry->track);
+    }
+}
+
 int turbo_peer_connection_set_remote_description(
     turbo_peer_connection_t *pc,
     const char *type,
@@ -1453,8 +1510,8 @@ int turbo_peer_connection_set_remote_description(
     int remote_credentials_changed = 0;
     int remote_restart = 0;
     int completing_local_restart = 0;
-    turbo_media_track_t *claimed_tracks[TURBO_MEDIA_MAX_TRACKS] = {0};
-    int claimed_track_count = 0;
+    remote_track_plan_t track_plan[TURBO_MEDIA_MAX_TRACKS];
+    int track_plan_count = 0;
 
     if (!pc || !type || !sdp_str || !pc->ice_owner ||
         pc->destroying || pc->state == TURBO_PEER_STATE_CLOSED) return -1;
@@ -1521,30 +1578,19 @@ int turbo_peer_connection_set_remote_description(
     new_ufrag = tstr_dup(transport_media->ice_ufrag);
     new_pwd = tstr_dup(transport_media->ice_pwd);
     new_fingerprint = tstr_dup(transport_media->fingerprint);
-    if (!new_ufrag || !new_pwd || !new_fingerprint) {
-        tstr_free(new_ufrag);
-        tstr_free(new_pwd);
-        tstr_free(new_fingerprint);
-        return -1;
-    }
+    if (!new_ufrag || !new_pwd || !new_fingerprint ||
+        prepare_remote_track_plan(pc, &remote_sdp, track_plan, &track_plan_count) != 0)
+        goto reject;
     if (configure_negotiated_transport_roles(
-            pc, ice_controlling, dtls_server, 1) != 0) {
-        tstr_free(new_ufrag);
-        tstr_free(new_pwd);
-        tstr_free(new_fingerprint);
-        return -1;
-    }
+            pc, ice_controlling, dtls_server, 1) != 0)
+        goto reject;
     if ((!pc->remote_fingerprint ||
          !peer_ascii_equal_ignore_case(
              pc->remote_fingerprint, transport_media->fingerprint)) &&
         turbo_dc_peer_set_remote_fingerprint(
             pc->dc_peer, transport_media->fingerprint_hash,
-            transport_media->fingerprint) != 0) {
-        tstr_free(new_ufrag);
-        tstr_free(new_pwd);
-        tstr_free(new_fingerprint);
-        return -1;
-    }
+            transport_media->fingerprint) != 0)
+        goto reject;
     /* The selected BUNDLE tag (or single media section) owns this
      * transport. Do not mix candidate lists from separate offered transports.
      * Preserve the original attributes for the canonical SaltsNet parser. */
@@ -1556,15 +1602,14 @@ int turbo_peer_connection_set_remote_description(
         remote_restart, candidates, (size_t)transport_media->candidate_count,
         transport_media->end_of_candidates, remote_restart ? &pc->local_ice : NULL);
     if (ice_result != 0) {
-        tstr_free(new_ufrag);
-        tstr_free(new_pwd);
-        tstr_free(new_fingerprint);
         if (ice_result == ICE_AGENT_ERROR_CLOSED) {
             pc->ice_connected = 0;
             pc->dtls_connect_pending = 0;
+            discard_remote_track_plan(track_plan, track_plan_count);
+            track_plan_count = 0;
             notify_state_change(pc, TURBO_PEER_STATE_FAILED);
         }
-        return -1;
+        goto reject;
     }
 
     tstr_free(pc->remote_ufrag);
@@ -1582,73 +1627,28 @@ int turbo_peer_connection_set_remote_description(
     }
     if (transport_media->candidate_count) pc->have_remote_candidates = 1;
     pc->local_ice_restart_pending = 0;
+    commit_remote_track_plan(track_plan, track_plan_count);
+
+    /* Publish only after the SDP and all track metadata are visible. */
     if (remote_restart) notify_state_change(pc, TURBO_PEER_STATE_CONNECTING);
-
-    /* Negotiate media tracks logic */
-    for (int i = 0; i < remote_sdp.media_count; i++) {
-         sdp_media_t *rm = &remote_sdp.media[i];
-         if (rm->port == 0 || rm->type == SDP_MEDIA_APPLICATION) {
-             continue;
-         }
-
-         turbo_rtc_media_track_type_t track_type = (rm->type == SDP_MEDIA_AUDIO) ? TURBO_RTC_MEDIA_TRACK_AUDIO : TURBO_RTC_MEDIA_TRACK_VIDEO;
-         const sdp_codec_t *preferred =
-             find_first_supported_codec(rm, track_type);
-         int transport_cc_ext_id = sdp_media_transport_cc_ext_id(rm);
-         turbo_media_track_t *local_track = NULL;
-         const sdp_codec_t *negotiated_codec = NULL;
-
-         if (pc->media_ctx) {
-             local_track = find_track_for_remote_media(
-                 pc->media_ctx, rm, claimed_tracks, claimed_track_count,
-                 &negotiated_codec);
-             if (local_track) {
-                 turbo_media_track_set_payload_type(
-                     local_track,
-                     (uint8_t)negotiated_codec->payload_type);
-                 turbo_media_track_set_transport_cc_ext_id(local_track, transport_cc_ext_id);
-                 if (claimed_track_count >= TURBO_MEDIA_MAX_TRACKS) {
-                     return -1;
-                 }
-                 claimed_tracks[claimed_track_count++] = local_track;
-                 if (sdp_direction_can_send(rm->direction) &&
-                     notify_remote_track_once(pc, local_track) != 0) {
-                     return -1;
-                 }
-             }
-         }
-
-         turbo_media_track_config_t config;
-
-         if (pc->media_ctx && !local_track && preferred &&
-             sdp_direction_can_send(rm->direction) &&
-             fill_remote_track_config(rm, preferred, &config) == 0) {
-             turbo_media_track_t *track = turbo_media_add_track(pc->media_ctx, &config);
-              if (track) {
-                  if (claimed_track_count >= TURBO_MEDIA_MAX_TRACKS) {
-                      return -1;
-                  }
-                  claimed_tracks[claimed_track_count++] = track;
-                  if (preferred) {
-                      turbo_media_track_set_payload_type(track, (uint8_t)preferred->payload_type);
-                 }
-                 turbo_media_track_set_transport_cc_ext_id(track, transport_cc_ext_id);
-                 if (rm->ssrc_count > 0) {
-                     turbo_media_track_set_remote_ssrc(track, rm->ssrcs[0].ssrc);
-                 }
-                 if (notify_remote_track_once(pc, track) != 0) {
-                     return -1;
-                 }
-             }
-         }
+    if (pc->callbacks.on_track) {
+        for (int i = 0; i < track_plan_count; ++i) {
+            if (track_plan[i].notify)
+                pc->callbacks.on_track(pc, track_plan[i].track, pc->config.user_data);
+        }
     }
-
     if (maybe_start_checks(pc) != 0) {
         notify_state_change(pc, TURBO_PEER_STATE_FAILED);
         return -1;
     }
-    
     return 0;
+
+reject:
+    discard_remote_track_plan(track_plan, track_plan_count);
+    tstr_free(new_ufrag);
+    tstr_free(new_pwd);
+    tstr_free(new_fingerprint);
+    return -1;
 }
 
 int turbo_peer_connection_add_ice_candidate(
