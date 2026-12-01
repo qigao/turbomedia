@@ -510,6 +510,47 @@ void test_rtcp_compound_pli(void) {
   check_equal(callbacks, 2);
   callbacks = 0;
 
+  /* A valid first CNAME must not hide a malformed later SDES chunk.
+   * Nor may a missing CNAME alone invalidate a well-formed SDES packet. */
+  uint8_t sdes[] = {
+    0x82, RTCP_SDES, 0, 4,
+    0, 0, 0, 1, 1, 1, 'a', 0,
+    0, 0, 0, 2, 2, 3, 'b', 0
+  };
+  memcpy(buffer + total_len, sdes, sizeof(sdes));
+  check_equal(rtcp_compound_parse(buffer, total_len + sizeof(sdes),
+      count_rtcp_test_packet, &callbacks), -1); /* truncated item */
+  check_equal(callbacks, 0);
+  sdes[17] = 1u;
+  sdes[19] = 1u;
+  memcpy(buffer + total_len, sdes, sizeof(sdes));
+  check_equal(rtcp_compound_parse(buffer, total_len + sizeof(sdes),
+      count_rtcp_test_packet, &callbacks), -1); /* missing END */
+  check_equal(callbacks, 0);
+  sdes[19] = 0u;
+  memcpy(buffer + total_len, sdes, sizeof(sdes));
+  check_equal(rtcp_compound_parse(buffer, total_len + sizeof(sdes),
+      count_rtcp_test_packet, &callbacks), 2); /* two valid chunks */
+  check_equal(callbacks, 2);
+  callbacks = 0;
+
+  /* Valid SDES can contain only NAME, or even zero chunks. */
+  sdes[0] = 0x81u;
+  sdes[3] = 2u;
+  sdes[8] = 2u;
+  memcpy(buffer + total_len, sdes, 12u);
+  check_equal(rtcp_compound_parse(buffer, total_len + 12u,
+      count_rtcp_test_packet, &callbacks), 2);
+  check_equal(callbacks, 2);
+  callbacks = 0;
+  sdes[0] = 0x80u;
+  sdes[3] = 0u;
+  memcpy(buffer + total_len, sdes, 4u);
+  check_equal(rtcp_compound_parse(buffer, total_len + 4u,
+      count_rtcp_test_packet, &callbacks), 2);
+  check_equal(callbacks, 2);
+  callbacks = 0;
+
   /* The final packet may carry explicit padding, but padding may not
    * manufacture missing fields or occur on a non-final packet. */
   buffer[0] |= 0x20u;

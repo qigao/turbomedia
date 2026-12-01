@@ -1336,6 +1336,26 @@ static int rtc_qualify_authenticated_rtcp(turbo_peer_connection_t *sender,
         turbo_media_feed_data(receiver, packet, len) != -1)
         goto done;
 
+    /* A structurally framed compound with a malformed SDES item must also
+     * fail at the real authenticated ingress, rather than being ignored. */
+    uint8_t malformed_sdes[20] = {0x80u, 201u, 0u, 1u,
+        (uint8_t)(probe >> 24u), (uint8_t)(probe >> 16u),
+        (uint8_t)(probe >> 8u), (uint8_t)probe,
+        0x81u, 202u, 0u, 2u,
+        (uint8_t)(probe >> 24u), (uint8_t)(probe >> 16u),
+        (uint8_t)(probe >> 8u), (uint8_t)probe,
+        1u, 3u, 'a', 'b'};
+    memcpy(packet, malformed_sdes, sizeof(malformed_sdes));
+    len = sizeof(malformed_sdes);
+    if (turbo_srtcp_protect(out, packet, &len, sizeof(packet)) != 0) goto done;
+    memcpy(copy, packet, len);
+    verified_len = len;
+    if (turbo_srtcp_unprotect(verify, copy, &verified_len) != 0 ||
+        verified_len != sizeof(malformed_sdes) ||
+        memcmp(copy, malformed_sdes, sizeof(malformed_sdes)) != 0 ||
+        turbo_media_feed_data(receiver, packet, len) != -1)
+        goto done;
+
     /* A valid RR after rejection must still be admitted exactly once. */
     memcpy(packet, plain, sizeof(plain));
     packet[0] = 0x80u;

@@ -31,11 +31,13 @@ int rtcp_sdes_write_cname(uint8_t *packet, size_t capacity, uint32_t ssrc,
 
 int rtcp_sdes_find_cname(const uint8_t *packet, size_t packet_len,
     const uint32_t *match_ssrc, uint32_t *ssrc, const char **cname, size_t *cname_len) {
-    if (!packet || !ssrc || !cname || !cname_len || packet_len < 4u ||
-        packet[0] >> 6u != 2u || packet[1] != RTCP_SDES) return -1;
+    const int validate_only = !ssrc && !cname && !cname_len;
+    if (!packet || (!validate_only && (!ssrc || !cname || !cname_len)) ||
+        packet_len < 4u || packet[0] >> 6u != 2u || packet[1] != RTCP_SDES)
+        return -1;
     const size_t declared = ((size_t)nbo_r16(packet + 2) + 1u) * 4u;
     const unsigned chunks = packet[0] & 0x1fu;
-    if (declared > packet_len || !chunks) return -1;
+    if (declared > packet_len) return -1;
     size_t end = declared;
     if (packet[0] & 0x20u) {
         const size_t padding = packet[declared - 1u];
@@ -64,7 +66,7 @@ int rtcp_sdes_find_cname(const uint8_t *packet, size_t packet_len,
             if (offset >= end) return -1;
             const size_t len = packet[offset++];
             if (len > end - offset) return -1;
-            if (!selected && type == RTCP_SDES_CNAME && len &&
+            if (!validate_only && !selected && type == RTCP_SDES_CNAME && len &&
                 (!match_ssrc || chunk_ssrc == *match_ssrc)) {
                 selected_ssrc = chunk_ssrc;
                 selected = (const char *)(packet + offset);
@@ -73,7 +75,9 @@ int rtcp_sdes_find_cname(const uint8_t *packet, size_t packet_len,
             offset += len;
         }
     }
-    if (offset != end || !selected) return -1;
+    if (offset != end) return -1;
+    if (validate_only) return 0;
+    if (!selected) return -1;
     *ssrc = selected_ssrc;
     *cname = selected;
     *cname_len = selected_len;

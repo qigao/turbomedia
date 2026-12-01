@@ -321,8 +321,9 @@ TURBO_MEDIA_API size_t rtcp_compound_finish(rtcp_compound_t *compound);
 
 /**
  * Parse RTCP compound packet. Validate complete framing, final padding and
- * supported packet structural lengths before any callback. Callbacks borrow
- * the individual wire packet, including its validated padding, until return.
+ * supported packet structural lengths and SDES/TWCC decoding before any
+ * callback. Callbacks borrow the individual wire packet, including its
+ * validated padding, until return.
  *
  * @param buffer    Buffer containing RTCP packet(s)
  * @param buffer_len Buffer length
