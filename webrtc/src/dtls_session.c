@@ -361,7 +361,7 @@ int dtls_write_application_data(turbo_dc_peer_t *peer, const void *data, size_t 
 #ifdef TURBO_MEDIA_TEST_C11_SCTP_BRIDGE
 int dtls_test_write_application_data(turbo_dc_peer_t *peer,
                                      const void *data, size_t len) {
-    if (!peer || !dc_peer_is_on_transport_owner(peer)) return -1;
+    if (!peer || !turbo_dc_peer_is_on_owner(peer)) return -1;
     return dtls_write_application_data(peer, data, len);
 }
 #endif

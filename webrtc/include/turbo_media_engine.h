@@ -358,7 +358,11 @@ TURBO_MEDIA_API void turbo_media_remove_track(turbo_media_track_t *track);
 
 #if defined(TURBO_MEDIA_PRODUCT_CLIENT)
 /**
- * Set capture source for track
+ * Set capture source on an IDLE or STOPPED send track, on the external
+ * control owner. The device type must match the track type. Active device
+ * replacement is not supported; stop the track first. A failed replacement
+ * returns an error and leaves no capture device. Never call from a media
+ * or transport callback.
  *
  * @param track     Media track
  * @param config    Capture configuration
@@ -433,7 +437,13 @@ TURBO_MEDIA_API void turbo_media_track_on_cname(turbo_media_track_t *track,
                                                turbo_media_cname_cb cb);
 
 /**
- * Start media track
+ * Start media track. Codec activation and ACTIVE notification run on the
+ * DataChannel owner. The external control owner starts any attached capture
+ * device before opening its delivery gate; DTLS receive activation never
+ * starts a device. Call explicitly to start capture on a SENDRECV track even
+ * if receive activation already made it ACTIVE. Do not call device start
+ * from the DataChannel owner. A failed codec activation requires Stop
+ * before retrying.
  *
  * @return  0 on success, -1 on error
  */
@@ -443,7 +453,10 @@ TURBO_MEDIA_API int turbo_media_track_start(turbo_media_track_t *track);
  * Stop media track. Closes runtime admission for the context, drains
  * existing sends, receives and timers, stops owned capture, and releases
  * codec resources. Same external control-owner contract as remove_track.
- * The stopped track remains registered; other tracks resume admission.
+ * Once all work has drained, the external control owner has exclusive
+ * access to release codecs and join the capture producer. STOPPED callbacks
+ * run there while admission remains closed. The stopped track stays
+ * registered; other tracks resume admission.
  */
 TURBO_MEDIA_API void turbo_media_track_stop(turbo_media_track_t *track);
 

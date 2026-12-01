@@ -189,6 +189,47 @@ done:
   return result;
 }
 
+typedef struct {
+  turbo_dc_peer_t *peer;
+  unsigned active_count;
+  unsigned stopped_count;
+  int wrong_owner;
+} media_codec_lifecycle_test_t;
+
+static void on_codec_lifecycle_state(turbo_media_track_t *track,
+    turbo_media_state_t state, void *context) {
+  media_codec_lifecycle_test_t *test = context;
+  if (turbo_media_track_get_state(track) != state)
+    test->wrong_owner = 1;
+  if (state == TURBO_MEDIA_STATE_ACTIVE) {
+    if (!turbo_dc_peer_is_on_owner(test->peer)) test->wrong_owner = 1;
+    ++test->active_count;
+  } else if (state == TURBO_MEDIA_STATE_STOPPED) {
+    if (turbo_dc_peer_is_on_owner(test->peer)) test->wrong_owner = 1;
+    ++test->stopped_count;
+  }
+}
+
+static void qualify_codec_lifecycle(turbo_dc_peer_t *peer, turbo_media_track_t *track) {
+  media_codec_lifecycle_test_t test = {.peer = peer};
+  turbo_media_track_set_user_data(track, &test);
+  turbo_media_track_on_state(track, on_codec_lifecycle_state);
+  check_equal(turbo_media_track_start(track), 0);
+  check_equal(turbo_media_track_get_state(track), TURBO_MEDIA_STATE_ACTIVE);
+  check_equal(turbo_media_track_start(track), 0);
+  check_equal(test.active_count, 1u);
+  turbo_media_track_stop(track);
+  check_equal(turbo_media_track_get_state(track), TURBO_MEDIA_STATE_STOPPED);
+  check_equal(turbo_media_track_start(track), 0);
+  check_equal(turbo_media_track_get_state(track), TURBO_MEDIA_STATE_ACTIVE);
+  turbo_media_track_stop(track);
+  check_equal(test.active_count, 2u);
+  check_equal(test.stopped_count, 2u);
+  check_equal(test.wrong_owner, 0);
+  turbo_media_track_on_state(track, NULL);
+  turbo_media_track_set_user_data(track, NULL);
+}
+
 static void test_media_context_attach_tracks_and_detach(void) {
   turbo_dc_config_t dc_config = {
       .is_server = 0,
@@ -226,6 +267,7 @@ static void test_media_context_attach_tracks_and_detach(void) {
   check_equal((int)(turbo_media_track_get_type(track)), (int)(TURBO_RTC_MEDIA_TRACK_AUDIO));
   check_equal((int)(turbo_media_setup_srtp(media)), (int)(-1));
   check_equal(qualify_registry_owner(peer, media, track, &track_config), 0);
+  qualify_codec_lifecycle(peer, track);
 
   turbo_media_destroy(media);
   turbo_dc_peer_destroy(peer);

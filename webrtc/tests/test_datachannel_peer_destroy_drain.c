@@ -39,7 +39,7 @@ static void transport_data_callback(void *opaque, const uint8_t *data,
   peer_destroy_gate *gate = (peer_destroy_gate *)opaque;
   assert(gate != NULL);
   /* External/ICE ingress is marshalled to the DataChannel state owner. */
-  assert(dc_peer_is_on_transport_owner(gate->peer));
+  assert(turbo_dc_peer_is_on_owner(gate->peer));
   assert(data != NULL && len == 4u);
   assert(data[0] == 0x80u && data[1] == 0x60u);
 
@@ -181,7 +181,7 @@ static void observe_owner_send(void *opaque, const void *data, size_t len) {
   handshake_owner_probe *probe = (handshake_owner_probe *)opaque;
   assert(probe != NULL && probe->peer != NULL);
   assert(data != NULL && len > 0u);
-  assert(dc_peer_is_on_transport_owner(probe->peer));
+  assert(turbo_dc_peer_is_on_owner(probe->peer));
   ++probe->sends;
 }
 
@@ -193,7 +193,7 @@ static void observe_owner_state(turbo_dc_peer_t *peer,
   (void)old_state;
   (void)new_state;
   assert(probe != NULL && probe->peer == peer);
-  assert(dc_peer_is_on_transport_owner(peer));
+  assert(turbo_dc_peer_is_on_owner(peer));
   ++probe->state_callbacks;
 }
 
@@ -314,7 +314,7 @@ typedef struct callback_destroy_probe {
 
 static void request_callback_destroy(callback_destroy_probe *probe) {
   turbo_dc_peer_t *peer = probe->peer;
-  assert(dc_peer_is_on_transport_owner(peer));
+  assert(turbo_dc_peer_is_on_owner(peer));
   ++probe->callbacks;
   turbo_dc_peer_destroy(peer);
   turbo_dc_peer_destroy(peer); /* Reentrant repeat is idempotent. */
@@ -349,7 +349,7 @@ static void destroy_from_transport(void *opaque, const uint8_t *data,
 
 static void observe_retirement(turbo_dc_peer_t *peer) {
   callback_destroy_probe *probe = (callback_destroy_probe *)peer->user_data;
-  assert(dc_peer_is_on_transport_owner(peer));
+  assert(turbo_dc_peer_is_on_owner(peer));
   assert(probe->callback_returned);
   assert(peer->active_operations == 0u);
   assert(peer->transport_data_callbacks == 0u);
@@ -428,7 +428,7 @@ static void observe_terminal_state(turbo_dc_peer_t *peer,
   state_reentry_probe *probe = (state_reentry_probe *)opaque;
   (void)old_state;
   assert(probe != NULL && probe->peer == peer);
-  assert(dc_peer_is_on_transport_owner(peer));
+  assert(turbo_dc_peer_is_on_owner(peer));
   if (new_state == TURBO_DC_STATE_FAILED) ++probe->failed;
   if (new_state == TURBO_DC_STATE_DISCONNECTING) ++probe->disconnecting;
   if (new_state == TURBO_DC_STATE_CLOSED) ++probe->closed;
@@ -441,7 +441,7 @@ static void close_from_terminal_error(turbo_dc_peer_t *peer, int code,
   assert(probe != NULL && probe->peer == peer);
   assert(code == TURBO_DC_ERROR_DTLS_HANDSHAKE);
   assert(message != NULL);
-  assert(dc_peer_is_on_transport_owner(peer));
+  assert(turbo_dc_peer_is_on_owner(peer));
   assert(peer->state == TURBO_DC_STATE_FAILED);
   ++probe->errors;
   if (probe->close_from_error) turbo_dc_peer_close(peer);
@@ -451,7 +451,7 @@ static void fail_then_publish_connected(void *arg1, void *arg2) {
   state_reentry_probe *probe = (state_reentry_probe *)arg1;
   (void)arg2;
   assert(probe != NULL && probe->peer != NULL);
-  assert(dc_peer_is_on_transport_owner(probe->peer));
+  assert(turbo_dc_peer_is_on_owner(probe->peer));
   dc_fail_peer(probe->peer, TURBO_DC_ERROR_DTLS_HANDSHAKE,
                "terminal state publication regression");
   dc_notify_state(probe->peer, TURBO_DC_STATE_CONNECTED);
@@ -515,7 +515,7 @@ static void retransmit_while_owner_busy(void *arg1, void *arg2) {
   unsigned sends;
   uint64_t deadline, next_deadline;
   (void)arg2;
-  assert(dc_peer_is_on_transport_owner(peer));
+  assert(turbo_dc_peer_is_on_owner(peer));
   assert(turbo_dc_peer_connect(peer) == 0);
   sends = probe->sends;
   assert(sends > 0u && peer->dtls.retransmit_timer != NULL);
@@ -873,7 +873,7 @@ static void observe_dcep_policy(turbo_dc_peer_t *peer,
   dcep_policy_probe *probe = (dcep_policy_probe *)opaque;
   unsigned index;
   assert(peer != NULL && channel != NULL && probe != NULL);
-  assert(dc_peer_is_on_transport_owner(peer));
+  assert(turbo_dc_peer_is_on_owner(peer));
   index = probe->channels;
   assert(index < 2u);
   probe->stream_ids[index] = channel->id;
@@ -1307,7 +1307,7 @@ static void test_sctp_partial_delivery_reassembly(void) {
 static void stream_reset_close_probe(turbo_dc_channel_t *channel,
                                      void *opaque) {
   channel_lease_probe *probe = (channel_lease_probe *)opaque;
-  assert(dc_peer_is_on_transport_owner(probe->peer));
+  assert(turbo_dc_peer_is_on_owner(probe->peer));
   assert(channel != NULL && channel->closing && !channel->is_open);
   ++probe->closes;
   /* A reentrant application close is idempotent while the SCTP callback
