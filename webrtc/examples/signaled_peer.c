@@ -476,25 +476,6 @@ static void flush_end_of_candidates(app_state_t *app) {
   }
 }
 
-static int sdp_candidate_to_string(const sdp_candidate_t *candidate, char *buffer, size_t buffer_size) {
-  int len = snprintf(buffer, buffer_size, "candidate:%s %d %s %u %s %u typ %s",
-                     candidate->foundation, candidate->component, candidate->transport,
-                     candidate->priority, candidate->address, candidate->port, candidate->type);
-  if (len < 0 || (size_t)len >= buffer_size) {
-    return -1;
-  }
-
-  if (candidate->rel_addr[0] != '\0' && candidate->rel_port != 0) {
-    int extra = snprintf(buffer + len, buffer_size - (size_t)len, " raddr %s rport %u",
-                         candidate->rel_addr, candidate->rel_port);
-    if (extra < 0 || (size_t)extra >= buffer_size - (size_t)len) {
-      return -1;
-    }
-  }
-
-  return 0;
-}
-
 static void maybe_start_checks(app_state_t *app) {
   if (app->checks_task_started) {
     tracef_app(app, "maybe_start_checks skip: already started");
@@ -602,7 +583,6 @@ static int sdp_has_end_of_candidates(const char *sdp) {
 
 static int apply_remote_sdp(app_state_t *app, const char *type, const char *sdp_str) {
   int i;
-  char candidate_line[512];
   sdp_session_t remote_sdp;
   sdp_media_t *media;
 
@@ -676,11 +656,11 @@ static int apply_remote_sdp(app_state_t *app, const char *type, const char *sdp_
              media->fingerprint_hash, strlen(media->fingerprint));
 
   for (i = 0; i < media->candidate_count; ++i) {
-    if (sdp_candidate_to_string(&media->candidates[i], candidate_line, sizeof(candidate_line)) == 0) {
-      if (ice_integration_add_remote_candidate(app->ice, candidate_line) == 0) {
-        app->remote_candidate_count++;
-      }
+    if (ice_integration_add_remote_candidate(app->ice, media->candidates[i]) != 0) {
+      TLOG_ERROR("Failed to admit remote ICE candidate");
+      return -1;
     }
+    app->remote_candidate_count++;
   }
 
   /* Some public peers (including Janus) include the complete ICE candidate
@@ -688,8 +668,8 @@ static int apply_remote_sdp(app_state_t *app, const char *type, const char *sdp_
    * separate trickle-complete event. Preserve that end marker so connectivity
    * checks do not wait forever for a signaling event that will never arrive. */
   if (sdp_has_end_of_candidates(sdp_str)) {
+    if (ice_integration_end_of_candidates(app->ice) != 0) return -1;
     app->remote_end_of_candidates = 1;
-    ice_integration_end_of_candidates(app->ice);
   }
   TLOG_INFOF("Remote {} SDP: candidates={} end_of_candidates={}",
              type, media->candidate_count, app->remote_end_of_candidates);

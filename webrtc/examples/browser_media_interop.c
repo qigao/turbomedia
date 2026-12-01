@@ -181,52 +181,6 @@ static void on_video_frame(turbo_media_track_t *track, const uint8_t *data, size
     }
 }
 
-static int sdp_candidate_to_string(const sdp_candidate_t *candidate, char *buffer,
-                                   size_t buffer_size) {
-    int len = snprintf(buffer, buffer_size, "candidate:%s %d %s %u %s %u typ %s",
-                       candidate->foundation, candidate->component, candidate->transport,
-                       candidate->priority, candidate->address, candidate->port,
-                       candidate->type);
-    if (len < 0 || (size_t)len >= buffer_size) {
-        return -1;
-    }
-
-    if (candidate->rel_addr[0] != '\0' && candidate->rel_port != 0) {
-        int extra = snprintf(buffer + len, buffer_size - (size_t)len, " raddr %s rport %u",
-                             candidate->rel_addr, candidate->rel_port);
-        if (extra < 0 || (size_t)extra >= buffer_size - (size_t)len) {
-            return -1;
-        }
-    }
-
-    return 0;
-}
-
-static int add_candidate_to_sdp_media(sdp_media_t *media, const char *candidate_sdp) {
-    ice_candidate_t ice_candidate;
-    sdp_candidate_t sdp_candidate;
-
-    if (!media || !candidate_sdp || ice_candidate_parse(candidate_sdp, &ice_candidate) != 0) {
-        return -1;
-    }
-
-    memset(&sdp_candidate, 0, sizeof(sdp_candidate));
-    strncpy(sdp_candidate.foundation, ice_candidate.foundation, sizeof(sdp_candidate.foundation) - 1);
-    sdp_candidate.component = ice_candidate.component_id;
-    strncpy(sdp_candidate.transport,
-            ice_candidate.transport == ICE_TRANSPORT_TCP ? "tcp" : "udp",
-            sizeof(sdp_candidate.transport) - 1);
-    sdp_candidate.priority = ice_candidate.priority;
-    strncpy(sdp_candidate.address, ice_candidate.ip, sizeof(sdp_candidate.address) - 1);
-    sdp_candidate.port = ice_candidate.port;
-    strncpy(sdp_candidate.type, ice_candidate_type_name(ice_candidate.type),
-            sizeof(sdp_candidate.type) - 1);
-    strncpy(sdp_candidate.rel_addr, ice_candidate.related_ip, sizeof(sdp_candidate.rel_addr) - 1);
-    sdp_candidate.rel_port = ice_candidate.related_port;
-
-    return sdp_media_add_candidate(media, &sdp_candidate);
-}
-
 static void print_sdp_for_copy_paste(const char *sdp) {
     const char *line = sdp;
     int emitted_candidate = 0;
@@ -430,22 +384,11 @@ static int sdp_media_transport_cc_ext_id(const sdp_media_t *media) {
     return 0;
 }
 
-static int is_preferred_host_candidate(const sdp_candidate_t *candidate) {
-    if (!candidate) {
-        return 0;
-    }
-    return _stricmp(candidate->type, "host") == 0;
-}
-
-static void configure_answer_media_common(sdp_media_t *media) {
+static int configure_answer_media_common(sdp_media_t *media) {
     char ufrag[32];
     char pwd[64];
     char fp_hash[32];
     char fingerprint[128];
-
-    if (!media) {
-        return;
-    }
 
     ice_integration_get_local_credentials(g_ice, ufrag, sizeof(ufrag), pwd, sizeof(pwd));
     sdp_media_set_ice(media, ufrag, pwd);
@@ -462,8 +405,10 @@ static void configure_answer_media_common(sdp_media_t *media) {
     media->setup = SDP_ROLE_ACTIVE;
 
     for (int i = 0; i < g_local_candidate_count; i++) {
-        add_candidate_to_sdp_media(media, g_local_candidates[i]);
+        if (sdp_media_add_candidate(media, g_local_candidates[i]) != 0)
+            return -1;
     }
+    return 0;
 }
 
 static int add_answer_audio_section(sdp_session_t *local_sdp, const sdp_media_t *remote_audio,
@@ -497,7 +442,7 @@ static int add_answer_audio_section(sdp_session_t *local_sdp, const sdp_media_t 
         turbo_media_track_set_transport_cc_ext_id(g_audio_track, 0);
     }
     sdp_media_add_codec(media, &codec);
-    configure_answer_media_common(media);
+    if (configure_answer_media_common(media) != 0) return -1;
 
     if (!g_receive_mode && turbo_media_track_get_ssrc(g_audio_track) != 0) {
         sdp_media_add_ssrc(media, turbo_media_track_get_ssrc(g_audio_track), "turbonet", "turbonet-stream");
@@ -553,7 +498,7 @@ static int print_local_answer(const sdp_session_t *remote_sdp, const remote_offe
             turbo_media_track_set_transport_cc_ext_id(g_video_track, 0);
         }
         sdp_media_add_codec(media, &codec);
-        configure_answer_media_common(media);
+        if (configure_answer_media_common(media) != 0) return -1;
 
         if (!g_receive_mode && turbo_media_track_get_ssrc(g_video_track) != 0) {
             sdp_media_add_ssrc(media, turbo_media_track_get_ssrc(g_video_track), "turbonet", "turbonet-stream");
@@ -615,28 +560,27 @@ static int parse_remote_offer(const char *sdp_str, sdp_session_t *remote_sdp,
     }
 
     transport_media = audio_media ? (const sdp_media_t *)audio_media : (const sdp_media_t *)video_media;
-    ice_integration_set_remote_credentials(g_ice, transport_media->ice_ufrag, transport_media->ice_pwd);
-    turbo_dc_peer_set_remote_fingerprint(g_peer, transport_media->fingerprint_hash, transport_media->fingerprint);
+    if (ice_integration_set_remote_credentials(g_ice, transport_media->ice_ufrag,
+            transport_media->ice_pwd) != 0 ||
+        turbo_dc_peer_set_remote_fingerprint(g_peer, transport_media->fingerprint_hash,
+            transport_media->fingerprint) != 0) return -1;
 
-    if (transport_media) {
-        int host_candidate_count = 0;
-        for (int i = 0; i < transport_media->candidate_count; i++) {
-            if (is_preferred_host_candidate(&transport_media->candidates[i])) {
-                host_candidate_count++;
-            }
-        }
-        for (int i = 0; i < transport_media->candidate_count; i++) {
-            const sdp_candidate_t *candidate = &transport_media->candidates[i];
-            char candidate_str[512];
-            if (host_candidate_count > 0 && !is_preferred_host_candidate(candidate)) {
-                continue;
-            }
-            if (sdp_candidate_to_string(candidate, candidate_str,
-                                        sizeof(candidate_str)) == 0) {
-                ice_integration_add_remote_candidate(g_ice, candidate_str);
-                candidate_total++;
-            }
-        }
+    /* Preserve the example's existing host preference. Only inspect the type
+     * with SaltsNet; admission receives the original candidate attribute. */
+    int host_candidates[SDP_MAX_CANDIDATES];
+    int host_candidate_count = 0;
+    for (int i = 0; i < transport_media->candidate_count; i++) {
+        ice_candidate_t candidate;
+        if (ice_candidate_parse(transport_media->candidates[i], &candidate) != 0)
+            return -1;
+        host_candidates[i] = candidate.type == ICE_CANDIDATE_TYPE_HOST;
+        host_candidate_count += host_candidates[i];
+    }
+    for (int i = 0; i < transport_media->candidate_count; i++) {
+        if (host_candidate_count > 0 && !host_candidates[i]) continue;
+        if (ice_integration_add_remote_candidate(g_ice, transport_media->candidates[i]) != 0)
+            return -1;
+        candidate_total++;
     }
 
     offer_info->audio_media = audio_media;

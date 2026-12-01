@@ -116,52 +116,6 @@ static void on_incoming_channel(turbo_dc_peer_t *peer, turbo_dc_channel_t *chann
     turbo_dc_channel_on_message(channel, on_channel_message);
 }
 
-static int sdp_candidate_to_string(const sdp_candidate_t *candidate, char *buffer,
-                                   size_t buffer_size) {
-    int len = snprintf(buffer, buffer_size, "candidate:%s %d %s %u %s %u typ %s",
-                       candidate->foundation, candidate->component, candidate->transport,
-                       candidate->priority, candidate->address, candidate->port,
-                       candidate->type);
-    if (len < 0 || (size_t)len >= buffer_size) {
-        return -1;
-    }
-
-    if (candidate->rel_addr[0] != '\0' && candidate->rel_port != 0) {
-        int extra = snprintf(buffer + len, buffer_size - (size_t)len, " raddr %s rport %u",
-                             candidate->rel_addr, candidate->rel_port);
-        if (extra < 0 || (size_t)extra >= buffer_size - (size_t)len) {
-            return -1;
-        }
-    }
-
-    return 0;
-}
-
-static int add_candidate_to_sdp_media(sdp_media_t *media, const char *candidate_sdp) {
-    ice_candidate_t ice_candidate;
-    sdp_candidate_t sdp_candidate;
-
-    if (!media || !candidate_sdp || ice_candidate_parse(candidate_sdp, &ice_candidate) != 0) {
-        return -1;
-    }
-
-    memset(&sdp_candidate, 0, sizeof(sdp_candidate));
-    strncpy(sdp_candidate.foundation, ice_candidate.foundation, sizeof(sdp_candidate.foundation) - 1);
-    sdp_candidate.component = ice_candidate.component_id;
-    strncpy(sdp_candidate.transport,
-            ice_candidate.transport == ICE_TRANSPORT_TCP ? "tcp" : "udp",
-            sizeof(sdp_candidate.transport) - 1);
-    sdp_candidate.priority = ice_candidate.priority;
-    strncpy(sdp_candidate.address, ice_candidate.ip, sizeof(sdp_candidate.address) - 1);
-    sdp_candidate.port = ice_candidate.port;
-    strncpy(sdp_candidate.type, ice_candidate_type_name(ice_candidate.type),
-            sizeof(sdp_candidate.type) - 1);
-    strncpy(sdp_candidate.rel_addr, ice_candidate.related_ip, sizeof(sdp_candidate.rel_addr) - 1);
-    sdp_candidate.rel_port = ice_candidate.related_port;
-
-    return sdp_media_add_candidate(media, &sdp_candidate);
-}
-
 static void print_sdp_for_copy_paste(const char *sdp) {
     if (!sdp) {
         return;
@@ -248,9 +202,9 @@ static int print_local_answer(turbo_dc_context_t *ctx, ice_integration_ctx_t *ic
     media->max_message_size = 0;
 
     for (int i = 0; i < g_local_candidate_count; ++i) {
-        if (add_candidate_to_sdp_media(media, g_local_candidates[i]) != 0) {
-            fprintf(stderr, "Failed to add local candidate to SDP answer: %s\n",
-                    g_local_candidates[i]);
+        if (sdp_media_add_candidate(media, g_local_candidates[i]) != 0) {
+            fprintf(stderr, "Failed to add local candidate to SDP answer\n");
+            return -1;
         }
     }
     
@@ -286,19 +240,15 @@ static int parse_remote_sdp(const char *sdp_str, ice_integration_ctx_t *ice,
         return -1;
     }
     
-    /* Set remote ICE credentials */
-    ice_integration_set_remote_credentials(ice, media->ice_ufrag, media->ice_pwd);
-    
-    /* Set remote DTLS fingerprint */
-    turbo_dc_peer_set_remote_fingerprint(peer, media->fingerprint_hash, media->fingerprint);
-    
-    /* Add remote ICE candidates */
+    /* Set remote ICE credentials and DTLS fingerprint. */
+    if (ice_integration_set_remote_credentials(ice, media->ice_ufrag, media->ice_pwd) != 0 ||
+        turbo_dc_peer_set_remote_fingerprint(peer, media->fingerprint_hash, media->fingerprint) != 0)
+        return -1;
+
+    /* Forward complete candidate attributes without reparsing or reformatting. */
     for (int i = 0; i < media->candidate_count; i++) {
-        char candidate_str[512];
-        if (sdp_candidate_to_string(&media->candidates[i], candidate_str,
-                                    sizeof(candidate_str)) == 0) {
-            ice_integration_add_remote_candidate(ice, candidate_str);
-        }
+        if (ice_integration_add_remote_candidate(ice, media->candidates[i]) != 0)
+            return -1;
     }
     
     printf("[SDP] Parsed remote SDP successfully\n");
