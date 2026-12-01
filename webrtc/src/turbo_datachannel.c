@@ -346,6 +346,30 @@ int dc_peer_is_on_transport_owner(const turbo_dc_peer_t *peer) {
     return peer && peer->ctx && g_dc_transport_owner == peer->ctx;
 }
 
+typedef struct {
+    turbo_dc_owner_operation_fn operation;
+    void *context;
+    int result;
+} dc_owner_operation_t;
+
+static void dc_owner_operation_task(void *arg1, void *arg2) {
+    dc_owner_operation_t *command = arg1;
+    (void)arg2;
+    command->result = command->operation(command->context);
+}
+
+int turbo_dc_peer_run_on_owner(turbo_dc_peer_t *peer,
+    turbo_dc_owner_operation_fn operation, void *context) {
+    if (!operation || !peer || dc_peer_acquire(peer) != 0) return -1;
+    dc_owner_operation_t command = {
+        .operation = operation, .context = context, .result = -1
+    };
+    int status = dc_peer_post_owner_sync(peer, dc_owner_operation_task,
+                                         &command, NULL);
+    dc_peer_release(peer);
+    return status == SALTS_OK ? command.result : -1;
+}
+
 #ifdef TURBO_MEDIA_TEST_C11_SCTP_BRIDGE
 typedef struct dc_test_dtls_handler_command_s {
     turbo_dc_peer_t *peer;
