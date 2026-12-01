@@ -1174,12 +1174,32 @@ typedef struct {
     atomic_int stop_entered;
     atomic_int stop_done;
     int send_result;
+    int nested_result;
+    unsigned packets;
+    uint16_t first_sequence;
+    int sequence_error;
+    int blocking;
 } rtc_retire_send_t;
 
 static void rtc_retire_block_send(void *arg, const void *data, size_t len) {
     rtc_retire_send_t *test = arg;
     const uint8_t *bytes = data;
-    if (!len || bytes[0] < 128u || bytes[0] >= 192u) return;
+    if (len < 12u || bytes[0] < 128u || bytes[0] >= 192u ||
+        (bytes[1] >= 192u && bytes[1] <= 223u)) return;
+    const uint16_t sequence = (uint16_t)(((uint16_t)bytes[2] << 8u) | bytes[3]);
+    if (!test->packets) test->first_sequence = sequence;
+    else if (sequence != (uint16_t)(test->first_sequence + test->packets))
+        test->sequence_error = 1;
+    ++test->packets;
+    if (!test->blocking || test->packets != 3u) return;
+
+    /* Callback runs on the send owner. It cannot reenter an in-flight
+     * frame/RTP operation and mutate its sequence/history state. */
+    static const uint8_t nested[] = {
+        0x80, 0xef, 0, 5, 0, 3, 0xb1, 0x80, 1, 2, 3, 4, 0xf8, 0xff, 0xfe
+    };
+    test->nested_result = turbo_media_track_send_rtp_packet(
+        test->track, nested, sizeof(nested), NULL);
     atomic_store_explicit(&test->entered, 1, memory_order_release);
     while (!atomic_load_explicit(&test->release_send, memory_order_acquire))
         sleep_ms(1);
@@ -1203,7 +1223,7 @@ static void rtc_retire_stop_thread(void *arg) {
 
 static int rtc_qualify_send_retirement(turbo_peer_connection_t *peer,
                                       turbo_media_track_t *track) {
-    rtc_retire_send_t test = {.track = track, .send_result = -1};
+    rtc_retire_send_t test = {.track = track, .send_result = -1, .nested_result = 1};
     atomic_init(&test.entered, 0);
     atomic_init(&test.release_send, 0);
     atomic_init(&test.stop_entered, 0);
@@ -1216,6 +1236,24 @@ static int rtc_qualify_send_retirement(turbo_peer_connection_t *peer,
 
     if (turbo_dc_peer_set_external_transport(dc, &test, rtc_retire_block_send) != 0)
         return -1;
+
+    turbo_media_stats_t before = {0}, after = {0};
+    int16_t pcm[1920] = {0};
+    turbo_speech_audio_frame_t speech = {
+        .data = (const uint8_t *)pcm, .len = sizeof(pcm),
+        .format = {.sample_rate = 48000, .channels = 2, .bits_per_sample = 16}
+    };
+    turbo_media_track_get_stats(track, &before);
+    if (turbo_media_track_send_frame(track, (const uint8_t *)pcm, sizeof(pcm), 0) != 0 ||
+        turbo_media_track_send_speech_frame(track, &speech) != 0)
+        goto done;
+    turbo_media_track_get_stats(track, &after);
+    if (after.frames_sent != before.frames_sent + 2u ||
+        after.packets_sent != before.packets_sent + 2u ||
+        test.packets != 2u || test.sequence_error)
+        goto done;
+
+    test.blocking = 1;
     if (sync_thread_create(&send_thread, rtc_retire_send_thread, &test) != 0)
         goto done;
     send_started = 1;
@@ -1247,7 +1285,8 @@ done:
         sync_thread_join(&stop_thread);
         sync_thread_destroy(&stop_thread);
     }
-    if (drained && test.send_result == 0 &&
+    if (drained && test.send_result == 0 && test.nested_result == -1 &&
+        test.packets == 3u && !test.sequence_error &&
         atomic_load_explicit(&test.stop_done, memory_order_acquire) &&
         turbo_media_track_get_state(track) == TURBO_MEDIA_STATE_STOPPED &&
         turbo_media_get_track_count(ctx) == 1) {
