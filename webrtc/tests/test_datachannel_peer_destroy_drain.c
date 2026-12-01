@@ -16,6 +16,7 @@
 #endif
 #include <assert.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <threads/threads.h>
@@ -650,7 +651,7 @@ static void start_unanswered_sctp(void *user, void *unused) {
 
 typedef struct {
   turbo_dc_peer_t *peer;
-  unsigned packets;
+  atomic_uint packets;
 } sctp_timer_output_probe_t;
 
 /* Intercept only retransmitted encrypted application records, after the
@@ -665,7 +666,7 @@ static void observe_sctp_timer_output(void *context, const void *data, size_t le
   socklen_t size = sizeof(rto);
   assert(usrsctp_getsockopt(probe->peer->sctp.socket, IPPROTO_SCTP, SCTP_RTOINFO,
                            &rto, &size) == 0);
-  ++probe->packets;
+  atomic_fetch_add_explicit(&probe->packets, 1u, memory_order_release);
 }
 
 static void install_sctp_timer_output_probe(void *arg1, void *arg2) {
@@ -685,6 +686,7 @@ static void qualify_sctp_timer_progress(turbo_dc_peer_t *client) {
   assert(dc_peer_post_owner_sync(client, start_unanswered_sctp, client, NULL) == SALTS_OK);
   const uint64_t started = monotonic_ms();
   sctp_timer_output_probe_t probe = {.peer = client};
+  atomic_init(&probe.packets, 0u);
   assert(dc_peer_post_owner_sync(client, install_sctp_timer_output_probe,
                                   client, &probe) == SALTS_OK);
 
@@ -703,14 +705,15 @@ static void qualify_sctp_timer_progress(turbo_dc_peer_t *client) {
   do {
     turbo_dc_handle_timers();
     usrsctp_get_stat(&observed);
-    if (observed.sctps_timoinit != before.sctps_timoinit && probe.packets) break;
+    if (observed.sctps_timoinit != before.sctps_timoinit &&
+        atomic_load_explicit(&probe.packets, memory_order_acquire)) break;
     sleep_ms(2);
   } while (monotonic_ms() < deadline);
   assert(observed.sctps_timoinit > before.sctps_timoinit);
   assert(monotonic_ms() - started >= 200u);
   assert(dc_peer_post_owner_sync(client, install_sctp_timer_output_probe,
                                   client, NULL) == SALTS_OK);
-  assert(probe.packets > 0u);
+  assert(atomic_load_explicit(&probe.packets, memory_order_acquire) > 0u);
 }
 
 static void test_direct_dtls(turbo_dc_transport_t transport) {
