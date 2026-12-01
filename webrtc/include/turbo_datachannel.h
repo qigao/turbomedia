@@ -220,7 +220,7 @@ TURBO_MEDIA_API void turbo_dc_peer_on_error(turbo_dc_peer_t *peer, turbo_dc_erro
  * Only SHA-256 fingerprints in colon-separated hexadecimal form are accepted.
  *
  * @return 0 on success, -1 for invalid arguments, -2 for an unsupported hash,
- *         -3 for a malformed fingerprint, or -4 on allocation failure
+ *         -3 for a malformed or incompatible fingerprint
  */
 TURBO_MEDIA_API int turbo_dc_peer_set_remote_fingerprint(
     turbo_dc_peer_t *peer,
@@ -239,6 +239,24 @@ TURBO_MEDIA_API int turbo_dc_peer_set_dtls_role(
     turbo_dc_peer_t *peer,
     int is_server
 );
+
+enum { TURBO_DC_SHA256_BYTES = 32 };
+
+/* Prepared remote DTLS parameters contain the canonical binary fingerprint.
+ * Preparation validates the role and fingerprint on the DataChannel owner
+ * without modifying it. The caller keeps the same peer alive through commit.
+ * Commit rechecks the owner state and applies both fields together without
+ * allocation. It may fail if the peer has advanced or closed since prepare. */
+typedef struct {
+    int is_server;
+    uint8_t sha256[TURBO_DC_SHA256_BYTES];
+} turbo_dc_remote_dtls_t;
+
+TURBO_MEDIA_API int turbo_dc_peer_prepare_remote_dtls(
+    turbo_dc_peer_t *peer, int is_server, const char *hash,
+    const char *fingerprint, turbo_dc_remote_dtls_t *prepared);
+TURBO_MEDIA_API int turbo_dc_peer_commit_remote_dtls(
+    turbo_dc_peer_t *peer, const turbo_dc_remote_dtls_t *prepared);
 
 /** Return 1 when the peer uses the DTLS server role, otherwise 0. */
 TURBO_MEDIA_API int turbo_dc_peer_is_dtls_server(const turbo_dc_peer_t *peer);

@@ -14,6 +14,7 @@
 #include <threads/threads.h>
 #include <core/tstr.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,7 +52,6 @@ struct turbo_peer_connection_s {
     turbo_ice_credentials_t local_ice;
     
     /* Remote info */
-    tstr remote_fingerprint;
     tstr remote_ufrag;
     tstr remote_pwd;
     sdp_session_t remote_sdp;
@@ -67,8 +67,8 @@ struct turbo_peer_connection_s {
     int have_ice_role;
     int have_dtls_role;
     int ice_controlling;
-    int dtls_server;
     int local_ice_restart_pending;
+    atomic_int negotiation_terminal;
     int destroying;
 };
 
@@ -180,7 +180,7 @@ static void on_ice_candidate(salts_ice_agent_t *agent, const ice_candidate_t *ca
     turbo_peer_connection_t *pc = (turbo_peer_connection_t *)user_data;
     (void)agent;
 
-    if (!pc || pc->destroying) {
+    if (!pc || pc->destroying || atomic_load(&pc->negotiation_terminal)) {
         return;
     }
 
@@ -192,7 +192,8 @@ static void on_ice_candidate(salts_ice_agent_t *agent, const ice_candidate_t *ca
 }
 
 static void notify_state_change(turbo_peer_connection_t *pc, turbo_peer_state_t state) {
-    if (!pc || pc->destroying) {
+    if (!pc || pc->destroying ||
+        (atomic_load(&pc->negotiation_terminal) && state != TURBO_PEER_STATE_FAILED)) {
         return;
     }
 
@@ -286,7 +287,7 @@ static void pump_ice_context(turbo_peer_connection_t *pc) {
 static int maybe_start_checks(turbo_peer_connection_t *pc) {
     ice_state_t ice_state;
 
-    if (!pc || pc->destroying || !pc->ice_owner) {
+    if (!pc || pc->destroying || atomic_load(&pc->negotiation_terminal) || !pc->ice_owner) {
         return -1;
     }
 
@@ -317,7 +318,8 @@ static int maybe_start_checks(turbo_peer_connection_t *pc) {
 }
 
 static void maybe_start_dtls(turbo_peer_connection_t *pc) {
-    if (!pc || pc->destroying || !pc->dtls_connect_pending || !pc->dc_peer) {
+    if (!pc || pc->destroying || atomic_load(&pc->negotiation_terminal) ||
+        !pc->dtls_connect_pending || !pc->dc_peer) {
         return;
     }
 
@@ -330,7 +332,7 @@ static void maybe_start_dtls(turbo_peer_connection_t *pc) {
 static void send_dc_transport(void *transport, const void *data, size_t len) {
     turbo_peer_connection_t *pc = (turbo_peer_connection_t *)transport;
 
-    if (!pc || pc->destroying || !pc->ice_owner) {
+    if (!pc || pc->destroying || atomic_load(&pc->negotiation_terminal) || !pc->ice_owner) {
         return;
     }
     if (turbo_ice_owner_send_async(pc->ice_owner, data, len) != 0) {
@@ -346,7 +348,7 @@ static void send_dc_transport(void *transport, const void *data, size_t len) {
 static int send_dc_dtls(void *transport, const void *data, size_t len,
     turbo_dc_transport_send_done_cb done, void *operation) {
     turbo_peer_connection_t *pc = transport;
-    if (!pc || pc->destroying || !pc->ice_owner) return -1;
+    if (!pc || pc->destroying || atomic_load(&pc->negotiation_terminal) || !pc->ice_owner) return -1;
     return turbo_ice_owner_send_tracked(pc->ice_owner, data, len, done, operation);
 }
 
@@ -356,7 +358,7 @@ static void on_ice_state_change(salts_ice_agent_t *agent, ice_state_t old_state,
     turbo_peer_connection_t *pc = (turbo_peer_connection_t *)user_data;
     (void)agent; (void)old_state;
 
-    if (!pc || pc->destroying) {
+    if (!pc || pc->destroying || atomic_load(&pc->negotiation_terminal)) {
         return;
     }
 
@@ -394,7 +396,7 @@ static void on_ice_data(salts_ice_agent_t *agent, const void *data, size_t len, 
     turbo_peer_connection_t *pc = (turbo_peer_connection_t *)user_data;
     (void)agent;
 
-    if (!pc || pc->destroying) {
+    if (!pc || pc->destroying || atomic_load(&pc->negotiation_terminal)) {
         return;
     }
 
@@ -412,7 +414,7 @@ static void on_dc_state(turbo_dc_peer_t *peer, turbo_dc_state_t old_state,
     int track_count;
     (void)peer; (void)old_state;
 
-    if (!pc || pc->destroying) {
+    if (!pc || pc->destroying || atomic_load(&pc->negotiation_terminal)) {
         return;
     }
 
@@ -460,7 +462,7 @@ static void on_dc_channel(turbo_dc_peer_t *peer, turbo_dc_channel_t *channel, vo
     turbo_peer_connection_t *pc = (turbo_peer_connection_t *)user_data;
     (void)peer;
 
-    if (!pc || pc->destroying) {
+    if (!pc || pc->destroying || atomic_load(&pc->negotiation_terminal)) {
         return;
     }
 
@@ -469,60 +471,47 @@ static void on_dc_channel(turbo_dc_peer_t *peer, turbo_dc_channel_t *channel, vo
     }
 }
 
-static int configure_negotiated_transport_roles(
-    turbo_peer_connection_t *pc,
-    int ice_controlling,
-    int dtls_server,
-    int dtls_role_is_final
-) {
-    int normalized_ice_role;
-    int normalized_dtls_role;
-
-    if (!pc) {
-        return -1;
-    }
-
-    normalized_ice_role = ice_controlling ? 1 : 0;
-    normalized_dtls_role = dtls_server ? 1 : 0;
-
-    if (pc->have_dtls_role && dtls_role_is_final &&
-        pc->dtls_server != normalized_dtls_role &&
-        turbo_dc_peer_get_state(pc->dc_peer) != TURBO_DC_STATE_NEW) {
-        return -1;
-    }
-    if (pc->have_ice_role && pc->ice_controlling != normalized_ice_role) {
-        if (!pc->ice_owner ||
-            turbo_ice_owner_set_role(
-                pc->ice_owner, normalized_ice_role) != 0) {
-            return -1;
-        }
-        pc->ice_controlling = normalized_ice_role;
-    } else if (!pc->have_ice_role && pc->ice_owner &&
-        turbo_ice_owner_set_role(
-            pc->ice_owner, normalized_ice_role) != 0) {
-        return -1;
-    }
+static int configure_ice_role(turbo_peer_connection_t *pc, int ice_controlling) {
+    if (pc->have_ice_role && pc->ice_controlling == ice_controlling) return 0;
+    if (turbo_ice_owner_set_role(pc->ice_owner, ice_controlling) != 0) return -1;
     pc->have_ice_role = 1;
-    pc->ice_controlling = normalized_ice_role;
+    pc->ice_controlling = ice_controlling;
+    return 0;
+}
 
-    if ((!pc->have_dtls_role ||
-         (dtls_role_is_final && pc->dtls_server != normalized_dtls_role)) &&
-        pc->dc_peer &&
-        turbo_dc_peer_set_dtls_role(pc->dc_peer, normalized_dtls_role) != 0) {
-        return -1;
-    }
-    if (!pc->have_dtls_role || dtls_role_is_final) {
+static int configure_local_offer_roles(turbo_peer_connection_t *pc) {
+    if (configure_ice_role(pc, 1) != 0) return -1;
+    if (!pc->have_dtls_role) {
+        if (turbo_dc_peer_set_dtls_role(pc->dc_peer, 0) != 0) return -1;
         pc->have_dtls_role = 1;
-        pc->dtls_server = normalized_dtls_role;
     }
     return 0;
+}
+
+/* SaltsNet v0.1.5 has no combined role/admission transaction. Reject an
+ * inadmissible role change before ICE commit, and retire the transport if
+ * either owner subsequently fails. Never roll back a committed generation. */
+static int prepare_ice_role(turbo_peer_connection_t *pc, int ice_controlling) {
+    if (pc->have_ice_role && pc->ice_controlling == ice_controlling) return 0;
+    if (pc->checks_start_pending) return -1;
+    ice_state_t state = turbo_ice_owner_get_state(pc->ice_owner);
+    return state == ICE_STATE_NEW || state == ICE_STATE_GATHERING ? 0 : -1;
+}
+
+static void retire_remote_negotiation(turbo_peer_connection_t *pc) {
+    atomic_store(&pc->negotiation_terminal, 1);
+    pc->ice_connected = 0;
+    pc->dtls_connect_pending = 0;
+    turbo_ice_owner_close(pc->ice_owner);
+    turbo_dc_peer_close(pc->dc_peer);
+    notify_state_change(pc, TURBO_PEER_STATE_FAILED);
 }
 
 int turbo_peer_connection_restart_ice(turbo_peer_connection_t *pc) {
     ice_restart_options_t options;
 
-    if (!pc || pc->destroying || !pc->ice_owner ||
-        pc->state == TURBO_PEER_STATE_CLOSED ||
+    if (!pc || pc->destroying || atomic_load(&pc->negotiation_terminal) ||
+        !pc->ice_owner || pc->state == TURBO_PEER_STATE_CLOSED ||
         pc->checks_start_pending) {
         return -1;
     }
@@ -1079,6 +1068,7 @@ turbo_peer_connection_t *turbo_peer_connection_create(
 
     turbo_peer_connection_t *pc = calloc(1, sizeof(turbo_peer_connection_t));
     if (!pc) return NULL;
+    atomic_init(&pc->negotiation_terminal, 0);
     
     if (config) pc->config = *config;
 
@@ -1237,7 +1227,6 @@ void turbo_peer_connection_destroy(turbo_peer_connection_t *pc) {
         pc->ice_sync_initialized = 0;
     }
     
-    tstr_free(pc->remote_fingerprint);
     tstr_free(pc->remote_ufrag);
     tstr_free(pc->remote_pwd);
     
@@ -1276,7 +1265,7 @@ turbo_media_track_t *turbo_peer_connection_add_track_ex(
     turbo_peer_connection_t *pc,
     const turbo_media_track_config_t *config
 ) {
-    if (!pc || !pc->media_ctx || !config) return NULL;
+    if (!pc || atomic_load(&pc->negotiation_terminal) || !pc->media_ctx || !config) return NULL;
     return turbo_media_add_track(pc->media_ctx, config);
 }
 
@@ -1285,7 +1274,7 @@ turbo_dc_channel_t *turbo_peer_connection_create_datachannel(
     const char *label,
     const turbo_dc_channel_config_t *config
 ) {
-    if (!pc || !pc->dc_peer) return NULL;
+    if (!pc || atomic_load(&pc->negotiation_terminal) || !pc->dc_peer) return NULL;
     return turbo_dc_channel_create(pc->dc_peer, label, config);
 }
 
@@ -1298,8 +1287,8 @@ int turbo_peer_connection_create_offer(
     char mid[16];
     int media_mid = 0;
 
-    if (!pc || !sdp_out || max_len == 0) return -1;
-    if (configure_negotiated_transport_roles(pc, 1, 0, 0) != 0) return -1;
+    if (!pc || atomic_load(&pc->negotiation_terminal) || !sdp_out || max_len == 0) return -1;
+    if (configure_local_offer_roles(pc) != 0) return -1;
     if (wait_for_local_ice_gathering(pc) != 0) return -1;
     pump_ice_context(pc);
     maybe_start_checks(pc);
@@ -1348,7 +1337,8 @@ int turbo_peer_connection_create_answer(
     turbo_media_track_t *claimed_tracks[TURBO_MEDIA_MAX_TRACKS] = {0};
     int claimed_track_count = 0;
 
-    if (!pc || !sdp_out || max_len == 0 || !pc->have_remote_sdp) return -1;
+    if (!pc || atomic_load(&pc->negotiation_terminal) || !sdp_out ||
+        max_len == 0 || !pc->have_remote_sdp) return -1;
     if (wait_for_local_ice_gathering(pc) != 0) return -1;
     pump_ice_context(pc);
     maybe_start_checks(pc);
@@ -1504,7 +1494,8 @@ int turbo_peer_connection_set_remote_description(
     const sdp_media_t *transport_media = NULL;
     tstr new_ufrag = NULL;
     tstr new_pwd = NULL;
-    tstr new_fingerprint = NULL;
+    turbo_dc_remote_dtls_t prepared_dtls;
+    int terminal_failure = 0;
     int ice_controlling;
     int dtls_server = 0;
     int remote_credentials_changed = 0;
@@ -1514,7 +1505,8 @@ int turbo_peer_connection_set_remote_description(
     int track_plan_count = 0;
 
     if (!pc || !type || !sdp_str || !pc->ice_owner ||
-        pc->destroying || pc->state == TURBO_PEER_STATE_CLOSED) return -1;
+        pc->destroying || atomic_load(&pc->negotiation_terminal) ||
+        pc->state == TURBO_PEER_STATE_CLOSED) return -1;
     if (strcmp(type, "offer") == 0) {
         ice_controlling = 0;
     } else if (strcmp(type, "answer") == 0) {
@@ -1567,29 +1559,17 @@ int turbo_peer_connection_set_remote_description(
             return -1;
         }
     }
-    if (pc->dtls_connected && pc->remote_fingerprint &&
-        !peer_ascii_equal_ignore_case(
-            pc->remote_fingerprint, transport_media->fingerprint)) {
-        return -1;
-    }
     remote_restart = remote_credentials_changed && !completing_local_restart;
-    if (remote_restart && pc->checks_start_pending) return -1;
+    if ((remote_restart && pc->checks_start_pending) ||
+        prepare_ice_role(pc, ice_controlling) != 0 ||
+        turbo_dc_peer_prepare_remote_dtls(pc->dc_peer, dtls_server,
+            transport_media->fingerprint_hash, transport_media->fingerprint,
+            &prepared_dtls) != 0) return -1;
 
     new_ufrag = tstr_dup(transport_media->ice_ufrag);
     new_pwd = tstr_dup(transport_media->ice_pwd);
-    new_fingerprint = tstr_dup(transport_media->fingerprint);
-    if (!new_ufrag || !new_pwd || !new_fingerprint ||
+    if (!new_ufrag || !new_pwd ||
         prepare_remote_track_plan(pc, &remote_sdp, track_plan, &track_plan_count) != 0)
-        goto reject;
-    if (configure_negotiated_transport_roles(
-            pc, ice_controlling, dtls_server, 1) != 0)
-        goto reject;
-    if ((!pc->remote_fingerprint ||
-         !peer_ascii_equal_ignore_case(
-             pc->remote_fingerprint, transport_media->fingerprint)) &&
-        turbo_dc_peer_set_remote_fingerprint(
-            pc->dc_peer, transport_media->fingerprint_hash,
-            transport_media->fingerprint) != 0)
         goto reject;
     /* The selected BUNDLE tag (or single media section) owns this
      * transport. Do not mix candidate lists from separate offered transports.
@@ -1602,22 +1582,23 @@ int turbo_peer_connection_set_remote_description(
         remote_restart, candidates, (size_t)transport_media->candidate_count,
         transport_media->end_of_candidates, remote_restart ? &pc->local_ice : NULL);
     if (ice_result != 0) {
-        if (ice_result == ICE_AGENT_ERROR_CLOSED) {
-            pc->ice_connected = 0;
-            pc->dtls_connect_pending = 0;
-            discard_remote_track_plan(track_plan, track_plan_count);
-            track_plan_count = 0;
-            notify_state_change(pc, TURBO_PEER_STATE_FAILED);
-        }
+        terminal_failure = ice_result == ICE_AGENT_ERROR_CLOSED;
         goto reject;
     }
 
+    /* ICE is committed. Subsequent failure is terminal, not a rejected offer
+     * that the application can retry on a partially committed transport. */
+    if (configure_ice_role(pc, ice_controlling) != 0 ||
+        turbo_dc_peer_commit_remote_dtls(pc->dc_peer, &prepared_dtls) != 0) {
+        terminal_failure = 1;
+        goto reject;
+    }
+    pc->have_dtls_role = 1;
+
     tstr_free(pc->remote_ufrag);
     tstr_free(pc->remote_pwd);
-    tstr_free(pc->remote_fingerprint);
     pc->remote_ufrag = new_ufrag;
     pc->remote_pwd = new_pwd;
-    pc->remote_fingerprint = new_fingerprint;
     pc->remote_sdp = remote_sdp;
     pc->have_remote_sdp = 1;
     if (remote_restart || completing_local_restart) {
@@ -1638,7 +1619,7 @@ int turbo_peer_connection_set_remote_description(
         }
     }
     if (maybe_start_checks(pc) != 0) {
-        notify_state_change(pc, TURBO_PEER_STATE_FAILED);
+        retire_remote_negotiation(pc);
         return -1;
     }
     return 0;
@@ -1647,7 +1628,7 @@ reject:
     discard_remote_track_plan(track_plan, track_plan_count);
     tstr_free(new_ufrag);
     tstr_free(new_pwd);
-    tstr_free(new_fingerprint);
+    if (terminal_failure) retire_remote_negotiation(pc);
     return -1;
 }
 
@@ -1655,7 +1636,8 @@ int turbo_peer_connection_add_ice_candidate(
     turbo_peer_connection_t *pc,
     const char *candidate
 ) {
-    if (!pc || !pc->ice_owner || !candidate || pc->local_ice_restart_pending)
+    if (!pc || atomic_load(&pc->negotiation_terminal) ||
+        !pc->ice_owner || !candidate || pc->local_ice_restart_pending)
         return -1;
     if (turbo_ice_owner_apply_remote_ice(pc->ice_owner, NULL, NULL, 0,
             &candidate, 1u, 0, NULL) != 0) return -1;
@@ -1832,10 +1814,10 @@ int turbo_peer_connection_apply_remote_ice_sdpfrag(
     size_t sdpfrag_len
 ) {
     turbo_ice_sdpfrag_t parsed;
-    if (!pc || !pc->ice_owner || !pc->have_remote_sdp)
-        return TURBO_ICE_SDPFRAG_REJECTED;
-    if (pc->destroying || pc->state == TURBO_PEER_STATE_CLOSED)
-        return TURBO_ICE_SDPFRAG_TERMINAL;
+    if (!pc || !pc->ice_owner) return TURBO_ICE_SDPFRAG_REJECTED;
+    if (pc->destroying || atomic_load(&pc->negotiation_terminal) ||
+        pc->state == TURBO_PEER_STATE_CLOSED) return TURBO_ICE_SDPFRAG_TERMINAL;
+    if (!pc->have_remote_sdp) return TURBO_ICE_SDPFRAG_REJECTED;
     if (parse_ice_sdpfrag(&pc->remote_sdp, sdpfrag, sdpfrag_len, &parsed) != 0)
         return TURBO_ICE_SDPFRAG_REJECTED;
 
@@ -1932,7 +1914,8 @@ int turbo_peer_connection_create_local_ice_sdpfrag(
     size_t length = 0;
     int candidate_count;
 
-    if (!pc || !pc->ice_owner || !pc->have_remote_sdp ||
+    if (!pc || atomic_load(&pc->negotiation_terminal) ||
+        !pc->ice_owner || !pc->have_remote_sdp ||
         !pc->local_ice.ufrag[0] || !pc->local_ice.pwd[0] || !sdpfrag_out || max_len == 0) {
         return -1;
     }
@@ -2002,7 +1985,7 @@ int turbo_peer_connection_create_local_ice_sdpfrag(
 }
 
 void turbo_peer_connection_poll(turbo_peer_connection_t *pc) {
-    if (!pc) {
+    if (!pc || atomic_load(&pc->negotiation_terminal)) {
         return;
     }
 

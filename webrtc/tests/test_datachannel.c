@@ -177,6 +177,20 @@ void test_peer_remote_fingerprint_validation(void) {
     check_equal((int)(turbo_dc_peer_set_remote_fingerprint(
                peer, "SHA-256", TEST_SHA256_FINGERPRINT)), (int)(0));
 
+    turbo_dc_remote_dtls_t prepared;
+    check_false(turbo_dc_peer_is_dtls_server(peer));
+    check_equal(turbo_dc_peer_prepare_remote_dtls(
+        peer, 1, "sha-1", TEST_SHA256_FINGERPRINT, &prepared), -2);
+    check_equal(turbo_dc_peer_prepare_remote_dtls(
+        peer, 1, "sha-256", "AA:BB:CC:DD", &prepared), -3);
+    check_equal(turbo_dc_peer_prepare_remote_dtls(
+        peer, 1, "SHA-256", TEST_SHA256_FINGERPRINT, &prepared), 0);
+    check_false(turbo_dc_peer_is_dtls_server(peer));
+    for (int i = 0; i < TURBO_DC_SHA256_BYTES; ++i)
+        check_equal((int)prepared.sha256[i], i);
+    check_equal(turbo_dc_peer_commit_remote_dtls(peer, &prepared), 0);
+    check_true(turbo_dc_peer_is_dtls_server(peer));
+
     turbo_dc_peer_destroy(peer);
     turbo_dc_context_destroy(ctx);
 }

@@ -1385,105 +1385,106 @@ static int dc_ascii_equal_ignore_case(const char *left, const char *right) {
     return *left == '\0' && *right == '\0';
 }
 
-static int dc_is_sha256_fingerprint(const char *fingerprint) {
-    enum {
-        SHA256_FINGERPRINT_BYTES = 32,
-        SHA256_FINGERPRINT_LENGTH = SHA256_FINGERPRINT_BYTES * 3 - 1
-    };
-    size_t i;
-
-    if (!fingerprint || strlen(fingerprint) != SHA256_FINGERPRINT_LENGTH) {
-        return 0;
-    }
-    for (i = 0; i < SHA256_FINGERPRINT_BYTES; ++i) {
-        size_t offset = i * 3;
-        unsigned char high = (unsigned char)fingerprint[offset];
-        unsigned char low = (unsigned char)fingerprint[offset + 1];
-        int high_is_hex = (high >= '0' && high <= '9') ||
-                          (high >= 'a' && high <= 'f') ||
-                          (high >= 'A' && high <= 'F');
-        int low_is_hex = (low >= '0' && low <= '9') ||
-                         (low >= 'a' && low <= 'f') ||
-                         (low >= 'A' && low <= 'F');
-
-        if (!high_is_hex || !low_is_hex ||
-            (i + 1 < SHA256_FINGERPRINT_BYTES &&
-             fingerprint[offset + 2] != ':')) {
-            return 0;
-        }
-    }
-    return 1;
+static int dc_hex_nibble(unsigned char ch) {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+    return -1;
 }
 
-static int dc_peer_set_remote_fingerprint_impl(
-    turbo_dc_peer_t *peer,
-    const char *hash,
-    const char *fingerprint
-) {
-    tstr new_hash;
-    tstr new_fingerprint;
-    char *p;
-
-    if (!peer || !hash || !fingerprint) return -1;
+static int dc_parse_remote_fingerprint(const char *hash, const char *fingerprint,
+                                       uint8_t sha256[TURBO_DC_SHA256_BYTES]) {
+    if (!hash || !fingerprint) return -1;
     if (!dc_ascii_equal_ignore_case(hash, "sha-256")) return -2;
-    if (!dc_is_sha256_fingerprint(fingerprint)) return -3;
-    if (peer->dtls.started) {
-        return dc_ascii_equal_ignore_case(peer->remote_fingerprint, fingerprint) ? 0 : -3;
+    if (strlen(fingerprint) != TURBO_DC_SHA256_BYTES * 3u - 1u) return -3;
+    for (size_t i = 0; i < TURBO_DC_SHA256_BYTES; ++i) {
+        int high = dc_hex_nibble((unsigned char)fingerprint[3u * i]);
+        int low = dc_hex_nibble((unsigned char)fingerprint[3u * i + 1u]);
+        if (high < 0 || low < 0 || (i && fingerprint[3u * i - 1u] != ':'))
+            return -3;
+        sha256[i] = (uint8_t)((high << 4) | low);
     }
-
-    new_hash = tstr_dup("sha-256");
-    new_fingerprint = tstr_dup(fingerprint);
-    if (!new_hash || !new_fingerprint) {
-        tstr_free(new_hash);
-        tstr_free(new_fingerprint);
-        return -4;
-    }
-
-    for (p = new_fingerprint; *p; ++p) {
-        if (*p >= 'a' && *p <= 'f') *p = (char)(*p - ('a' - 'A'));
-    }
-
-    tstr_free(peer->remote_fingerprint_hash);
-    tstr_free(peer->remote_fingerprint);
-    peer->remote_fingerprint_hash = new_hash;
-    peer->remote_fingerprint = new_fingerprint;
     return 0;
 }
 
-typedef struct dc_peer_fingerprint_command_s {
-    turbo_dc_peer_t *peer;
-    const char *hash;
-    const char *fingerprint;
-    int status;
-} dc_peer_fingerprint_command_t;
+/* A standalone fingerprint setter retains the configured role. Negotiated
+ * SDP uses both parameters, and all paths use this same owner operation. */
+enum { DC_DTLS_KEEP_ROLE = -1 };
 
-static void dc_peer_set_fingerprint_owner_task(void *arg1, void *arg2) {
-    dc_peer_fingerprint_command_t *command =
-        (dc_peer_fingerprint_command_t *)arg1;
+typedef struct {
+    turbo_dc_peer_t *peer;
+    const turbo_dc_remote_dtls_t *parameters;
+    int commit;
+    int status;
+} dc_peer_remote_dtls_command_t;
+
+static void dc_peer_remote_dtls_owner_task(void *arg1, void *arg2) {
+    dc_peer_remote_dtls_command_t *command = arg1;
+    turbo_dc_peer_t *peer = command->peer;
+    const turbo_dc_remote_dtls_t *parameters = command->parameters;
     (void)arg2;
-    if (!command) return;
-    command->status = dc_peer_set_remote_fingerprint_impl(
-        command->peer, command->hash, command->fingerprint);
+
+    command->status = -1;
+    if (!peer->dtls.flow || peer->state == TURBO_DC_STATE_DISCONNECTING ||
+        peer->state == TURBO_DC_STATE_CLOSED || peer->state == TURBO_DC_STATE_FAILED)
+        return;
+    if (parameters->is_server != DC_DTLS_KEEP_ROLE &&
+        peer->is_dtls_server != parameters->is_server &&
+        (peer->dtls.started || peer->state != TURBO_DC_STATE_NEW)) {
+        command->status = -2;
+        return;
+    }
+    if (peer->dtls.started &&
+        (!peer->have_remote_sha256 ||
+         memcmp(peer->remote_sha256, parameters->sha256, sizeof(peer->remote_sha256)) != 0)) {
+        command->status = -3;
+        return;
+    }
+    if (command->commit) {
+        if (parameters->is_server != DC_DTLS_KEEP_ROLE)
+            peer->is_dtls_server = parameters->is_server;
+        memcpy(peer->remote_sha256, parameters->sha256, sizeof(peer->remote_sha256));
+        peer->have_remote_sha256 = 1;
+    }
+    command->status = 0;
 }
 
-int turbo_dc_peer_set_remote_fingerprint(
-    turbo_dc_peer_t *peer,
-    const char *hash,
-    const char *fingerprint
-) {
-    dc_peer_fingerprint_command_t command;
-    int status;
-    if (!peer || !hash || !fingerprint || dc_peer_acquire(peer) != 0) {
-        return -1;
-    }
-    command.peer = peer;
-    command.hash = hash;
-    command.fingerprint = fingerprint;
-    command.status = -1;
-    status = dc_peer_post_owner_sync(peer, dc_peer_set_fingerprint_owner_task,
-                                     &command, NULL);
+static int dc_peer_apply_remote_dtls(turbo_dc_peer_t *peer,
+                                    const turbo_dc_remote_dtls_t *parameters, int commit) {
+    if (!peer || dc_peer_acquire(peer) != 0) return -1;
+    dc_peer_remote_dtls_command_t command = {
+        .peer = peer, .parameters = parameters, .commit = commit, .status = -1
+    };
+    int status = dc_peer_post_owner_sync(peer, dc_peer_remote_dtls_owner_task,
+                                         &command, NULL);
     dc_peer_release(peer);
     return status == SALTS_OK ? command.status : -1;
+}
+
+int turbo_dc_peer_set_remote_fingerprint(turbo_dc_peer_t *peer,
+    const char *hash, const char *fingerprint) {
+    if (!peer) return -1;
+    turbo_dc_remote_dtls_t parameters = {.is_server = DC_DTLS_KEEP_ROLE};
+    int status = dc_parse_remote_fingerprint(hash, fingerprint, parameters.sha256);
+    return status != 0 ? status : dc_peer_apply_remote_dtls(peer, &parameters, 1);
+}
+
+int turbo_dc_peer_prepare_remote_dtls(turbo_dc_peer_t *peer, int is_server,
+    const char *hash, const char *fingerprint, turbo_dc_remote_dtls_t *prepared) {
+    if (!peer || !prepared || (is_server != 0 && is_server != 1)) return -1;
+    turbo_dc_remote_dtls_t parameters = {.is_server = is_server};
+    int status = dc_parse_remote_fingerprint(hash, fingerprint, parameters.sha256);
+    if (status != 0) return status;
+    status = dc_peer_apply_remote_dtls(peer, &parameters, 0);
+    if (status == 0) *prepared = parameters;
+    return status;
+}
+
+int turbo_dc_peer_commit_remote_dtls(turbo_dc_peer_t *peer,
+    const turbo_dc_remote_dtls_t *prepared) {
+    if (!prepared || (prepared->is_server != 0 && prepared->is_server != 1))
+        return -1;
+    return dc_peer_apply_remote_dtls(peer, prepared, 1);
 }
 
 typedef struct dc_peer_role_command_s {
@@ -1859,10 +1860,6 @@ static void dc_peer_destroy_resources_owner_task(void *arg1, void *arg2) {
 
     tstr_free(peer->remote_host);
     peer->remote_host = NULL;
-    tstr_free(peer->remote_fingerprint);
-    peer->remote_fingerprint = NULL;
-    tstr_free(peer->remote_fingerprint_hash);
-    peer->remote_fingerprint_hash = NULL;
 }
 
 void turbo_dc_peer_close(turbo_dc_peer_t *peer) {

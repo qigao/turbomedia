@@ -471,10 +471,34 @@ static void test_peer_connection_negotiates_dtls_setup_role(void) {
   turbo_peer_connection_t *peer = create_test_peer();
 
   check_not_null(peer);
+  turbo_dc_peer_t *dc_peer = turbo_peer_connection_get_dc_peer(peer);
+  check_false(turbo_dc_peer_is_dtls_server(dc_peer));
+  char invalid_offer[TEST_SDP_BUFFER_SIZE];
+  int length = snprintf(invalid_offer, sizeof(invalid_offer),
+      "%sa=candidate:bad 1 UDP 2130706431 127.0.0.1 65536 typ host\r\n",
+      offer_actpass);
+  check_true(length > 0 && (size_t)length < sizeof(invalid_offer));
+  check_equal(turbo_peer_connection_set_remote_description(
+      peer, "offer", invalid_offer), -1);
+  check_false(turbo_dc_peer_is_dtls_server(dc_peer));
+  check_equal(turbo_media_get_track_count(
+      turbo_peer_connection_get_media_context(peer)), 0);
+  check_equal(turbo_peer_connection_create_answer(
+      peer, invalid_offer, sizeof(invalid_offer)), -1);
+
   check_equal((int)(turbo_peer_connection_set_remote_description(
              peer, "offer", offer_actpass)), (int)(0));
-  check_true(turbo_dc_peer_is_dtls_server(
-      turbo_peer_connection_get_dc_peer(peer)));
+  check_true(turbo_dc_peer_is_dtls_server(dc_peer));
+  /* The hash is validated even when the fingerprint text is unchanged. */
+  static const char wrong_hash_offer[] =
+      TEST_PEER_SDP_PREFIX
+      "a=fingerprint:sha-1 " TEST_SHA256_FINGERPRINT "\r\n"
+      "a=setup:actpass\r\n"
+      "a=sendonly\r\n"
+      "a=rtpmap:96 VP8/90000\r\n";
+  check_equal(turbo_peer_connection_set_remote_description(
+      peer, "offer", wrong_hash_offer), -1);
+  check_true(turbo_dc_peer_is_dtls_server(dc_peer));
   turbo_peer_connection_destroy(peer);
 
   peer = create_test_peer();
