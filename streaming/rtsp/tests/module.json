@@ -63,7 +63,13 @@
         ],
         "includeDirs": ["../../../media/codec/include", "../include", "../parser", "../../../media/runtime/include"]
       },
-      "test": {}
+      "test": {},
+      "variants": [
+        {
+          "when": {"os": "linux"},
+          "private": {"deps": ["chttp_app", "chttp_client", "chttp_server"]}
+        }
+      ]
     },
     "tm_rtsp_component_provider_101": {
       "when": {"os": "linux"},
