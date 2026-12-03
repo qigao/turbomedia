@@ -3,6 +3,16 @@ name: StreamGraph native ACE generation
 'on':
   pull_request:
     paths:
+      - "slates/qualification/**"
+      - "ci/sdk-lock.json"
+      - ".github/actions/restore-native-sdks/**"
+      - "third_party/*.json"
+      - "**/module.json"
+      - "streamgraph/tests/installed_salts/*.json"
+      - "streaming/rtsp/tests/*.json"
+      - "streaming/rtsp/library.json"
+      - "media/runtime/library.json"
+      - ".github/actions/setup-slate/**"
       - 'streamgraph/src/**/*.[ch]'
       - 'streamgraph/include/**/*.[ch]'
       - 'media/codec/include/turbo_export.h'
@@ -12,6 +22,16 @@ name: StreamGraph native ACE generation
   push:
     branches: [master]
     paths:
+      - "slates/qualification/**"
+      - "ci/sdk-lock.json"
+      - ".github/actions/restore-native-sdks/**"
+      - "third_party/*.json"
+      - "**/module.json"
+      - "streamgraph/tests/installed_salts/*.json"
+      - "streaming/rtsp/tests/*.json"
+      - "streaming/rtsp/library.json"
+      - "media/runtime/library.json"
+      - ".github/actions/setup-slate/**"
       - 'streamgraph/src/**/*.[ch]'
       - 'streamgraph/include/**/*.[ch]'
       - 'media/codec/include/turbo_export.h'
@@ -51,19 +71,14 @@ jobs:
         if: runner.os == 'Windows'
         with:
           target: ${{ matrix.target }}
-      - name: Compile and execute the actual native ACE runtime
+      - uses: ./.github/actions/setup-slate
+      - name: Exercise both native ACE generations ten times
         shell: bash
         env:
-          MINGW_CC: ${{ steps.mingw.outputs.cc }}
-          MINGW_CXX: ${{ steps.mingw.outputs.cxx }}
+          LLVM_MINGW_ROOT: ${{ steps.mingw.outputs.root }}
+          TURBOMEDIA_QUALIFICATION: ${{ github.workspace }}/slates/qualification/ace.json
         run: |
           set -euo pipefail
-          cc=clang
-          cxx=clang++
-          if [[ "$RUNNER_OS" == Windows ]]; then cc="$MINGW_CC"; cxx="$MINGW_CXX"; fi
-          cmake -S streamgraph -B build/native-ace -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug "-DCMAKE_C_COMPILER=$cc" "-DCMAKE_CXX_COMPILER=$cxx" \
-            -DTM_STREAMGRAPH_ENABLE_ACE_TEST=ON
-          cmake --build build/native-ace --target streamgraph_ace_generation_test
-          ctest --test-dir build/native-ace -R '^streamgraph_ace_generation$' \
-            --repeat until-fail:10 --no-tests=error --output-on-failure
+          for run in {1..10}; do
+            slate test --root slates/qualification --preset debug --target streamgraph_ace_generation_test
+          done

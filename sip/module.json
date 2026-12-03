@@ -1,3 +1,3 @@
 {
-  "modules": ["client", "rtp", "sdp", "signaling", "tests"]
+  "modules": ["client", "rtp", "rtp/ice", "sdp", "signaling", "tests"]
 }

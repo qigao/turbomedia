@@ -2,6 +2,7 @@
   "include": ["tests/module.json"],
   "targets": {
     "turbo_media_ivr": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "static",
       "sources": {
         "files": [
@@ -24,8 +25,8 @@
       },
       "public": {
         "deps": [
-          "salts_databind",
-          "salts_core",
+          "data_bind",
+          "salts",
           "turbo_media_speech",
           "chttp_client",
           "chttp_server",
@@ -34,7 +35,7 @@
         "includeDirs": ["include"]
       },
       "private": {
-        "deps": ["salts_jsonparser", "mingw_threads", "chttp_app"],
+        "deps": ["json_parser", "platform_threads", "chttp_app"],
         "includeDirs": [
           "src",
           "media/speech/include",
@@ -45,6 +46,7 @@
       }
     },
     "turbo_media_ivr_rtc": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "static",
       "sources": {
         "files": ["src/ivr_whep_transport.c", "src/ivr_whip_transport.c"]
@@ -72,12 +74,13 @@
       }
     },
     "turbo_media_ivr_schema": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "static",
       "sources": {
         "files": ["$builddir/webrtc/ivr/generated/turbomedia_ivr_v2.c"]
       },
       "public": {
-        "deps": ["salts_databind", "salts_core"],
+        "deps": ["data_bind", "cmeta_cmeta", "cserde", "salts"],
         "includeDirs": ["$builddir/webrtc/ivr/generated"]
       },
       "preTasks": [

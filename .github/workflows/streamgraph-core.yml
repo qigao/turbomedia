@@ -3,6 +3,12 @@ name: StreamGraph typed core contracts
 'on':
   pull_request:
     paths:
+      - "streamgraph/**/module.json"
+      - "streamgraph/slate.json"
+      - ".github/actions/setup-slate/**"
+      - "streamgraph/tests/install_consumer/**"
+      - "streamgraph/tests/install_consumer.c*"
+      - ".github/workflows/streamgraph-core.yml"
       - 'streamgraph/src/**/*.[ch]'
       - 'streamgraph/include/**/*.[ch]'
       - 'media/codec/include/turbo_export.h'
@@ -11,6 +17,12 @@ name: StreamGraph typed core contracts
   push:
     branches: [master]
     paths:
+      - "streamgraph/**/module.json"
+      - "streamgraph/slate.json"
+      - ".github/actions/setup-slate/**"
+      - "streamgraph/tests/install_consumer/**"
+      - "streamgraph/tests/install_consumer.c*"
+      - ".github/workflows/streamgraph-core.yml"
       - 'streamgraph/src/**/*.[ch]'
       - 'streamgraph/include/**/*.[ch]'
       - 'media/codec/include/turbo_export.h'
@@ -22,12 +34,17 @@ permissions:
   contents: read
 
 jobs:
-  native:
-    name: ${{ matrix.os }} native C11 contracts
+  contracts:
+    name: ${{ matrix.rid }} / ${{ matrix.preset }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-2022, macos-latest]
+        include:
+          - {os: ubuntu-latest, rid: linux-x64, preset: native-ci, compiler: clang}
+          - {os: windows-2022, rid: windows-x64, preset: native-ci, compiler: llvm-mingw}
+          - {os: macos-15, rid: macos-arm64, preset: native-ci, compiler: clang}
+          - {os: ubuntu-latest, rid: linux-x64, preset: asan-ubsan, compiler: gcc}
+          - {os: ubuntu-latest, rid: linux-x64, preset: tsan, compiler: gcc}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -37,45 +54,18 @@ jobs:
         if: runner.os == 'Windows'
         with:
           target: x64
-      - name: Configure, compile and test C11 contracts
+      - uses: ./.github/actions/setup-slate
+      - name: Build and run the standalone StreamGraph suite
+        env:
+          LLVM_MINGW_ROOT: ${{ steps.llvm.outputs.root }}
+          ASAN_OPTIONS: detect_leaks=1
+        run: slate test --root streamgraph --preset ${{ matrix.preset }} --compiler ${{ matrix.compiler }}
+      - name: Verify the installed StreamGraph SDK from C and C++
+        if: matrix.preset == 'native-ci'
         shell: bash
+        env:
+          LLVM_MINGW_ROOT: ${{ steps.llvm.outputs.root }}
+          TURBOMEDIA_ROOT: ${{ runner.temp }}/sg-sdk
         run: |
-          cd streamgraph
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            cmake --preset native-ci "-DCMAKE_C_COMPILER=${{ steps.llvm.outputs.cc }}" "-DCMAKE_CXX_COMPILER=${{ steps.llvm.outputs.cxx }}"
-          else
-            cmake --preset native-ci -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-          fi
-          cmake --build --preset native-ci
-          ctest --preset native-ci
-
-  sanitizers:
-    name: Linux ASan and UBSan
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Configure and test sanitizers
-        run: |
-          cd streamgraph
-          cmake --preset asan-ubsan
-          cmake --build --preset asan-ubsan
-          ASAN_OPTIONS=detect_leaks=1 ctest --preset asan-ubsan
-
-  thread-sanitizer:
-    name: Linux TSan Owner and native Provider races
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Build instrumented handoff and run actual concurrent producers
-        shell: bash
-        run: |
-          cmake -S streamgraph -B streamgraph/build/tsan -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
-            -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
-            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
-            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
-            -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread"
-          cmake --build streamgraph/build/tsan --target streamgraph_handoff_test streamgraph_owner_dispatch_test streamgraph_provider_completion_test streamgraph_native_provider_dso_test
-          ctest --test-dir streamgraph/build/tsan -R 'streamgraph_(handoff|owner_dispatch|provider_completion|native_provider_dso)' --output-on-failure
+          slate install --root streamgraph --preset native-ci --components runtime,dev --prefix "$TURBOMEDIA_ROOT"
+          slate test --root streamgraph/tests/install_consumer

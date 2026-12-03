@@ -1,6 +1,7 @@
 /* test_ivr_schema_typed.c - Gate A: salts-idlc-generated owning structs.
  * Uses the typed API (Type_from_json/to_bin/...) instead of the dynamic
  * DataBindObject API; both bind the same canonical schema. */
+#include "../../../internal/turbo_bind_fields.h"
 #include "turbomedia_ivr_v2.h"
 #include "tinytest.h"
 #include <string.h>
@@ -51,10 +52,10 @@ void test_typed_conference_join_roundtrip(void) {
     check_equal(decoded.call_generation, (uint64_t)7);
     check_equal(decoded.expected_room_version, (uint64_t)42);
     check_equal(decoded.participant_role, "ivr-bot");
-    check_equal(data_bind_object_from_bin(codec, "ConferenceJoinCommandV1",
-                                          binary, binary_len, &dynamic, &err),
+    check_equal(data_bind_object_from(codec, "ConferenceJoinCommandV1", DATA_BIND_FORMAT_BINARY,
+                                          binary, binary_len, NULL, &dynamic, &err),
                 DATA_BIND_OK);
-    check_equal(data_bind_value_as_string(data_bind_value_get(
+    check_equal(tm_bind_string(data_bind_value_get(
                     data_bind_object_value(dynamic), "participant_role")), "ivr-bot");
     data_bind_object_free(dynamic);
     ConferenceJoinCommandV1_clear(&decoded);

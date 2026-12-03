@@ -1,0 +1,16 @@
+{
+  "targets": {
+    "streamgraph_consumer_c": {
+      "kind": "executable",
+      "sources": {"files": ["../install_consumer.c"]},
+      "private": {"deps": ["turbo_media_streamgraph"]},
+      "test": {"name": "installed_c"}
+    },
+    "streamgraph_consumer_cpp": {
+      "kind": "executable",
+      "sources": {"files": ["../install_consumer.cpp"]},
+      "private": {"deps": ["turbo_media_streamgraph"]},
+      "test": {"name": "installed_cpp"}
+    }
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "version": "0.1.9-1",
+  "include": [
+    "Platforms.json"
+  ],
+  "env": [
+    "LLVM_MINGW_ROOT",
+    "VCPKG_INSTALLED_DIR",
+    "NDK_LLVM_ROOT",
+    "IOS_SDKROOT"
+  ],
+  "moduleFiles": [
+    "media-ports.json"
+  ],
+  "defaultPreset": "release",
+  "presets": {
+    "release": {
+      "config": "release"
+    },
+    "debug": {
+      "config": "debug"
+    }
+  }
+}

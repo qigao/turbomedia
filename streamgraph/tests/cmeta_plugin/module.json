@@ -1,0 +1,45 @@
+{
+  "targets": {
+    "streamgraph_cmeta_decoder_101": {
+      "kind": "shared",
+      "testOnly": true,
+      "sources": {"files": ["decoder_provider.c"]},
+      "private": {
+        "deps": ["cmeta_plugin_abi", "turbo_media_streamgraph_ffmpeg", "vcpkg_ffmpeg", "platform_threads"],
+        "defines": {"TM_TEST_GENERATION": "101"},
+        "flags": ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function"]
+      }
+    },
+    "streamgraph_cmeta_decoder_102": {
+      "kind": "shared",
+      "testOnly": true,
+      "sources": {"files": ["decoder_provider.c"]},
+      "private": {
+        "deps": ["cmeta_plugin_abi", "turbo_media_streamgraph_ffmpeg", "vcpkg_ffmpeg", "platform_threads"],
+        "defines": {"TM_TEST_GENERATION": "102"},
+        "flags": ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function"]
+      }
+    },
+    "streamgraph_cmeta_plugin_test": {
+      "kind": "executable",
+      "sources": {"files": ["test_decoder_lifetime.c"]},
+      "runtimeDeps": ["streamgraph_cmeta_decoder_101", "streamgraph_cmeta_decoder_102"],
+      "private": {
+        "deps": [
+          "cmeta_plugin",
+          "turbo_media_streamgraph",
+          "turbo_media_streamgraph_ffmpeg",
+          "vcpkg_ffmpeg",
+          "platform_threads"
+        ],
+        "flags": ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function"],
+        "defines": {"TM_TEST_INSTRUMENTED_CODEC": "1"}
+      },
+      "test": {
+        "name": "streamgraph_cmeta_plugin_lifetime",
+        "timeout": 90,
+        "args": ["${artifact:streamgraph_cmeta_decoder_101}", "${artifact:streamgraph_cmeta_decoder_102}"]
+      }
+    }
+  }
+}

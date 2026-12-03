@@ -1,0 +1,16 @@
+{
+  "include": [
+    "../../third_party/foundation.json",
+    "../../streamgraph/module.json",
+    "../../third_party/cnet.json",
+    "../../third_party/services.json",
+    "../../sip/rtp/module.json",
+    "../../streaming/transport/module.json",
+    "../../media/runtime/library.json",
+    "../../streaming/rtsp/library.json",
+    "instrumented-ffmpeg.json",
+    "../../media/runtime/tests/module.json",
+    "../../streaming/rtsp/tests/module.json",
+    "rtsp-codec.json"
+  ]
+}

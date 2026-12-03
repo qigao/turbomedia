@@ -25,7 +25,7 @@
 
 - 用户显式指定 skill（如 `$cnet`）时使用该 skill；未指定时按实际修改内容选择，不因关键词相似就加载整套技能。
 - 从当前会话的技能目录解析名称和 `SKILL.md` 位置，不在仓库中硬编码个人安装路径。首次使用时简短告知用户。
-- 先选模块 skill，再补充本次操作涉及的横向 skill。例如修复 CNet 的 buffer 生命周期，使用 `cnet` + `memory-design-protocols`；修改测试时加 `tinytest`，执行构建测试时加 `cmake-presets`。
+- 先选模块 skill，再补充本次操作涉及的横向 skill。例如修复 CNet 的 buffer 生命周期，使用 `cnet` + `memory-design-protocols`；修改测试时加 `tinytest`，执行构建测试时加 `slate`。
 - 遵守 skill 中明确要求的关联技能和 reference 路由；只读取本次工作需要的资料，不递归加载无关内容。
 - Skill 是专项工作指引，不能替代当前公开头文件、实现、测试和调用点。示例不证明功能已存在，不照搬旧路径、API、target 或 preset 名称。
 - 若 skill 缺失或路径失效，先按会话技能目录查找；仍不可用时说明缺失及影响。可继续不依赖它的工作；若必要规范无法核实，先请求补齐，不猜测其内容或擅自安装替代品。
@@ -53,8 +53,8 @@
 | 内存所有权、buffer/view、ring/queue、pool、跨线程传递、容量、背压、shutdown/drain | `memory-design-protocols` |
 | profiling、热路径、SIMD、缓存布局、分配或锁竞争优化、benchmark 设计与解释 | `performance-optimization`；涉及数据生命周期时同时使用 `memory-design-protocols` |
 | 新增、删除、修改或审查日志，日志级别、采样、上下文、sink、轮转、审计与可靠交付 | `logging-guide` |
-| configure/build/test/install/package、presets、vcpkg、target/test 注册、CI、build tree 恢复 | `cmake-presets` |
-| TinyTest 测试、断言、fixture、benchmark，TinyMock 反射 mock 或函数替换 | `tinytest`；运行构建测试时同时使用 `cmake-presets` |
+| configure/build/test/install/package、presets、vcpkg、target/test 注册、CI、build tree 恢复 | `slate` |
+| TinyTest 测试、断言、fixture、benchmark，TinyMock 反射 mock 或函数替换 | `tinytest`；运行构建测试时同时使用 `slate` |
 | C 模块职责、依赖、接口、Result、设计模式或过度抽象审查 | `c-design-patterns` |
 | C++ 专属设计、RAII、Pimpl、类型擦除或模式选择 | `cpp-design-patterns` |
 | C++ 模板、traits、Concepts、constexpr、编译期计算或泛型代码 | `cpp-tmp` |
@@ -85,7 +85,7 @@
 - `tstr` 扩容可能使旧地址及其视图失效；按具体函数契约接收返回值和处理失败。
 - `vstr` 不拥有也不延长源存储寿命。跨 callback、挂起、队列或 owner 边界保留内容时，按 `memory-design-protocols` 明确复制或保活协议。
 - 格式化结果、长度、容量、终止与截断按当前 API 契约处理；不得因换用某个函数就省略边界检查。
-- 上述字符串、格式化与日志能力由 `Salts::Core` 提供；容器通过 `Salts::CSTL`，其他能力链接各自模块的公开 target，按当前 CMake 定义核对。
+- 上述字符串、格式化与日志能力由 `Salts::Core` 提供；容器通过 `Salts::CSTL`，其他能力链接各自模块的公开 target，按当前 Slate 清单和 SDK 包元数据核对。
 
 ### CMeta：Reflection 与类型语义
 
@@ -148,12 +148,12 @@
 
 ## 构建与验证
 
-使用 `cmake-presets` 执行构建、测试与安装，使用 `tinytest` 编写或修改测试/benchmark/Mock。准确的 preset、target、测试名及 helper 签名以当前 checkout 为准。
+使用 `slate` 执行构建、测试与安装，使用 `tinytest` 编写或修改测试/benchmark/Mock。准确的 preset、target、测试名及 helper 签名以当前 checkout 为准。
 
 - 复用正式测试覆盖行为、ownership、ABI、状态和失败路径；先最小相关测试，再相邻回归，按风险决定是否扩大。
-- CI 的 configure 决定完整 build graph；`cmake --build` 构建该 graph，不在 workflow 中用 `--target` 或点名 target 缩减范围。
-- CI 的测试和 benchmark 统一通过 CTest 执行，不直接运行 CMake 生成的 executable；test/benchmark、Debug/Release 用 configure 选项分离。
-- 不用 CMake 读取源码/workflow 后以 `string(FIND)` 或 marker 证明行为正确；行为约束由正式 C/C++ 可执行测试验证。
+- CI 通过平台和 preset 选择完整构建图，使用 `slate build` 构建，不在 workflow 中用 `--target` 或点名 target 缩减范围。
+- CI 的测试和 benchmark 统一通过 `slate test` 执行，test/benchmark、Debug/Release 使用对应 preset。
+- 不用构建脚本检索源码或 workflow 中的 marker 证明行为正确；行为约束由正式 C/C++ 可执行测试验证。
 - 每次改动给出可重复的验证步骤和实际结果。不能运行时说明原因、影响及剩余风险；未执行的验证不得写成通过。
 - 文档改动检查引用、技能名称、规则一致性和 diff；不为低风险文字修改新增测试框架或临时验证工程。
 

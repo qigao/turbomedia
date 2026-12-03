@@ -2,19 +2,20 @@
   "targets": {
     "turbo_media_test_sip_client": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_sip_client.c"]
-      },
+      "sources": {"files": ["test_sip_client.c"]},
       "private": {
-        "deps": ["salts_tinytest", "turbo_media_sip_client", "turbo_media_sip", "salts_core"],
-        "defines": {
-          "TURBO_SIP_CLIENT_SHARED": null
-        },
+        "deps": ["tinytest", "turbo_media_sip", "salts"],
+        "defines": {"TURBO_SIP_CLIENT_SHARED": null},
         "includeDirs": ["../../media/codec/include", "../client/include", "../signaling/include", "../sdp/include"]
       },
-      "test": {
-        "timeout": 15
-      }
+      "test": {"timeout": 15},
+      "variants": [
+        {"when": {"os": "windows"}, "private": {"deps": ["turbo_media_sip_client"]}},
+        {
+          "when": {"os": ["linux", "android", "macos", "ios"]},
+          "private": {"deps": ["turbo_media_sip_client_static"]}
+        }
+      ]
     },
     "turbo_media_test_sip_uac": {
       "kind": "executable",
@@ -22,7 +23,7 @@
         "files": ["test_sip_uac.c"]
       },
       "private": {
-        "deps": ["salts_tinytest", "turbo_media_sip", "turbo_media_rtp", "turbo_media_sdp"],
+        "deps": ["tinytest", "turbo_media_sip", "turbo_media_rtp", "turbo_media_sdp"],
         "includeDirs": [
           "../signaling",
           "../signaling/uac",
@@ -41,11 +42,11 @@
       },
       "private": {
         "deps": [
-          "salts_tinytest",
+          "tinytest",
           "turbo_media_sip",
           "turbo_media_rtp",
           "turbo_media_sdp",
-          "salts_cnet",
+          "cnet",
           "salts_crypto",
           "turbo_media_audio_codec",
           "turbo_media_rtp_ice"

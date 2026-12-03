@@ -1,17 +1,18 @@
 {
   "targets": {
     "turbo_media_test_dash_local": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": ["test_dash_local.c"]
       },
       "private": {
         "deps": [
-          "salts_tinytest",
+          "tinytest",
           "turbo_media_test_helpers",
           "turbo_media_codec",
           "turbo_media_streamer",
-          "salts_core"
+          "salts"
         ],
         "includeDirs": [
           "../../../media/tests",
@@ -25,19 +26,20 @@
       "test": {}
     },
     "turbo_media_test_hls_local": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": ["test_hls_local.c"]
       },
       "private": {
         "deps": [
-          "salts_tinytest",
+          "tinytest",
           "turbo_media_test_helpers",
           "turbo_media_player",
           "turbo_media_streamer",
           "turbo_media_recognition",
           "turbo_media_codec",
-          "salts_core"
+          "salts"
         ],
         "includeDirs": [
           "../../../media/tests",
@@ -52,12 +54,13 @@
       "test": {}
     },
     "turbo_media_test_http_flv_local": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": ["test_http_flv_local.c"]
       },
       "private": {
-        "deps": ["salts_tinytest", "turbo_media_streamer", "chttp_app"],
+        "deps": ["tinytest", "turbo_media_streamer", "chttp_app", "chttp_server", "cmeta_cstl"],
         "includeDirs": [
           "../../../media/codec/include",
           "../include",
@@ -69,12 +72,13 @@
       "test": {}
     },
     "turbo_media_test_rtmp_metadata": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": ["test_rtmp_metadata.c"]
       },
       "private": {
-        "deps": ["salts_tinytest", "turbo_media_streamer"],
+        "deps": ["tinytest", "turbo_media_streamer"],
         "includeDirs": [
           "../../../media/codec/include",
           "../include",

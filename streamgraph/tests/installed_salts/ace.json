@@ -1,0 +1,38 @@
+{
+  "targets": {
+    "streamgraph_ace_provider_101": {
+      "kind": "shared",
+      "testOnly": true,
+      "sources": {"files": ["real_component_provider.c"]},
+      "private": {
+        "deps": ["cmeta_provider"],
+        "defines": {"TM_TEST_DSO_GENERATION": "101"},
+        "flags": ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function"]
+      }
+    },
+    "streamgraph_ace_provider_102": {
+      "kind": "shared",
+      "testOnly": true,
+      "sources": {"files": ["real_component_provider.c"]},
+      "private": {
+        "deps": ["cmeta_provider"],
+        "defines": {"TM_TEST_DSO_GENERATION": "102"},
+        "flags": ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function"]
+      }
+    },
+    "streamgraph_ace_generation_test": {
+      "kind": "executable",
+      "sources": {"files": ["test_native_ace_generation.c"]},
+      "runtimeDeps": ["streamgraph_ace_provider_101", "streamgraph_ace_provider_102"],
+      "private": {
+        "deps": ["cmeta_ace", "cmeta_plugin", "turbo_media_streamgraph", "platform_threads"],
+        "flags": ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function"]
+      },
+      "test": {
+        "name": "streamgraph_ace_generation",
+        "timeout": 90,
+        "args": ["${artifact:streamgraph_ace_provider_101}", "${artifact:streamgraph_ace_provider_102}"]
+      }
+    }
+  }
+}

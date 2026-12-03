@@ -452,7 +452,7 @@ void schedule_reconnect(reconnect_state_t *state) {
 1. Build the browser interop example:
 
 ```bash
-cmake --build build --target browser_interop
+slate build --preset release --build-dir build --target browser_interop
 ```
 
 2. Run the C application:

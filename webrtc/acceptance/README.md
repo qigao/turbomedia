@@ -116,26 +116,12 @@ No cleanup failure may replace the first primary FAIL/INCOMPLETE/ERROR.
 
 ## Native repository regression
 
-The delivery audit verifies that top-level CMake and `webrtc/CMakeLists.txt` do not reference this Node
-acceptance package, npm, `node_modules`, or its `package.json`. The native Linux release build preset
-must continue to target `release-linux-ninja`.
-
-In a fully provisioned native build environment (Salts/SaltsUtils/SaltsNet package roots, required
-SERVER-only package roots when applicable, and the pinned vcpkg toolchain), reproduce the native release
-regression with:
+The delivery audit follows the root Slate manifest and its included modules. The Node acceptance package runs independently. With the native SDKs and host generators restored, run the Linux regression from the repository root.
 
 ```sh
-cmake -S . -B build/linux-gcc-release -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DTURBO_MEDIA_PRODUCT=CLIENT \
-  -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
-cmake --build build/linux-gcc-release
-ctest --test-dir build/linux-gcc-release --output-on-failure
+slate build --preset release --platform linux-x64
+slate test --preset tests --platform linux-x64
 ```
-
-Use `TURBO_MEDIA_PRODUCT=SERVER` only in an environment that also provides the documented RulesForge,
-TurboDB, and PostgreSQL-only Orm package roots. The lightweight WebRTC acceptance workflow intentionally
-does not pretend those native dependencies are installed.
 
 ## Release gate
 

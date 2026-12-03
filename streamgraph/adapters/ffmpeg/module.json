@@ -1,0 +1,66 @@
+{
+  "targets": {
+    "turbo_media_streamgraph_ffmpeg": {
+      "when": {"config": "ffmpeg", "os": "linux"},
+      "kind": "shared",
+      "sources": {
+        "files": [
+          "src/turbo_streamgraph_ffmpeg.c",
+          "src/turbo_streamgraph_ffmpeg_async.c",
+          "src/turbo_streamgraph_ffmpeg_delayed.c"
+        ]
+      },
+      "public": {"deps": ["turbo_media_streamgraph"], "includeDirs": ["include"]},
+      "private": {
+        "defines": {"SHARED_CXX": null},
+        "flags": ["-Wall", "-Wextra", "-Werror", "-pedantic"],
+        "deps": ["streamgraph_ffmpeg_link"]
+      },
+      "install": {"headers": [{"from": "include/*.h", "to": "include"}]}
+    },
+    "streamgraph_ffmpeg_decode_test": {
+      "when": {"config": "ffmpeg", "os": "linux"},
+      "kind": "executable",
+      "private": {
+        "deps": ["turbo_media_streamgraph_ffmpeg", "turbo_media_streamgraph", "streamgraph_ffmpeg_link"],
+        "flags": ["-Wall", "-Wextra", "-Werror", "-pedantic"],
+        "libs": ["pthread"]
+      },
+      "test": {"labels": ["ffmpeg"], "timeout": 60, "name": "streamgraph_ffmpeg_decode"},
+      "sources": {"files": ["tests/test_ffmpeg_decode.c"]}
+    },
+    "streamgraph_ffmpeg_async_test": {
+      "when": {"config": "ffmpeg", "os": "linux"},
+      "kind": "executable",
+      "private": {
+        "deps": ["turbo_media_streamgraph_ffmpeg", "turbo_media_streamgraph", "streamgraph_ffmpeg_link"],
+        "flags": ["-Wall", "-Wextra", "-Werror", "-pedantic"],
+        "libs": ["pthread"]
+      },
+      "test": {"labels": ["ffmpeg"], "timeout": 60, "name": "streamgraph_ffmpeg_async"},
+      "sources": {"files": ["tests/test_ffmpeg_async.c"]}
+    },
+    "streamgraph_ffmpeg_delayed_drain_test": {
+      "when": {"config": "ffmpeg", "os": "linux"},
+      "kind": "executable",
+      "private": {
+        "deps": ["turbo_media_streamgraph_ffmpeg", "turbo_media_streamgraph", "streamgraph_ffmpeg_link"],
+        "flags": ["-Wall", "-Wextra", "-Werror", "-pedantic"],
+        "libs": ["pthread"]
+      },
+      "test": {"labels": ["ffmpeg"], "timeout": 60, "name": "streamgraph_ffmpeg_delayed_drain"},
+      "sources": {"files": ["tests/test_ffmpeg_delayed_drain.c"]}
+    },
+    "streamgraph_ffmpeg_delayed_provider_test": {
+      "when": {"config": "ffmpeg", "os": "linux"},
+      "kind": "executable",
+      "private": {
+        "deps": ["turbo_media_streamgraph_ffmpeg", "turbo_media_streamgraph", "streamgraph_ffmpeg_link"],
+        "flags": ["-Wall", "-Wextra", "-Werror", "-pedantic"],
+        "libs": ["pthread"]
+      },
+      "test": {"labels": ["ffmpeg"], "timeout": 60, "name": "streamgraph_ffmpeg_delayed_provider"},
+      "sources": {"files": ["tests/test_ffmpeg_delayed_provider.c"]}
+    }
+  }
+}

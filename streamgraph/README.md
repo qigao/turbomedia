@@ -1,4 +1,4 @@
-# TurboMedia::StreamGraph — bounded C11 media runtime
+# turbo_media_streamgraph — bounded C11 media runtime
 
 **Integrated mainline status (2026-10-13):** The 19 M0–M15d implementation PR commit layers were integrated into `master`; the exact integrated HEAD is [`a3441009`](https://github.com/qigao/turbomedia/commit/a3441009d8523d1c6793934387237ff84b18750e). All [11/11 M16 master-push workflows](https://github.com/qigao/turbomedia/issues/226) passed on that SHA, including the four-platform build, native installed-SDK consumers, StreamGraph Core, Linux FFmpeg Provider, real RTSP/Codec/DSO cancellation, and first-party source-instrumented TSan. This qualifies the **specified CPU/Provider integration slices**, not a general media DAG runtime or a published release. M16 scope, exact SDK provenance and release-decision work are tracked in [#226](https://github.com/qigao/turbomedia/issues/226); upstream ComponentPlugin alignment is tracked in [#225](https://github.com/qigao/turbomedia/issues/225).
 
@@ -10,13 +10,11 @@ The versioned C11 `turbo_streamgraph.h` compiles typed Source/Processor/Sink pla
 
 The platform-neutral C11 header models typed edges, schema/timebase/format preflight and an immutable compiled topology plan. FrameRef values are identities, **not** retention or GPU access rights. `format_id == 0` and memory `ANY` are unresolved proposals requiring explicit provider negotiation, not implicit conversion.
 
-`TurboMedia::StreamGraph` is a shared platform component, unlike desktop-only Pipeline. The standalone `streamgraph/` CMake build below provides focused conformance and an isolated install package; **root TurboMedia** installed C11/C++17 consumer tests were separately qualified on the integrated mainline SHA. Standalone success alone never proves the complete TurboMedia SDK dependency closure.
+`turbo_media_streamgraph` is a shared platform component, unlike desktop-only Pipeline. The standalone `streamgraph/` Slate build below provides focused conformance and an isolated install package; **root TurboMedia** installed C11/C++17 consumer tests were separately qualified on the integrated mainline SHA. Standalone success alone never proves the complete TurboMedia SDK dependency closure.
 
 ```bash
 cd streamgraph
-cmake --preset native-ci
-cmake --build --preset native-ci
-ctest --preset native-ci
+slate test --preset native-ci
 ```
 
 The existing Pipeline v1 is unchanged; v2 execution migration will be tracked separately and cannot silently fall back to the legacy scheduler.
@@ -81,7 +79,7 @@ stop discards only an uncommitted frame; READY items require explicit
 Consumer callback failures are terminal for this slice; no action replay or
 automatic retry is introduced.
 
-`streamgraph_executor` CTest exercises synthetic Source/Processor/two Sink
+`streamgraph_executor` test exercises synthetic Source/Processor/two Sink
 execution, ordered recording vs latest preview, full lossless and FrameStore
 backpressure, one pending frame with exactly-once Source progression, EOS,
 cancellation and failed Sink cleanup. It is **not** a generic graph executor,
@@ -96,7 +94,7 @@ The synthetic owner-driven Executor now supports `Source -> Processor[1..8] -> S
 
 Preflight rejects intermediate fan-out, skipped or ambiguous processors, non-matching Port kinds/formats/timebases, missing or duplicate Provider bindings and a chain longer than the finite Processor limit. The final Processor alone fans out through existing ordered-lossless, sample or latest branch policies. An error in any Processor stops further execution and invokes the existing safe stop/retire path.
 
-The `streamgraph_multi_processor` CTest verifies two exact-order Processors and two Sinks, lossless backpressure without duplicate callback, rejection of intermediate-Processor branches and a failing second Processor. [PR #174](https://github.com/qigao/turbomedia/pull/174) qualifies this **narrow slice only**. A general Source/Processor/Sink execution DAG, per-node mutable outputs, cross-owner bounded asynchronous delivery, true TSan concurrency, EOS/flush across codecs and FFmpeg lowering remain separately outstanding under #165/#166.
+The `streamgraph_multi_processor` test verifies two exact-order Processors and two Sinks, lossless backpressure without duplicate callback, rejection of intermediate-Processor branches and a failing second Processor. [PR #174](https://github.com/qigao/turbomedia/pull/174) qualifies this **narrow slice only**. A general Source/Processor/Sink execution DAG, per-node mutable outputs, cross-owner bounded asynchronous delivery, true TSan concurrency, EOS/flush across codecs and FFmpeg lowering remain separately outstanding under #165/#166.
 
 ## M4 concurrent Owner command inbox (Draft stacked slice)
 
@@ -122,7 +120,7 @@ sequenceDiagram
 
 `seal` blocks new reservations/publications but requires already-reserved tickets to be aborted. READY commands may still drain and TAKEN credits must settle before `destroy` succeeds. **A drained snapshot does not establish concurrency quiescence:** callers must stop/join all producers including post-publish wake tails and ensure no owner access before destruction.
 
-`streamgraph_handoff` CTest uses four actual producer threads racing with a single owner reader (600 command deliveries) plus deterministic seal-vs-reserved and stale-incarnation tests. Native CI qualifies MSVC, Clang and GCC; Linux TSan is a distinct instrumented gate. This does **not yet** integrate a complete Graph Executor scheduler, pin-retaining analysis requests, GPU FrameStore, FFmpeg, native CNet wake or asynchronous Provider callbacks. [#165](https://github.com/qigao/turbomedia/issues/165) remains OPEN.
+`streamgraph_handoff` test uses four actual producer threads racing with a single owner reader (600 command deliveries) plus deterministic seal-vs-reserved and stale-incarnation tests. Native CI qualifies LLVM-MinGW, Clang and GCC; Linux TSan is a distinct instrumented gate. This does **not yet** integrate a complete Graph Executor scheduler, pin-retaining analysis requests, GPU FrameStore, FFmpeg, native CNet wake or asynchronous Provider callbacks. [#165](https://github.com/qigao/turbomedia/issues/165) remains OPEN.
 
 ## M5 Owner Dispatch integration (Draft stacked slice)
 

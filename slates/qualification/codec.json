@@ -1,0 +1,10 @@
+{
+  "include": [
+    "../../third_party/foundation.json",
+    "../../streamgraph/module.json",
+    "../../third_party/cnet.json",
+    "instrumented-ffmpeg.json",
+    "../../streamgraph/tests/installed_salts/codec.json",
+    "../../streamgraph/tests/cmeta_plugin/module.json"
+  ]
+}

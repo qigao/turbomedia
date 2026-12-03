@@ -1,0 +1,33 @@
+{
+  "include": [
+    "../../streamgraph/tests/installed_salts/codec.json"
+  ],
+  "targets": {
+    "streamgraph_rtsp_ace_delayed_component_plugin_test": {
+      "kind": "executable",
+      "sources": {"files": ["../../streamgraph/tests/installed_salts/test_delayed_component_plugin.c"]},
+      "runtimeDeps": ["streamgraph_ace_codec_101", "streamgraph_ace_codec_102"],
+      "private": {
+        "deps": [
+          "cmeta_ace",
+          "cmeta_plugin",
+          "cnet",
+          "platform_threads",
+          "turbo_media_streamgraph",
+          "turbo_media_streamgraph_ffmpeg",
+          "vcpkg_ffmpeg",
+          "turbo_media_rtsp"
+        ],
+        "flags": ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function"],
+        "defines": {"TM_TEST_FFMPEG_DSO": "1", "TM_TEST_RTSP_PROVIDER": "1"}
+      },
+      "test": {
+        "name": "streamgraph_rtsp_ace_delayed_component_plugin",
+        "timeout": 90,
+        "args": ["${artifact:streamgraph_ace_codec_101}", "${artifact:streamgraph_ace_codec_102}"]
+      },
+      "when": {"os": "linux"},
+      "variants": [{"when": {"config": "instrumented"}, "private": {"defines": {"TM_TEST_FFMPEG_INNER_GATE": "1"}}}]
+    }
+  }
+}

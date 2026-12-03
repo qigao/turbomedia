@@ -1036,7 +1036,7 @@ static void on_dc_channel(turbo_dc_peer_t *peer, turbo_dc_channel_t *channel, vo
 /* Private qualification executable only; production DataChannel keeps usrsctp. */
 static int c11_is_owner(void *context) {
   app_state_t *app = (app_state_t *)context;
-  return app && app->dc_peer && dc_peer_is_on_transport_owner(app->dc_peer);
+  return app && app->dc_peer && turbo_dc_peer_is_on_owner(app->dc_peer);
 }
 static int c11_entropy(void *context, uint8_t *out, size_t size) {
   (void)context;

@@ -7,7 +7,7 @@
 
 #ifdef TURBO_MEDIA_HAS_OPUS
 
-#include <opus/opus.h>
+#include <opus.h>
 #include <stdlib.h>
 #include <string.h>
 

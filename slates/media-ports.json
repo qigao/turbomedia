@@ -1,0 +1,78 @@
+{
+  "targets": {
+    "vcpkg_ffmpeg": {
+      "provider": {
+        "root": "$vcpkg",
+        "port": "ffmpeg",
+        "pc": "libavdevice",
+        "static": true
+      },
+      "install": {}
+    },
+    "vcpkg_opus": {
+      "provider": {
+        "root": "$vcpkg",
+        "port": "opus"
+      },
+      "install": {}
+    },
+    "vcpkg_vpx": {
+      "provider": {
+        "root": "$vcpkg",
+        "port": "libvpx",
+        "pc": "vpx"
+      },
+      "install": {}
+    },
+    "vcpkg_openh264": {
+      "provider": {
+        "root": "$vcpkg",
+        "port": "openh264"
+      },
+      "install": {}
+    },
+    "vcpkg_x265": {
+      "provider": {
+        "root": "$vcpkg",
+        "port": "x265"
+      },
+      "install": {}
+    },
+    "vcpkg_de265": {
+      "provider": {
+        "root": "$vcpkg",
+        "port": "libde265"
+      },
+      "install": {}
+    },
+    "vcpkg_srtp2": {
+      "provider": {
+        "root": "$vcpkg",
+        "port": "libsrtp",
+        "pc": "libsrtp2"
+      },
+      "install": {}
+    },
+    "vcpkg_usrsctp": {
+      "provider": {
+        "root": "$vcpkg",
+        "port": "usrsctp"
+      },
+      "install": {}
+    },
+    "vcpkg_roaring": {
+      "provider": {
+        "root": "$vcpkg",
+        "port": "roaring"
+      },
+      "install": {}
+    },
+    "vcpkg_stb": {
+      "provider": {
+        "root": "$vcpkg",
+        "port": "stb"
+      },
+      "install": {}
+    }
+  }
+}

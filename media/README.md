@@ -1,6 +1,6 @@
 # Media components
 
-- [`runtime/`](runtime/CMakeLists.txt) provides `TurboMedia::MediaRuntime`, the
+- [`runtime/`](runtime/module.json) provides `turbo_media_runtime`, the
   shared library for media sources, tracks, and subscriptions. Windows and Linux
   also build the media server runtime into this library.
 - [`codec/`](codec/README.md) handles encoded and raw media conversion.
@@ -9,5 +9,5 @@
 - [`speech/`](speech/README.md) and [`recognition/`](recognition/README.md) provide speech APIs.
 - [`mobile/`](mobile/README.md) provides the Android and iOS adapters.
 
-RTSP sessions and parsing live in [streaming/rtsp/](../streaming/rtsp/CMakeLists.txt).
+RTSP sessions and parsing live in [streaming/rtsp/](../streaming/rtsp/module.json).
 See the [architecture](../ARCHITECTURE.md) for component and platform boundaries.

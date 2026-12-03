@@ -3,6 +3,16 @@ name: Native RTSP real kernel completion and cancellation
 'on':
   pull_request:
     paths:
+      - "slates/qualification/**"
+      - "ci/sdk-lock.json"
+      - ".github/actions/restore-native-sdks/**"
+      - "third_party/*.json"
+      - "**/module.json"
+      - "streamgraph/tests/installed_salts/*.json"
+      - "streaming/rtsp/tests/*.json"
+      - "streaming/rtsp/library.json"
+      - "media/runtime/library.json"
+      - ".github/actions/setup-slate/**"
       - 'streaming/rtsp/turbo_rtsp.c'
       - 'streaming/rtsp/include/**/*.[ch]'
       - 'streaming/rtsp/parser/**/*.[ch]'
@@ -21,6 +31,16 @@ name: Native RTSP real kernel completion and cancellation
   push:
     branches: [master]
     paths:
+      - "slates/qualification/**"
+      - "ci/sdk-lock.json"
+      - ".github/actions/restore-native-sdks/**"
+      - "third_party/*.json"
+      - "**/module.json"
+      - "streamgraph/tests/installed_salts/*.json"
+      - "streaming/rtsp/tests/*.json"
+      - "streaming/rtsp/library.json"
+      - "media/runtime/library.json"
+      - ".github/actions/setup-slate/**"
       - 'streaming/rtsp/turbo_rtsp.c'
       - 'streaming/rtsp/include/**/*.[ch]'
       - 'streaming/rtsp/parser/**/*.[ch]'
@@ -62,7 +82,7 @@ jobs:
           - {profile: windows-llvm-mingw-x64, runner: windows-2025, triplet: qigao-x64-windows-llvm-mingw, target: x64, mode: release}
           - {profile: windows-llvm-mingw-arm64, runner: windows-11-arm, triplet: qigao-arm64-windows-llvm-mingw, target: arm64, mode: release}
     env:
-      NATIVE_IO_TEST_SOURCE: 'a065f880c82d36ed0d8f0fa5148dc6955af26c82'
+      NATIVE_IO_TEST_SOURCE: '8e390473602abcffb3d00e5a8b255be121799a84'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -89,44 +109,20 @@ jobs:
         with:
           target: ${{ matrix.target }}
       - uses: ./.github/actions/setup-native-generators
-      - name: Build original RTSP and actual private kernel backend
+      - uses: ./.github/actions/setup-slate
+      - name: Run real RTSP kernel dispatch and cancellation three times
         shell: bash
         env:
-          MINGW_CC: ${{ steps.mingw.outputs.cc }}
-          MINGW_CXX: ${{ steps.mingw.outputs.cxx }}
+          LLVM_MINGW_ROOT: ${{ steps.mingw.outputs.root }}
           MODE: ${{ matrix.mode }}
-        run: |
-          set -euo pipefail
-          cc=clang
-          cxx=clang++
-          target=turbo_media_rtsp_nativeio_kernel_dispatch
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            cc="$MINGW_CC"
-            cxx="$MINGW_CXX"
-            target=turbo_media_rtsp_nativeio_iocp_dispatch
-          fi
-          args=(-DCMAKE_BUILD_TYPE=Release)
-          if [[ "$MODE" == asan-ubsan ]]; then
-            flags="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
-            args=(-DCMAKE_BUILD_TYPE=Debug "-DCMAKE_C_FLAGS=$flags" "-DCMAKE_CXX_FLAGS=$flags"
-                  -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined
-                  -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined)
-          fi
-          cmake -S . -B build/native-rtsp-kernel -G Ninja \
-            "-DCMAKE_C_COMPILER=$cc" "-DCMAKE_CXX_COMPILER=$cxx" \
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-            -DTM_RTSP_KERNEL_QUALIFICATION=ON \
-            "-DTM_NATIVE_IO_KERNEL_SOURCE_ROOT=$GITHUB_WORKSPACE/build/nativeio-test-source" \
-            "${args[@]}"
-          cmake --build build/native-rtsp-kernel --target "$target" --parallel 4
-          echo "TM_KERNEL_TEST=$target" >> "$GITHUB_ENV"
-      - name: Execute twelve-round real RTSP kernel completion and cancellation tests
-        shell: bash
-        env:
+          TM_NATIVE_IO_KERNEL_SOURCE_ROOT: ${{ github.workspace }}/build/nativeio-test-source
+          TURBOMEDIA_QUALIFICATION: ${{ github.workspace }}/slates/qualification/kernel.json
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:abort_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           set -euo pipefail
-          ctest --test-dir build/native-rtsp-kernel -R "^${TM_KERNEL_TEST}$" \
-            --repeat until-fail:3 --no-tests=error --output-on-failure --timeout 120
-          echo "Actual RTSP + test-only NativeIO kernel dispatch: $TM_KERNEL_TEST, source $NATIVE_IO_TEST_SOURCE" >> "$GITHUB_STEP_SUMMARY"
+          target=turbo_media_rtsp_nativeio_kernel_dispatch
+          if [[ "$RUNNER_OS" == Windows ]]; then target=turbo_media_rtsp_nativeio_iocp_dispatch; fi
+          for run in {1..3}; do
+            slate test --root slates/qualification --preset "$MODE" --target "$target"
+          done

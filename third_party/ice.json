@@ -1,0 +1,5 @@
+{
+  "targets": {
+    "SaltsICE": {"provider": {"path": "${envPath:SALTSNET_ROOT}/share/slate/SaltsICE/pkg.json"}}
+  }
+}

@@ -10,7 +10,7 @@
         "includeDirs": ["internal"]
       },
       "private": {
-        "deps": ["salts_cnet", "salts_core"]
+        "deps": ["cnet", "salts"]
       }
     },
     "turbo_media_transport": {
@@ -20,11 +20,11 @@
         "files": ["transport_cnet.c", "transport_http.c", "transport_url.c"]
       },
       "public": {
-        "deps": ["salts_cnet", "chttp_client"],
+        "deps": ["cnet", "chttp_client"],
         "includeDirs": ["../../media/codec/include", "include"]
       },
       "private": {
-        "deps": ["turbo_media_cnet_adapter", "salts_uri", "salts_core"],
+        "deps": ["turbo_media_cnet_adapter", "uri_parser", "salts"],
         "defines": {
           "SHARED_CXX": null,
           "turbo_media_transport_EXPORTS": null

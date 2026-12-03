@@ -1,0 +1,14 @@
+{
+  "targets": {
+    "vcpkg_ffmpeg": {"provider": {"path": "${envPath:MEDIA_SLATE_ROOT}/share/slate/vcpkg_ffmpeg/pkg.json"}},
+    "vcpkg_opus": {"provider": {"path": "${envPath:MEDIA_SLATE_ROOT}/share/slate/vcpkg_opus/pkg.json"}},
+    "vcpkg_vpx": {"provider": {"path": "${envPath:MEDIA_SLATE_ROOT}/share/slate/vcpkg_vpx/pkg.json"}},
+    "vcpkg_openh264": {"provider": {"path": "${envPath:MEDIA_SLATE_ROOT}/share/slate/vcpkg_openh264/pkg.json"}},
+    "vcpkg_x265": {"provider": {"path": "${envPath:MEDIA_SLATE_ROOT}/share/slate/vcpkg_x265/pkg.json"}},
+    "vcpkg_de265": {"provider": {"path": "${envPath:MEDIA_SLATE_ROOT}/share/slate/vcpkg_de265/pkg.json"}},
+    "vcpkg_srtp2": {"provider": {"path": "${envPath:MEDIA_SLATE_ROOT}/share/slate/vcpkg_srtp2/pkg.json"}},
+    "vcpkg_usrsctp": {"provider": {"path": "${envPath:MEDIA_SLATE_ROOT}/share/slate/vcpkg_usrsctp/pkg.json"}},
+    "vcpkg_roaring": {"provider": {"path": "${envPath:MEDIA_SLATE_ROOT}/share/slate/vcpkg_roaring/pkg.json"}},
+    "vcpkg_stb": {"provider": {"path": "${envPath:MEDIA_SLATE_ROOT}/share/slate/vcpkg_stb/pkg.json"}}
+  }
+}

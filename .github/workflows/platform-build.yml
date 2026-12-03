@@ -3,6 +3,25 @@ name: Native platform build
 'on':
   pull_request:
     paths:
+      - 'slate.json'
+      - 'slates/**'
+      - 'third_party/*.json'
+      - 'ci/**'
+      - '.github/actions/setup-slate/**'
+      - 'media/codec/tests/codec_package_consumer/**'
+      - '**/module.json'
+      - 'media/runtime/library.json'
+      - 'streaming/rtsp/library.json'
+      - 'streamgraph/tests/installed_salts/*.json'
+      - 'streamgraph/adapters/ffmpeg/*.json'
+      - 'webrtc/tests/sctp.json'
+      - '.github/actions/restore-native-sdks/**'
+      - '.github/actions/setup-native-generators/**'
+      - 'vcpkg*.json'
+      - 'vcpkg-overlays/**'
+      - 'vcpkg-triplets/**'
+      - '**/slate.json'
+      - '.github/workflows/platform-build.yml'
       - 'media/**/*.[ch]'
       - 'media/**/*.cpp'
       - 'media/**/*.hpp'
@@ -52,10 +71,29 @@ name: Native platform build
       - 'streaming/rtsp/tests/fixtures/**/*.pem'
       - 'webrtc/tests/fixtures/**/*.pem'
       - '!streaming/rtsp/tests/rtsp_nativeio_*_dispatch.c'
-      - '!sip/tests/installed_voice_consumer/**'
+      - 'sip/tests/installed_voice_consumer/**'
   push:
     branches: [master]
     paths:
+      - 'slate.json'
+      - 'slates/**'
+      - 'third_party/*.json'
+      - 'ci/**'
+      - '.github/actions/setup-slate/**'
+      - 'media/codec/tests/codec_package_consumer/**'
+      - '**/module.json'
+      - 'media/runtime/library.json'
+      - 'streaming/rtsp/library.json'
+      - 'streamgraph/tests/installed_salts/*.json'
+      - 'streamgraph/adapters/ffmpeg/*.json'
+      - 'webrtc/tests/sctp.json'
+      - '.github/actions/restore-native-sdks/**'
+      - '.github/actions/setup-native-generators/**'
+      - 'vcpkg*.json'
+      - 'vcpkg-overlays/**'
+      - 'vcpkg-triplets/**'
+      - '**/slate.json'
+      - '.github/workflows/platform-build.yml'
       - 'media/**/*.[ch]'
       - 'media/**/*.cpp'
       - 'media/**/*.hpp'
@@ -105,7 +143,7 @@ name: Native platform build
       - 'streaming/rtsp/tests/fixtures/**/*.pem'
       - 'webrtc/tests/fixtures/**/*.pem'
       - '!streaming/rtsp/tests/rtsp_nativeio_*_dispatch.c'
-      - '!sip/tests/installed_voice_consumer/**'
+      - 'sip/tests/installed_voice_consumer/**'
   workflow_dispatch:
 
 permissions:
@@ -126,13 +164,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {profile: linux-clang-x64, runner: ubuntu-24.04, triplet: x64-linux, host: x64-linux, preset: llvm-native-release-user, tests: true}
-          - {profile: linux-clang-arm64, runner: ubuntu-24.04-arm, triplet: arm64-linux, host: arm64-linux, preset: llvm-native-release-user, tests: true}
-          - {profile: windows-llvm-mingw-x64, runner: windows-2025, triplet: qigao-x64-windows-llvm-mingw, host: qigao-x64-windows-llvm-mingw, preset: native-release-user, target: x64, tests: true}
-          - {profile: windows-llvm-mingw-arm64, runner: windows-11-arm, triplet: qigao-arm64-windows-llvm-mingw, host: qigao-arm64-windows-llvm-mingw, preset: llvm-mingw-native-arm64-release-user, target: arm64, tests: true}
-          - {profile: macos-clang-arm64, runner: macos-15, triplet: arm64-osx, host: arm64-osx, preset: llvm-native-release-user, tests: true}
-          - {profile: android-x64, runner: ubuntu-24.04, triplet: x64-android, host: x64-linux, preset: android-x64-release-user, tests: false}
-          - {profile: android-arm64, runner: ubuntu-24.04, triplet: arm64-android, host: x64-linux, preset: android-arm64-release-user, tests: false}
+          - {profile: linux-clang-x64, runner: ubuntu-24.04, triplet: x64-linux, host: x64-linux, tests: true}
+          - {profile: linux-clang-arm64, runner: ubuntu-24.04-arm, triplet: arm64-linux, host: arm64-linux, tests: true}
+          - {profile: windows-llvm-mingw-x64, runner: windows-2025, triplet: qigao-x64-windows-llvm-mingw, host: qigao-x64-windows-llvm-mingw, target: x64, tests: true}
+          - {profile: windows-llvm-mingw-arm64, runner: windows-11-arm, triplet: qigao-arm64-windows-llvm-mingw, host: qigao-arm64-windows-llvm-mingw, target: arm64, tests: true}
+          - {profile: macos-clang-arm64, runner: macos-15, triplet: arm64-osx, host: arm64-osx, tests: true}
+          - {profile: android-x64, runner: ubuntu-24.04, triplet: x64-android, host: x64-linux, tests: false}
+          - {profile: android-arm64, runner: ubuntu-24.04, triplet: arm64-android, host: x64-linux, tests: false}
     defaults:
       run:
         shell: bash
@@ -140,11 +178,8 @@ jobs:
       VCPKG_CACHE_VERSION: "0.1.9"
       VCPKG_TARGET_TRIPLET: ${{ matrix.triplet }}
       CI_PROFILE: ${{ matrix.profile }}
-      CI_PRESET: ${{ matrix.preset }}
+      CI_PLATFORM: ${{ matrix.target && format('windows-{0}', matrix.target) || matrix.profile }}
       CI_HOST_TRIPLET: ${{ matrix.host }}
-      CCACHE_DIR: ${{ github.workspace }}/build/ccache
-      CCACHE_COMPILERCHECK: content
-      CMAKE_BUILD_PARALLEL_LEVEL: 3
     steps:
       - uses: actions/checkout@v4
         with:
@@ -155,12 +190,13 @@ jobs:
           triplet: ${{ matrix.triplet }}
           scope: full
       - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-llvm-mingw
+        id: llvm
         if: runner.os == 'Windows'
         with:
           target: ${{ matrix.target }}
       - name: Select Android NDK
         if: startsWith(matrix.profile, 'android-')
-        run: echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+        run: echo "NDK_LLVM_ROOT=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64" >> "$GITHUB_ENV"
       - name: Select native Clang for media port ABI identity
         if: runner.os != 'Windows'
         run: |
@@ -170,37 +206,55 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build pkg-config
+          sudo apt-get install -y --no-install-recommends ninja-build pkgconf
           if [[ "$CI_PROFILE" == linux-* ]]; then
             sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev libx11-dev libxext-dev
           fi
+      - name: Install pkgconf on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install pkgconf --version 3.0.10 --yes --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $directory = Join-Path $env:ProgramFiles 'pkgconf-3.0.10'
+          & (Join-Path $directory 'pkgconf.exe') --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $directory >> $env:GITHUB_PATH
+      - name: Install pkgconf on macOS
+        if: runner.os == 'macOS'
+        run: command -v pkgconf || brew install pkgconf
       - uses: ./.github/actions/setup-native-generators
       - name: Restore exact published media dependency closure
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python cmake/ci/restore-media-cache.py "$VCPKG_TARGET_TRIPLET" "$CI_HOST_TRIPLET"
-      - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-ccache
-      - uses: actions/cache@v4
-        with:
-          path: build/ccache
-          key: ccache-native-${{ matrix.profile }}-${{ hashFiles('cmake/ci/sdk-lock.json', 'vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-overlays/**') }}-${{ github.sha }}
-          restore-keys: ccache-native-${{ matrix.profile }}-${{ hashFiles('cmake/ci/sdk-lock.json', 'vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-overlays/**') }}-
-      - name: Configure complete production graph
-        run: cmake --fresh --preset "$CI_PRESET" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-      - name: Build
-        run: cmake --build --preset "$CI_PRESET"
+        run: python ci/restore-media-cache.py "$VCPKG_TARGET_TRIPLET" "$CI_HOST_TRIPLET"
+      - uses: ./.github/actions/setup-slate
+      - name: Select target platform
+        run: |
+          platform="${CI_PLATFORM/-clang/}"
+          echo "SLATE_PLATFORM=$platform" >> "$GITHUB_ENV"
+          if [[ "$RUNNER_OS" == Windows ]]; then echo "LLVM_MINGW_ROOT=$COMPILER_ROOT" >> "$GITHUB_ENV"; fi
+        env:
+          COMPILER_ROOT: ${{ steps.llvm.outputs.root }}
+      - name: Export media packages from the target triplet
+        run: |
+          prefix="$GITHUB_WORKSPACE/build/media-slate-sdk"
+          slate install --root slates --preset release --platform "$SLATE_PLATFORM" --components runtime,dev --prefix "$prefix"
+          echo "MEDIA_SLATE_ROOT=$prefix" >> "$GITHUB_ENV"
+      - name: Build production graph
+        run: slate build --preset release --platform "$SLATE_PLATFORM"
       - name: Run native product tests
-        id: product_tests
         if: matrix.tests
-        run: ctest --preset "$CI_PRESET" --no-tests=error --output-on-failure --output-junit "$GITHUB_WORKSPACE/build/$CI_PRESET/ctest-results.xml"
-      # A bounded diagnostic replay cannot override the original CTest result.
+        id: product_tests
+        run: python ci/run-slate-tests.py --preset tests --platform "$SLATE_PLATFORM" --build-dir "$GITHUB_WORKSPACE/build/tests"
+      # A bounded diagnostic replay cannot override the original Slate result.
       - name: Capture WebRTC E2E fault signature on Linux failure
         if: failure() && steps.product_tests.outcome == 'failure' && startsWith(matrix.profile, 'linux-')
         run: |
           set -euo pipefail
-          if grep -qE '^[0-9]+:turbo_media_test_webrtc_e2e$' "build/$CI_PRESET/Testing/Temporary/LastTestsFailed.log"; then
+          if grep -q '^FAIL turbo_media_test_webrtc_e2e ' build/slate-tests.log; then
             sudo apt-get install -y --no-install-recommends gdb
-            cd "build/$CI_PRESET/bin"
+            cd build/tests/bin
             # No core dump, locals, frame arguments, or inferior output.
             if timeout 45s gdb -nx -batch --return-child-result \
                 -iex 'set auto-load off' \
@@ -209,9 +263,9 @@ jobs:
                 -ex 'run >/dev/null 2>&1' \
                 -ex 'thread apply all bt 12' \
                 --args ./turbo_media_test_webrtc_e2e; then
-              echo 'Diagnostic replay completed; original CTest failure remains.'
+              echo 'Diagnostic replay completed; original Slate failure remains.'
             else
-              echo 'Diagnostic replay failed or timed out; original CTest failure remains.'
+              echo 'Diagnostic replay failed or timed out; original Slate failure remains.'
             fi
           fi
       - name: Retain native test results
@@ -220,13 +274,22 @@ jobs:
         with:
           name: turbomedia-test-results-${{ matrix.profile }}-${{ github.sha }}
           path: |
-            build/${{ matrix.preset }}/ctest-results.xml
-            build/${{ matrix.preset }}/Testing/Temporary/LastTest.log
+            build/slate-tests.log
+            build/test-results.xml
           if-no-files-found: error
-      - name: Stage the product SDK
-        run: cmake --install "build/$CI_PRESET"
+      - name: Stage the SDK
+        run: slate install --preset release --platform "$SLATE_PLATFORM" --components runtime,dev --prefix "$GITHUB_WORKSPACE/build/stage"
+      - name: Test installed voice, codec and StreamGraph SDKs
+        if: matrix.tests
+        env:
+          TURBOMEDIA_ROOT: ${{ github.workspace }}/build/stage
+        run: |
+          slate test --root sip/tests/installed_voice_consumer
+          slate test --root media/codec/tests/codec_package_consumer
+          slate test --root streamgraph/tests/install_consumer
+          slate test --root streamgraph/tests/installed_salts
       - uses: actions/upload-artifact@v4
         with:
           name: turbomedia-sdk-${{ matrix.profile }}-${{ github.sha }}
-          path: build/${{ matrix.preset }}/stage
+          path: build/stage
           if-no-files-found: error

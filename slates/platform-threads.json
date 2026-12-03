@@ -1,0 +1,50 @@
+{
+  "targets": {
+    "platform_threads": {
+      "kind": "header_only",
+      "variants": [
+        {
+          "when": {"os": "android"},
+          "runtimeBins": ["${envPath:SALTS_BASE_ROOT}/lib/libc++_shared.so"]
+        },
+        {
+          "when": {
+            "os": [
+              "windows",
+              "linux",
+              "macos",
+              "ios"
+            ]
+          },
+          "public": {
+            "libs": [
+              "pthread"
+            ]
+          }
+        },
+        {
+          "when": {
+            "arch": "x64",
+            "os": "windows"
+          },
+          "runtimeBins": [
+            "${envPath:LLVM_MINGW_ROOT}/x86_64-w64-mingw32/bin/libwinpthread-1.dll",
+            "${envPath:SALTS_BASE_ROOT}/bin/libc++.dll",
+            "${envPath:SALTS_BASE_ROOT}/bin/libunwind.dll"
+          ]
+        },
+        {
+          "when": {
+            "arch": "arm64",
+            "os": "windows"
+          },
+          "runtimeBins": [
+            "${envPath:LLVM_MINGW_ROOT}/aarch64-w64-mingw32/bin/libwinpthread-1.dll",
+            "${envPath:SALTS_BASE_ROOT}/bin/libc++.dll",
+            "${envPath:SALTS_BASE_ROOT}/bin/libunwind.dll"
+          ]
+        }
+      ]
+    }
+  }
+}

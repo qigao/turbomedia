@@ -2,6 +2,7 @@
   "include": ["tests/module.json"],
   "targets": {
     "turbo_media_streamer": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "shared",
       "outputPrefix": "lib",
       "sources": {
@@ -45,7 +46,7 @@
         }
       },
       "private": {
-        "deps": ["salts_core", "salts_crypto", "cmeta_cstl", "chttp_client", "salts_cnet"],
+        "deps": ["salts", "salts_crypto", "cmeta_cstl", "chttp_client", "cnet"],
         "includeDirs": [
           "hls",
           "dash",

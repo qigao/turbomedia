@@ -69,7 +69,7 @@
         ]
       },
       "public": {
-        "deps": ["salts_core", "cmeta_cstl"],
+        "deps": ["salts", "cmeta_cstl"],
         "includeDirs": ["flv", "mpeg", "codec_helpers", "mov", "mkv", "../../codec/include"]
       }
     }

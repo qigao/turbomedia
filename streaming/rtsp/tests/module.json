@@ -2,11 +2,9 @@
   "targets": {
     "turbo_media_test_rtsp": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_rtsp.c", "../../../streamgraph/adapters/ffmpeg/src/turbo_streamgraph_ffmpeg_delayed.c"]
-      },
+      "sources": {"files": ["test_rtsp.c", "../../../streamgraph/adapters/ffmpeg/src/turbo_streamgraph_ffmpeg_delayed.c"]},
       "private": {
-        "deps": ["salts_tinytest", "turbo_media_rtsp", "chttp_app", "vcpkg_ffmpeg", "chttp_client"],
+        "deps": ["tinytest", "salts", "cnet", "cmeta_cmeta", "turbo_media_rtsp", "chttp_app", "vcpkg_ffmpeg", "chttp_client"],
         "includeDirs": [
           "../../../streamgraph/adapters/ffmpeg/include",
           "../../../streamgraph/include",
@@ -15,32 +13,109 @@
           "../parser"
         ],
         "defines": {
+          "RTSP_TEST_TLS_CA_PATH": "\"$moduledir/fixtures/tls/p256-test-root-cert.pem\"",
+          "RTSP_TEST_TLS_CERT_PATH": "\"$moduledir/fixtures/tls/p256-test-server-cert.pem\"",
+          "RTSP_TEST_TLS_KEY_PATH": "\"$moduledir/fixtures/tls/p256-test-server-key.pem\"",
           "TM_TEST_RTSP_MPEG2_CODEC_GATE": "1"
         }
       },
-      "test": {}
+      "test": {
+        "environment": [
+          "TM_RTSP_TEST_DSO_101=$builddir/lib/libtm_rtsp_component_provider_101.so",
+          "TM_RTSP_TEST_DSO_102=$builddir/lib/libtm_rtsp_component_provider_102.so"
+        ],
+        "timeout": 180
+      },
+      "variants": [
+        {
+          "when": {"os": "linux"},
+          "runtimeDeps": ["tm_rtsp_component_provider_101", "tm_rtsp_component_provider_102"],
+          "private": {
+            "deps": ["cmeta_ace", "cmeta_plugin", "cnet", "turbo_media_streamgraph", "platform_threads"],
+            "includeDirs": ["../../../streamgraph/tests/installed_salts"],
+            "defines": {"TM_TEST_RTSP_MPEG2_PROVIDER_DSO": "1", "TM_TEST_FFMPEG_DSO": "1"}
+          }
+        }
+      ]
     },
     "turbo_media_test_rtsp_lib": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_rtsp_lib.c"]
-      },
+      "sources": {"files": ["test_rtsp_lib.c"]},
       "private": {
-        "deps": ["salts_tinytest", "turbo_media_rtsp"],
+        "deps": ["tinytest", "turbo_media_rtsp", "turbo_media_rtp"],
         "includeDirs": ["../../../media/codec/include", "../include", "../parser"]
       },
       "test": {}
     },
     "turbo_media_test_server_rtsp_adapter": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
-      "sources": {
-        "files": ["test_server_rtsp_adapter.c"]
-      },
+      "sources": {"files": ["test_server_rtsp_adapter.c"]},
       "private": {
-        "deps": ["salts_tinytest", "turbo_media_rtsp", "turbo_media_runtime", "turbo_media_server_rtsp", "salts_core"],
+        "deps": [
+          "tinytest",
+          "turbo_media_rtsp",
+          "turbo_media_runtime",
+          "turbo_media_server_rtsp",
+          "salts",
+          "cnet",
+          "turbo_media_rtp"
+        ],
         "includeDirs": ["../../../media/codec/include", "../include", "../parser", "../../../media/runtime/include"]
       },
       "test": {}
+    },
+    "tm_rtsp_component_provider_101": {
+      "when": {"os": "linux"},
+      "kind": "shared",
+      "testOnly": true,
+      "sources": {
+        "files": [
+          "../../../streamgraph/tests/installed_salts/real_component_provider.c",
+          "../../../streamgraph/adapters/ffmpeg/src/turbo_streamgraph_ffmpeg.c",
+          "../../../streamgraph/adapters/ffmpeg/src/turbo_streamgraph_ffmpeg_async.c",
+          "../../../streamgraph/adapters/ffmpeg/src/turbo_streamgraph_ffmpeg_delayed.c"
+        ]
+      },
+      "private": {
+        "deps": ["cmeta_provider", "cmeta_plugin_abi", "cnet", "turbo_media_streamgraph", "vcpkg_ffmpeg"],
+        "includeDirs": ["../../../streamgraph/tests/installed_salts", "../../../streamgraph/adapters/ffmpeg/include"],
+        "flags": ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function"],
+        "defines": {"TM_TEST_DSO_GENERATION": "101", "TM_TEST_FFMPEG_DSO": "1", "SHARED_CXX": null}
+      }
+    },
+    "tm_rtsp_component_provider_102": {
+      "when": {"os": "linux"},
+      "kind": "shared",
+      "testOnly": true,
+      "sources": {
+        "files": [
+          "../../../streamgraph/tests/installed_salts/real_component_provider.c",
+          "../../../streamgraph/adapters/ffmpeg/src/turbo_streamgraph_ffmpeg.c",
+          "../../../streamgraph/adapters/ffmpeg/src/turbo_streamgraph_ffmpeg_async.c",
+          "../../../streamgraph/adapters/ffmpeg/src/turbo_streamgraph_ffmpeg_delayed.c"
+        ]
+      },
+      "private": {
+        "deps": ["cmeta_provider", "cmeta_plugin_abi", "cnet", "turbo_media_streamgraph", "vcpkg_ffmpeg"],
+        "includeDirs": ["../../../streamgraph/tests/installed_salts", "../../../streamgraph/adapters/ffmpeg/include"],
+        "flags": ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function"],
+        "defines": {"TM_TEST_DSO_GENERATION": "102", "TM_TEST_FFMPEG_DSO": "1", "SHARED_CXX": null}
+      }
+    },
+    "turbo_media_test_rtsp_deferred_check_cleanup": {
+      "when": {"os": "linux"},
+      "kind": "header_only",
+      "runtimeDeps": ["turbo_media_test_rtsp", "tm_rtsp_component_provider_101", "tm_rtsp_component_provider_102"],
+      "test": {
+        "program": "${artifact:turbo_media_test_rtsp}",
+        "environment": [
+          "TM_RTSP_TEST_DSO_101=$builddir/lib/libtm_rtsp_component_provider_101.so",
+          "TM_RTSP_TEST_DSO_102=$builddir/lib/libtm_rtsp_component_provider_102.so",
+          "TM_RTSP_INJECT_DEFERRED_CHECK=1"
+        ],
+        "timeout": 180
+      }
     }
   }
 }

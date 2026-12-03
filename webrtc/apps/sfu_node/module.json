@@ -2,6 +2,7 @@
   "include": ["tests/module.json"],
   "targets": {
     "sfu_node": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": ["src/main.c", "src/config.c", "src/http_api.c", "src/server.c"]
@@ -16,9 +17,9 @@
           "turbo_media_tenant_quota",
           "turbo_media_tenant_quota_wire",
           "salts_crypto",
-          "salts_core",
-          "salts_jsonparser",
-          "salts_tomlparser",
+          "salts",
+          "json_parser",
+          "toml_parser",
           "turbo_media_sdp",
           "turbo_media_rtp"
         ],

@@ -1,7 +1,7 @@
 # Codec Sources
 
 `TurboMedia::Codec` 始终构建注册表、G.711、Opus、VP8/VP9、H.264 和 H.265 实现。
-对应的 libopus、libvpx、OpenH264、x265 与 libde265 都是配置期必需依赖；缺失时 CMake
+对应的 libopus、libvpx、OpenH264、x265 与 libde265 都是配置期必需依赖；缺失时构建
 直接失败，不会跳过源文件或选择回退实现。
 
 ## 嵌入式 SDK
@@ -10,21 +10,15 @@
 视频包含 VP8、VP9、H.264 和 H.265，依赖 libvpx、OpenH264、x265 和 libde265。
 
 ```powershell
-cmake --install <build-dir> --config Release --prefix <audio-sdk> --component AudioCodec
-cmake --install <build-dir> --config Release --prefix <video-sdk> --component VideoCodec
+slate install --preset release --target turbo_media_audio_codec --components runtime,dev --prefix out/audio-sdk
+slate install --preset release --target turbo_media_video_codec --components runtime,dev --prefix out/video-sdk
 ```
 
-消费方的 `CMAKE_PREFIX_PATH` 包含 SDK 和同一工具链的依赖前缀。音频应用包含
-`turbo_audio_codec.h`。视频应用使用 `VideoCodec` 和 `turbo_video_codec.h`，并启用 C++
-工具链以便链接 x265 等 C++ 实现。
+消费工程通过 `libraries` 导入所需组件的 `share/slate/<target>/pkg.json`，在应用目标的
+`private.deps` 中使用组件名。音频应用包含 `turbo_audio_codec.h`，视频应用包含
+`turbo_video_codec.h`，链接 x265 需要 C++ 工具链。见 [独立消费示例](tests/codec_package_consumer/slate.json)。
 
-```cmake
-find_package(TurboMedia CONFIG REQUIRED COMPONENTS AudioCodec)
-target_link_libraries(my_app PRIVATE TurboMedia::AudioCodec)
-```
-
-同时使用音视频时，将两个组件安装到同一 SDK 前缀，在 `find_package` 中列出两个组件，
-并链接两个 target。各自的 `create_encoder` / `create_decoder` 返回由调用方拥有的句柄。
+各自的 `create_encoder` / `create_decoder` 返回由调用方拥有的句柄。
 调用 `encode` / `decode` 时，`output_len` 输入缓冲区容量，成功后返回写入的字节数。
 最终通过各自的 `destroy` 释放句柄。两个组件根据名字选择各自的内置 codec。
 
@@ -33,8 +27,7 @@ target_link_libraries(my_app PRIVATE TurboMedia::AudioCodec)
 原先链接 `CodecStatic` 的应用按所需的媒体类型改用新的 target 和对应的 C 接口。
 
 FFmpeg player 同样进入默认构建，并要求 FFmpeg 的 avformat、avcodec、avutil、
-swresample 和 swscale。依赖安装前缀只通过 `CMakeUserPresets.json` 的
-`CMAKE_PREFIX_PATH`/package root 提供。
+swresample 和 swscale。Slate 从 `VCPKG_INSTALLED_DIR` 选择目标平台的依赖。
 
 `ffmpeg_probe` 可在不打开音频设备的情况下解码媒体文件：
 

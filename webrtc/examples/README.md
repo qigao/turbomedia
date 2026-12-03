@@ -225,18 +225,18 @@ Manual browser-send notes:
 Examples are built automatically with the project:
 
 ```bash
-cmake --build build --target dc_simple_echo
-cmake --build build --target dc_file_transfer
-cmake --build build --target dc_benchmark
-cmake --build build --target rtc_live_audio
-cmake --build build --target rtc_signaled_peer
-cmake --build build --target browser_interop
-cmake --build build --target browser_media_interop
+slate build --preset release --build-dir build --target dc_simple_echo
+slate build --preset release --build-dir build --target dc_file_transfer
+slate build --preset release --build-dir build --target dc_benchmark
+slate build --preset release --build-dir build --target rtc_live_audio
+slate build --preset release --build-dir build --target rtc_signaled_peer
+slate build --preset release --build-dir build --target browser_interop
+slate build --preset release --build-dir build --target browser_media_interop
 ```
 
 Or build all examples:
 ```bash
-cmake --build build
+slate build --preset release --build-dir build
 ```
 
 ---

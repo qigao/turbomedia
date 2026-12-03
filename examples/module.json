@@ -6,7 +6,7 @@
         "files": ["capture_save_image.c"]
       },
       "private": {
-        "deps": ["salts_media"]
+        "deps": ["media"]
       }
     },
     "codec_g711_smoke": {
@@ -30,12 +30,13 @@
       }
     },
     "turbo_pipeline_run": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": ["pipeline_run.c"]
       },
       "private": {
-        "deps": ["turbo_media_pipeline", "salts_core"],
+        "deps": ["turbo_media_pipeline", "salts"],
         "includeDirs": ["../media/codec/include", "../streaming/pipeline/include"]
       }
     }

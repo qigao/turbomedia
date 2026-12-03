@@ -1,0 +1,63 @@
+{
+  "targets": {
+    "tm_installed_codec_audio": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "codec_smoke.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "turbo_media_audio_codec"
+        ],
+        "defines": {
+          "TEST_AudioCodec": "1"
+        }
+      },
+      "test": {
+        "name": "installed_codec_audio"
+      }
+    },
+    "tm_installed_codec_video": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "codec_smoke.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "turbo_media_video_codec"
+        ],
+        "defines": {
+          "TEST_VideoCodec": "1"
+        }
+      },
+      "test": {
+        "name": "installed_codec_video"
+      }
+    },
+    "tm_installed_codec_both": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "codec_smoke.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "turbo_media_audio_codec",
+          "turbo_media_video_codec"
+        ],
+        "defines": {
+          "TEST_AudioCodec": "1",
+          "TEST_VideoCodec": "1"
+        }
+      },
+      "test": {
+        "name": "installed_codec_both"
+      }
+    }
+  }
+}

@@ -6,7 +6,7 @@
         "files": ["test_client_processing.c"]
       },
       "private": {
-        "deps": ["salts_tinytest", "turbo_media_client_processing", "vcpkg_ffmpeg"],
+        "deps": ["tinytest", "turbo_media_client_processing", "vcpkg_ffmpeg"],
         "includeDirs": ["../../codec/include", "../include"]
       },
       "test": {}

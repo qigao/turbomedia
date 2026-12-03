@@ -166,11 +166,10 @@ SFU dependencies and does not silently fall back to logging media.
 ## Build and focused verification
 
 ```powershell
-cmake --preset win-dev-user
-cmake --build --preset win-dev-user --target test_ivr_worker
-cmake --build --preset win-dev-user --target test_ivr_room_bridge
-cmake --build --preset win-dev-user --target ivr_worker room_service
-ctest --preset win-dev-user -R "test_ivr_worker|test_ivr_room_bridge|test_ivr_control" --output-on-failure
+slate build --preset debug-tests --target test_ivr_worker
+slate build --preset debug-tests --target test_ivr_room_bridge
+slate build --preset debug --targets ivr_worker room_service
+slate test --preset debug-tests --filter test_ivr_
 ```
 
 ## Production provider boundary

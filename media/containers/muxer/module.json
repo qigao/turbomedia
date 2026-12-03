@@ -29,7 +29,7 @@
         }
       },
       "private": {
-        "deps": ["salts_core", "cmeta_cstl", "vcpkg_ffmpeg", "turbo_media_common_objects"],
+        "deps": ["salts", "cmeta_cstl", "vcpkg_ffmpeg", "turbo_media_common_objects"],
         "includeDirs": [
           "flv",
           "mov",

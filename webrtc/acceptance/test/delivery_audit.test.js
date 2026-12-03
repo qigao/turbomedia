@@ -92,32 +92,27 @@ test('diagnostic and release example manifests are schema-valid placeholder-only
     ['ipv4', 'ipv6']);
 });
 
-test('native release CMake graph remains independent of the Node acceptance package', async () => {
-  const repositoryRoot = path.resolve(acceptanceRoot, '..', '..');
-  const cmakeFiles = [
-    path.join(repositoryRoot, 'CMakeLists.txt'),
-    path.join(repositoryRoot, 'webrtc', 'CMakeLists.txt'),
-  ];
-  const forbidden = [
-    /webrtc[\\/]acceptance/,
-    /add_subdirectory\s*\(\s*acceptance\b/i,
-    /node_modules/i,
-    /package\.json/i,
-    /\bnpm\b/i,
-  ];
-  for (const fileName of cmakeFiles) {
-    const text = await fs.promises.readFile(fileName, 'utf8');
-    for (const pattern of forbidden) {
-      assert.equal(pattern.test(text), false,
-        `Node acceptance leaked into native CMake graph: ${path.relative(repositoryRoot, fileName)}`);
+test('native Slate graph remains independent of the Node acceptance package', async () => {
+  const root = path.resolve(acceptanceRoot, '..', '..');
+  const visited = new Set();
+  async function visit(file) {
+    if (visited.has(file)) return;
+    visited.add(file);
+    const text = await fs.promises.readFile(file, 'utf8');
+    assert.doesNotMatch(text, /webrtc[\\/]acceptance|package\.json|\bnpm\b/i, file);
+    const manifest = JSON.parse(text);
+    const dir = path.dirname(file);
+    for (const entry of [...(manifest.include || []), ...(manifest.moduleFiles || [])]) {
+      await visit(path.resolve(dir, entry));
     }
+    for (const module of manifest.modules || []) {
+      await visit(path.resolve(dir, module, 'module.json'));
+    }
+    return manifest;
   }
-
-  const buildPresets = JSON.parse(await fs.promises.readFile(
-    path.join(repositoryRoot, 'presets', 'BuildPresets.json'), 'utf8'));
-  const linuxRelease = buildPresets.buildPresets.find((entry) => entry.name === 'build-default-linux');
-  assert.ok(linuxRelease);
-  assert.equal(linuxRelease.configurePreset, 'release-linux-ninja');
+  const project = await visit(path.join(root, 'slate.json'));
+  assert.equal(project.defaultPreset, 'release');
+  assert.ok(visited.has(path.join(root, 'webrtc', 'module.json')));
 });
 
 test('shipping acceptance sources schemas examples and docs contain no credential-like literals', async () => {

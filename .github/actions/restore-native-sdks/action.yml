@@ -41,4 +41,4 @@ runs:
           rtsp) set -- --rtsp-qualification ;;
           *) echo "Unsupported native SDK scope: $SDK_SCOPE" >&2; exit 2 ;;
         esac
-        python cmake/ci/restore-split-sdks.py "$SDK_PROFILE" "$SDK_TRIPLET" "$@"
+        python ci/restore-split-sdks.py "$SDK_PROFILE" "$SDK_TRIPLET" "$@"

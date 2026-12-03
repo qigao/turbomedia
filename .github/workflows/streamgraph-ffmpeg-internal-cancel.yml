@@ -66,49 +66,32 @@ jobs:
       - uses: ./.github/actions/build-instrumented-ffmpeg
         with:
           compiler: gcc
-      - name: Compile and repeat the real in-function cancellation gate
+      - name: Qualify cancellation inside the pinned FFmpeg decoder
         shell: bash
+        env:
+          TURBOMEDIA_QUALIFICATION: ${{ github.workspace }}/slates/qualification/in-send.json
         run: |
           set -euo pipefail
-          export PKG_CONFIG_PATH="$TM_FF_INSTRUMENTED_PREFIX/lib/pkgconfig"
           export LD_LIBRARY_PATH="$TM_FF_INSTRUMENTED_PREFIX/lib:${LD_LIBRARY_PATH:-}"
-          pkg-config --modversion libavcodec libavutil
-          test "$(pkg-config --variable=prefix libavcodec)" = "$TM_FF_INSTRUMENTED_PREFIX"
-          cmake -S streamgraph -B "$RUNNER_TEMP/sg-ffmpeg-instrumented" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DBUILD_TESTING=ON \
-            -DTM_STREAMGRAPH_ENABLE_FFMPEG_PROVIDER=ON \
-            -DTM_STREAMGRAPH_FFMPEG_INSTRUMENTED_CONFORMANCE=ON
-          cmake --build "$RUNNER_TEMP/sg-ffmpeg-instrumented" \
-            --target streamgraph_ffmpeg_instrumented_cancel_test
-          binary="$RUNNER_TEMP/sg-ffmpeg-instrumented/streamgraph_ffmpeg_instrumented_cancel_test"
-          ldd "$binary" | tee "$RUNNER_TEMP/instrumented-linked.txt"
+          build_dir="$RUNNER_TEMP/sg-ffmpeg-instrumented"
+          slate build --root slates/qualification --preset instrumented-debug --build-dir "$build_dir" --target streamgraph_ffmpeg_instrumented_cancel_test
+          ldd "$build_dir/bin/streamgraph_ffmpeg_instrumented_cancel_test" | tee "$RUNNER_TEMP/instrumented-linked.txt"
           grep -F "$TM_FF_INSTRUMENTED_PREFIX/lib/libavcodec.so" "$RUNNER_TEMP/instrumented-linked.txt"
-          ctest --test-dir "$RUNNER_TEMP/sg-ffmpeg-instrumented" \
-            -R '^streamgraph_ffmpeg_instrumented_cancel$' \
-            --repeat until-fail:10 --no-tests=error --output-on-failure --timeout 60
-          echo "10/10 in-libavcodec cancellation gate runs, pinned FFmpeg 6.1.1" >> "$GITHUB_STEP_SUMMARY"
-
+          for run in {1..10}; do
+            slate test --root slates/qualification --preset instrumented-debug --build-dir "$build_dir" --target streamgraph_ffmpeg_instrumented_cancel_test
+          done
       - uses: ./.github/actions/restore-native-sdks
         with:
           profile: linux-clang-x64
           triplet: x64-linux
           scope: ace-codec
-      - name: Qualify current native CMeta DSO lease while inside libavcodec
+      - name: Qualify native CMeta and ACE decoder lifetimes
         shell: bash
+        env:
+          TURBOMEDIA_QUALIFICATION: ${{ github.workspace }}/slates/qualification/codec.json
         run: |
           set -euo pipefail
-          export PKG_CONFIG_PATH="$TM_FF_INSTRUMENTED_PREFIX/lib/pkgconfig"
           export LD_LIBRARY_PATH="$TM_FF_INSTRUMENTED_PREFIX/lib:${LD_LIBRARY_PATH:-}"
-          cmake -S streamgraph -B "$RUNNER_TEMP/sg-cmeta-instrumented" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-            -DTM_STREAMGRAPH_ENABLE_FFMPEG_PROVIDER=ON \
-            -DTM_STREAMGRAPH_FFMPEG_INSTRUMENTED_CONFORMANCE=ON \
-            -DTM_STREAMGRAPH_ENABLE_CMETA_PLUGIN_TEST=ON \
-            -DTM_STREAMGRAPH_ENABLE_ACE_CODEC_TEST=ON
-          cmake --build "$RUNNER_TEMP/sg-cmeta-instrumented" --target streamgraph_cmeta_plugin_test streamgraph_ace_component_plugin_test streamgraph_ace_delayed_component_plugin_test
-          ctest --test-dir "$RUNNER_TEMP/sg-cmeta-instrumented" \
-            -R '^(streamgraph_cmeta_plugin_lifetime|streamgraph_ace_component_plugin|streamgraph_ace_delayed_component_plugin)$' --repeat until-fail:10 \
-            --no-tests=error --output-on-failure --timeout 90
-          echo "10/10 each: current CMeta Plugin and native ACE/CNet MJPEG + MPEG-2 in-libavcodec cancellation runs" >> "$GITHUB_STEP_SUMMARY"
+          for run in {1..10}; do
+            slate test --root slates/qualification --preset instrumented-debug --build-dir "$RUNNER_TEMP/sg-cmeta-instrumented" --targets streamgraph_cmeta_plugin_test streamgraph_ace_component_plugin_test streamgraph_ace_delayed_component_plugin_test
+          done

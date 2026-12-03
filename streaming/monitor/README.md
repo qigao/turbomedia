@@ -39,12 +39,12 @@
 
 ## 验证
 
-运行以下 CTest。测试使用本仓库的 RTSP 服务端和四个本地发布者，暂停其中一个，
+运行以下测试。测试使用本仓库的 RTSP 服务端和四个本地发布者，暂停其中一个，
 验证其它三个仍更新预览，确认断流告警，下载并解码故障前录像，再验证同一告警的恢复。
 本机需有 Python 3.8 或更高版本以运行端到端测试。
 
 ```powershell
-ctest --test-dir <build> -R '^turbo_monitor_console_e2e$' --output-on-failure
+slate test --preset tests --filter turbo_monitor_console_e2e
 ```
 
 [综合监控台设计](../../docs/design/monitoring-console-zh.md)

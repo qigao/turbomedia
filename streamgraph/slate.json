@@ -1,0 +1,57 @@
+{
+  "version": "0.1.0",
+  "env": [
+    "MEDIA_SLATE_ROOT", "LLVM_MINGW_ROOT"
+  ],
+  "modules": [
+    "."
+  ],
+  "moduleFiles": [
+    "adapters/ffmpeg/module.json",
+    "adapters/ffmpeg/system-ffmpeg.json"
+  ],
+  "defaultPreset": "native-ci",
+  "presets": {
+    "native-ci": {
+      "config": "debug",
+      "tests": true,
+      "cStd": "c11",
+      "cxxStd": "c++17",
+      "options": {"optimization": "none", "debugInfo": "full"}
+    },
+    "asan-ubsan": {
+      "inherits": "native-ci",
+      "flags": ["-fno-omit-frame-pointer"],
+      "options": {"sanitizers": "address,undefined"}
+    },
+    "ffmpeg-native": {"inherits": "native-ci", "config": "ffmpeg"},
+    "ffmpeg-asan-ubsan": {"inherits": "asan-ubsan", "config": "ffmpeg"},
+    "ffmpeg-tsan": {"inherits": "tsan", "config": "ffmpeg"},
+    "tsan": {"inherits": "native-ci", "flags": ["-fno-omit-frame-pointer"], "options": {"sanitizers": "thread"}}
+  },
+  "platforms": {
+    "windows-x64": {"os": "windows", "arch": "x64", "toolchains": [{"id": "llvm-mingw-x64"}]},
+    "linux-x64": {"os": "linux", "arch": "x64", "toolchains": [{"id": "linux-clang"}, {"id": "gcc"}]},
+    "macos-arm64": {"os": "macos", "arch": "arm64", "toolchains": [{"id": "apple-clang"}]},
+    "macos-x64": {"os": "macos", "arch": "x64", "toolchains": [{"id": "apple-clang"}]}
+  },
+  "toolchains": {
+    "llvm-mingw-x64": {
+      "driver": "llvm-mingw",
+      "hostOs": "windows",
+      "triple": "x86_64-w64-mingw32",
+      "cc": "${envPath:LLVM_MINGW_ROOT}/bin/x86_64-w64-mingw32-clang.exe",
+      "cxx": "${envPath:LLVM_MINGW_ROOT}/bin/x86_64-w64-mingw32-clang++.exe",
+      "ld": "${envPath:LLVM_MINGW_ROOT}/bin/x86_64-w64-mingw32-clang++.exe",
+      "ar": "${envPath:LLVM_MINGW_ROOT}/bin/llvm-ar.exe",
+      "runtimeBins": [
+        "${envPath:LLVM_MINGW_ROOT}/x86_64-w64-mingw32/bin/libc++.dll",
+        "${envPath:LLVM_MINGW_ROOT}/x86_64-w64-mingw32/bin/libunwind.dll",
+        "${envPath:LLVM_MINGW_ROOT}/x86_64-w64-mingw32/bin/libwinpthread-1.dll"
+      ]
+    },
+    "linux-clang": {"driver": "clang", "hostOs": "linux", "cc": "clang", "cxx": "clang++", "ld": "clang++", "ar": "llvm-ar"},
+    "gcc": {"driver": "gcc", "hostOs": "linux", "cc": "gcc", "cxx": "g++", "ld": "g++", "ar": "gcc-ar"},
+    "apple-clang": {"driver": "clang", "hostOs": "macos", "cc": "clang", "cxx": "clang++", "ld": "clang++", "ar": "ar"}
+  }
+}

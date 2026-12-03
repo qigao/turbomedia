@@ -1,0 +1,100 @@
+{
+  "version": "0.1.0",
+  "env": [
+    "LLVM_MINGW_ROOT",
+    "TURBOMEDIA_QUALIFICATION",
+    "SALTS_BASE_ROOT",
+    "CMETA_ROOT",
+    "SALTS_CNET_ROOT",
+    "CHTTP_ROOT",
+    "SALTS_UTILS_ROOT",
+    "RE2C_ROOT",
+    "LEMON_ROOT",
+    "TM_FF_INSTRUMENTED_PREFIX",
+    "TM_NATIVE_IO_KERNEL_SOURCE_ROOT"
+  ],
+  "defaultPreset": "release",
+  "presets": {
+    "debug": {
+      "config": "debug",
+      "tests": true,
+      "cStd": "gnu11",
+      "cxxStd": "c++17",
+      "options": {"optimization": "none", "debugInfo": "full"}
+    },
+    "release": {
+      "config": "release",
+      "tests": true,
+      "cStd": "gnu11",
+      "cxxStd": "c++17",
+      "options": {"optimization": "speed"},
+      "defines": {"NDEBUG": null}
+    },
+    "asan-ubsan": {
+      "inherits": "debug",
+      "flags": ["-fno-omit-frame-pointer"],
+      "options": {"optimization": "speed", "sanitizers": "address,undefined"}
+    },
+    "tsan": {
+      "inherits": "debug",
+      "flags": ["-fno-omit-frame-pointer"],
+      "options": {"optimization": "speed", "sanitizers": "thread"}
+    },
+    "instrumented-release": {"inherits": "release", "config": "instrumented"},
+    "instrumented-tsan": {"inherits": "tsan", "config": "instrumented"},
+    "instrumented-asan-ubsan": {"inherits": "asan-ubsan", "config": "instrumented"},
+    "instrumented-debug": {"inherits": "debug", "config": "instrumented"}
+  },
+  "platforms": {
+    "windows-x64": {"os": "windows", "arch": "x64", "toolchains": [{"id": "llvm-mingw-x64"}]},
+    "linux-x64": {"os": "linux", "arch": "x64", "toolchains": [{"id": "linux-clang"}, {"id": "gcc"}]},
+    "macos-arm64": {"os": "macos", "arch": "arm64", "toolchains": [{"id": "apple-clang"}]},
+    "macos-x64": {"os": "macos", "arch": "x64", "toolchains": [{"id": "apple-clang"}]},
+    "windows-arm64": {"os": "windows", "arch": "arm64", "toolchains": [{"id": "llvm-mingw-arm64"}]},
+    "linux-arm64": {"os": "linux", "arch": "arm64", "toolchains": [{"id": "linux-clang"}]}
+  },
+  "toolchains": {
+    "llvm-mingw-x64": {
+      "driver": "llvm-mingw",
+      "hostOs": "windows",
+      "triple": "x86_64-w64-mingw32",
+      "cc": "${envPath:LLVM_MINGW_ROOT}/bin/x86_64-w64-mingw32-clang.exe",
+      "cxx": "${envPath:LLVM_MINGW_ROOT}/bin/x86_64-w64-mingw32-clang++.exe",
+      "ld": "${envPath:LLVM_MINGW_ROOT}/bin/x86_64-w64-mingw32-clang++.exe",
+      "ar": "${envPath:LLVM_MINGW_ROOT}/bin/llvm-ar.exe",
+      "runtimeBins": [
+        "${envPath:SALTS_BASE_ROOT}/bin/libc++.dll",
+        "${envPath:SALTS_BASE_ROOT}/bin/libunwind.dll",
+        "${envPath:LLVM_MINGW_ROOT}/x86_64-w64-mingw32/bin/libwinpthread-1.dll"
+      ]
+    },
+    "linux-clang": {"driver": "clang", "hostOs": "linux", "cc": "clang", "cxx": "clang++", "ld": "clang++", "ar": "llvm-ar"},
+    "gcc": {"driver": "gcc", "hostOs": "linux", "cc": "gcc", "cxx": "g++", "ld": "g++", "ar": "gcc-ar"},
+    "apple-clang": {"driver": "clang", "hostOs": "macos", "cc": "clang", "cxx": "clang++", "ld": "clang++", "ar": "ar"},
+    "llvm-mingw-arm64": {
+      "driver": "llvm-mingw",
+      "hostOs": "windows",
+      "triple": "aarch64-w64-mingw32",
+      "cc": "${envPath:LLVM_MINGW_ROOT}/bin/aarch64-w64-mingw32-clang.exe",
+      "cxx": "${envPath:LLVM_MINGW_ROOT}/bin/aarch64-w64-mingw32-clang++.exe",
+      "ld": "${envPath:LLVM_MINGW_ROOT}/bin/aarch64-w64-mingw32-clang++.exe",
+      "ar": "${envPath:LLVM_MINGW_ROOT}/bin/llvm-ar.exe",
+      "runtimeBins": [
+        "${envPath:SALTS_BASE_ROOT}/bin/libc++.dll",
+        "${envPath:SALTS_BASE_ROOT}/bin/libunwind.dll",
+        "${envPath:LLVM_MINGW_ROOT}/aarch64-w64-mingw32/bin/libwinpthread-1.dll"
+      ]
+    }
+  },
+  "libraries": [
+    "../platform-threads.json",
+    "${envPath:TURBOMEDIA_QUALIFICATION}"
+  ],
+  "tools": {
+    "re2c": {"program": "${envPath:RE2C_ROOT}/bin/re2c${host:exe}"},
+    "lemon": {
+      "program": "${envPath:LEMON_ROOT}/bin/lemon${host:exe}",
+      "args": ["-q", "-T${envPath:LEMON_ROOT}/share/lemon/lempar.c"]
+    }
+  }
+}

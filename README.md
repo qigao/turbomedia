@@ -8,41 +8,47 @@ FFmpeg 图式流水线以及 WebRTC/RTC 媒体处理。项目默认 fail fast：
 
 | 模块 | 已实现能力 | 主要目标 |
 | --- | --- | --- |
-| Codec | H.264、H.265、VP8、VP9、Opus、G.711 μ-law/A-law | `TurboMedia::Codec` |
-| Muxer/Demuxer | FLV、MP4/fMP4、MKV/WebM、MPEG-TS/PS | `TurboMedia::Muxer`、`TurboMedia::Demuxer` |
-| SIP | 事务和对话、账户注册、语音通话、MESSAGE | `TurboMedia::SIP`、`TurboMedia::SIPClient` |
-| Media Runtime | 媒体源、轨道、订阅和桌面服务器运行时 | `TurboMedia::MediaRuntime` |
-| RTSP | 协议解析、客户端和服务端会话 | `TurboMedia::RTSP`、`TurboMedia::ServerRTSP` |
-| Streamer | HLS、DASH、RTMP、HTTP-FLV | `TurboMedia::Streamer` |
-| Pipeline | YAML 图校验、FFmpeg File/HLS/RTSP 输入、转封装/转码/filter、Runtime/RTP relay 与转码 | `TurboMedia::Pipeline` |
-| Playback/Capture | FFmpeg 解码与 SaltsBase 设备适配 | `TurboMedia::Player`、`Salts::Media` |
-| WebRTC/RTC | SDP、DataChannel、ICE、信令、RTP/RTCP、SRTP、jitter、NACK、TWCC、simulcast | `TurboMedia::WebRTC`、`TurboMedia::RTC` |
+| Codec | H.264、H.265、VP8、VP9、Opus、G.711 μ-law/A-law | `turbo_media_codec` |
+| Muxer/Demuxer | FLV、MP4/fMP4、MKV/WebM、MPEG-TS/PS | `turbo_media_muxer`、`turbo_media_demuxer` |
+| SIP | 事务和对话、账户注册、语音通话、MESSAGE | `turbo_media_sip`、`turbo_media_sip_client` |
+| Media Runtime | 媒体源、轨道、订阅和桌面服务器运行时 | `turbo_media_runtime` |
+| RTSP | 协议解析、客户端和服务端会话 | `turbo_media_rtsp`、`turbo_media_server_rtsp` |
+| Streamer | HLS、DASH、RTMP、HTTP-FLV | `turbo_media_streamer` |
+| Pipeline | YAML 图校验、FFmpeg File/HLS/RTSP 输入、转封装/转码/filter、Runtime/RTP relay 与转码 | `turbo_media_pipeline` |
+| Playback/Capture | FFmpeg 解码与 SaltsBase 设备适配 | `turbo_media_player`、`Salts::Media` |
+| WebRTC/RTC | SDP、DataChannel、ICE、信令、RTP/RTCP、SRTP、jitter、NACK、TWCC、simulcast | `turbo_media_webrtc`、`turbo_media_rtc` |
 
 `media/containers/common/codec_helpers` 继续服务原有 muxer、demuxer 和 streamer 的码流转换；
-一般文件或网络源之间的格式、编解码与传输转换由 `TurboMedia::Pipeline`
+一般文件或网络源之间的格式、编解码与传输转换由 `turbo_media_pipeline`
 通过 FFmpeg 图执行，两套状态不会混在同一处理分支。
 
 源码按协议和共享能力组织：
 
 | 目录 | 职责 |
 | --- | --- |
-| [sip/](sip/CMakeLists.txt) | SIP 信令、客户端、SDP、RTP/RTCP、RTP ICE 和 SDK 消费示例 |
-| [streaming/](streaming/CMakeLists.txt) | RTSP、HLS、DASH、RTMP、HTTP-FLV 和 FFmpeg 流媒体管道 |
-| [webrtc/](webrtc/CMakeLists.txt) | WebRTC/RTC、DataChannel、信令和实时通信应用 |
-| [streaming/transport/](streaming/transport/CMakeLists.txt) | 流媒体 CNet/HTTP 传输与 RTSP、DataChannel 共用的 CNet 发送适配 |
+| [sip/](sip/module.json) | SIP 信令、客户端、SDP、RTP/RTCP、RTP ICE 和 SDK 消费示例 |
+| [streaming/](streaming/module.json) | RTSP、HLS、DASH、RTMP、HTTP-FLV 和 FFmpeg 流媒体管道 |
+| [webrtc/](webrtc/module.json) | WebRTC/RTC、DataChannel、信令和实时通信应用 |
+| [streaming/transport/](streaming/transport/module.json) | 流媒体 CNet/HTTP 传输与 RTSP、DataChannel 共用的 CNet 发送适配 |
 | [media/](media/README.md) | 共享编解码、封装、播放、设备适配和媒体服务运行时 |
 
 ## 构建
 
 ### Slate 和 Ninja
 
-Windows x64 LLVM-MinGW 使用根目录的 `slate.json`，需要支持在 `module.json` 中声明
-`modules` 的 Slate。将拆分 SDK、TurboMedia 的 vcpkg 安装根和宿主工具路径填入 `.env`。
+Windows LLVM-MinGW 使用 Slate 0.1.26 和 Ninja。将拆分 SDK、TurboMedia 的 vcpkg 安装根和宿主工具路径填入 `.env`。
 `VCPKG_INSTALLED_DIR` 的下一层应为
 `qigao-x64-windows-llvm-mingw`。`RE2C_ROOT` 和 `LEMON_ROOT` 指向各自宿主包的
 `tools/windows-x64` 目录。IVR schema 使用 `SALTS_UTILS_ROOT` 中的 `salts-idlc` 生成。
-`cmake` 命令用于启动 `salts-idlc` 和运行部分测试断言。
+进程输出断言和监控台端到端测试需要 Python 3。
 [Slate 配置](slate.json) · [环境变量示例](.env.example)
+
+先将 `VCPKG_INSTALLED_DIR` 和 `LLVM_MINGW_ROOT` 设置为当前 PowerShell 环境变量，并将 `pkgconf` 加入 PATH。下列命令让 Slate 从目标 triplet 的 port 清单和 pkg-config 元数据导出媒体 SDK。导出包沿用媒体发布合集的版本号，单个 port 的版本见同一发布包的 vcpkg 安装清单。可将输出路径保存为项目 `.env` 的 `MEDIA_SLATE_ROOT`。切换架构或使用 debug 端口时，请使用对应的 `--platform`、`--preset` 和独立安装目录。
+
+```powershell
+$env:MEDIA_SLATE_ROOT = Join-Path $PWD out/media-slate-sdk
+slate install --root slates --preset release --components runtime,dev --prefix $env:MEDIA_SLATE_ROOT
+```
 
 ```powershell
 slate doctor --preset release
@@ -57,9 +63,9 @@ slate install --preset release --components runtime,dev --prefix out/slate-stage
 
 Slate 可构建 StreamGraph、媒体、SIP、流媒体、WebRTC 和桌面应用。普通测试使用
 `tests` 或 `debug-tests`，性能测试使用 `benchmark`。Slate 安装目录包含本机产物、
-运行时依赖、公开头文件和服务配置示例。跨平台 SDK 组件和 `find_package` 元数据由 CMake 提供。
+运行时依赖、公开头文件和服务配置示例。下游通过 `share/slate/<target>/pkg.json` 导入 SDK。Linux 如需额外导出 StreamGraph FFmpeg 适配器，安装时选择 `--preset ffmpeg-sdk`。Windows 的 SIP 客户端包名为 `turbo_media_sip_client`，其他平台的静态包名为 `turbo_media_sip_client_static`。
 
-### CMake
+### 其他平台
 
 TurboMedia 只有一套构建图，不要求调用方选择产品 profile。平台决定可用能力：
 
@@ -70,51 +76,39 @@ TurboMedia 只有一套构建图，不要求调用方选择产品 profile。平�
 | macOS | MediaRuntime（媒体源）、设备 I/O、RTC/RTCClient、Player |
 | iOS | MediaRuntime（媒体源）、设备 I/O、RTC/RTCClient、Player、mobile adapter |
 
-Windows 开发构建：
+Slate 在本机选择原生平台，也可以显式指定，例如 `slate build --preset release --platform linux-arm64`。
+Android 使用 `android-arm64` 或 `android-x64`，并将 `NDK_LLVM_ROOT` 指向 NDK 的宿主 LLVM 目录。每个目标架构都需要相匹配的拆分 SDK 与 vcpkg triplet。iOS 还需要 Xcode 和对应架构的 SDK。当前锁定发布仅提供 Android arm64、x64；Android x86 和 iOS 需要另行提供同架构的上游 `pkg.json` 和媒体端口。
 
-```powershell
-cmake --preset win-dev-user
-cmake --build --preset win-dev-user
-ctest --preset win-dev-user --output-on-failure
-```
-
-Linux 使用 `linux-dev-user` / `linux-release-user`。Android 使用对应
-`android-*-win` preset。平台依赖缺失直接 configure 失败，不回退到其他平台、
-后端或源码依赖。
-
-TurboMedia 通过 SaltsBase 的 `Salts::Media` 接入采集和播放。Linux/Windows 额外启用 desktop
-service capability，因此还要求 RulesForge。TurboDB/Orm 不属于当前 TurboMedia
-依赖图；数据库 Driver 不由 RoomService 隐式选择或加载。
+TurboMedia 通过 SaltsBase 的 `Salts::Media` 接入采集和播放。Linux/Windows 额外构建桌面媒体服务。
 
 主要共享依赖包括 FFmpeg（含 `openh264`、`opus`、`xml2` feature）、
 OpenH264、x265、libde265、libvpx、Opus、SaltsBase、SaltsUtils、SaltsCNet、
 CMeta、SaltsNet ICE、Chttp、libSRTP 和 usrsctp。
-JWT 和 RTSP Digest 使用 `Salts::Crypto`。WebRTC 的 DTLS-SRTP 仍使用
-WebRTC 使用 `Salts::Crypto` 协商 RFC 5764 `use_srtp`、验证 SDP 指纹和导出 SRTP 密钥。
+JWT 和 RTSP Digest 使用 `Salts::Crypto`。WebRTC 使用 `Salts::Crypto` 协商 RFC 5764 `use_srtp`、验证 SDP 指纹和导出 SRTP 密钥。
 `SALTS_CNET_ROOT` 必须指向公开 DTLS-SRTP API 的 SaltsCNet SDK。
 
 拆分 SDK 从 `SALTS_BASE_ROOT`、`CMETA_ROOT`、`SALTS_CNET_ROOT`、
 `SALTS_UTILS_ROOT` 和 `CHTTP_ROOT` 加载，版本由 `.env` 选择。
 完整构建还需要 `SALTSNET_ROOT` 提供以同一拆分 SDK 构建的 ICE 目标。
-当前匹配版本为 SaltsBase 0.1.11、CMeta 0.1.12、SaltsUtils 0.1.11、SaltsCNet 0.1.25、
-Chttp 0.1.10 和 SaltsNetUtils 0.1.3，继续使用 vcpkg-cache 0.1.9。
+Windows x64 已验证 SaltsBase 0.1.16、CMeta 0.1.14、SaltsCNet 0.1.28、SaltsUtils 0.1.15 和 CHttp 0.2.1。媒体端口使用 vcpkg-cache 0.1.9。
+SaltsNetUtils 0.1.7 随附 CNet 0.1.25，Windows 上的 `cnet.dll` 与 0.1.28 内容不同。完整构建和依赖 ICE 的测试须等待以上述版本重新构建的 SaltsICE 发布包。当前可以独立构建编解码器及其他无 ICE 依赖的目标。参见 [发布锁](ci/sdk-lock.json) 和 [SaltsNetUtils 0.1.7](https://github.com/qigao/salts-netutils/releases/tag/v0.1.7)。
 `CHTTP_ROOT` 指向带 generation-bound WebSocket abort 的正式 SDK。历史迁移与
 信令配额生命周期见 [SDK 迁移设计](docs/superpowers/specs/2026-09-05-salts-dependency-refactor-design.md#2026-11-21-拆分-sdk-与共享缓存)。
 IVR schema 由 `salts-idlc` 重新生成，当前协议要求 RoomService 与 worker 同步升级。
-Windows 构建应在 `VsDevCmd.bat -arch=x64 -host_arch=x64` 环境执行。
+Windows 使用 `LLVM_MINGW_ROOT` 指定 LLVM-MinGW。
 
 ### Windows LLVM-MinGW 共享依赖
 
 将 [`.env.example`](.env.example) 中的设置及本机安装路径载入构建环境。
 `VCPKG_CACHE_REPOSITORY_ROOT` 指向所选发布版本的 checkout，
 `VCPKG_INSTALLED_DIR` 指向已恢复的 `vcpkg_installed` 目录。
-`RE2C_ROOT` 和 `LEMON_ROOT` 指向 vcpkg-cache 发布的共享宿主工具包，CMake 和 Slate 使用同一 `RE2C_ROOT`，不从 PATH 选择其他 re2c。Lemon 使用同一包中的程序和模板。
+`RE2C_ROOT` 和 `LEMON_ROOT` 指向 vcpkg-cache 发布的共享宿主工具包，Slate 从 `RE2C_ROOT` 加载 re2c。Lemon 使用同一包中的程序和模板。
 `VCPKG_BINARY_SOURCES` 可供多个项目使用同一二进制缓存。
 
 共享发布归档提供通用依赖。完整构建还需要按本仓库的 `vcpkg.json` 安装媒体端口。
 将 `VCPKG_INSTALLED_DIR` 指向 TurboMedia manifest 的安装根，根下应包含目标 triplet。
 vcpkg 通过共享的 `VCPKG_BINARY_SOURCES` 恢复这一安装根所需的包。
-拆分迁移的验证入口为 `cmake --preset llvm-mingw-x64-release-user`。
+可用 `slate doctor --preset release` 核对实际选用的 SDK 路径。
 旧版 SDK 的回归需要使用相应的旧版 TurboMedia checkout 及其 SDK 配置。
 
 Linux 桌面采集由 SaltsBase 的 `Salts::Media` 提供。从源码构建对应 SDK 时需要 `pkg-config`、
@@ -144,7 +138,7 @@ api_version: turbo.media.pipeline/v1
 - [Runtime RTP relay](examples/runtime_rtp_relay.yml)
 - [Runtime RTP transcode](examples/runtime_rtp_transcode.yml)
 
-公开网络示例只用于显式 smoke 测试，不进入默认 CTest，也没有备用 URL。
+公开网络示例只用于显式 smoke 测试，不进入默认测试，也没有备用 URL。
 
 ## WebRTC 信令 TOML
 
@@ -181,14 +175,13 @@ api_version: turbo.media.pipeline/v1
 `SaltsNet::ICE` 和 `Salts::CNet` 作为 RTC 目标的显式私有依赖提供
 candidate gathering、connectivity checks、selected-pair I/O 与关闭排空。
 
-两个进程依赖仓库内 `TurboMedia::RtcApps` 提供的房间/SFU/录制模型层
+两个进程依赖仓库内 `turbo_media_rtc_apps` 提供的房间/SFU/录制模型层
 （`turbo_room_service`、`turbo_sfu_node`、`turbo_recorder` 与底层
 `turbo_sfu`，源码位于 `webrtc/src/{conference,sfu,recording}`），
 不再需要外部 TurboRTCApps SDK 或 `TURBORTC_ROOT`：
 
 ```powershell
-cmake --preset win-dev-user
-cmake --build --preset win-dev-user --target sfu_node room_service
+slate build --preset release --targets sfu_node room_service
 ```
 
 示例配置：
@@ -211,10 +204,11 @@ cmake --build --preset win-dev-user --target sfu_node room_service
 两个进程都支持 `--dry-run`；该模式只完成优先级合并、严格校验和最终配置打印，
 不会创建监听器或后台线程。
 
-应用进入根 CTest 后，配置测试和进程级测试可单独运行：
+应用在根 Slate 工程注册后，配置测试和进程级测试可单独运行：
 
 ```powershell
-ctest --preset win-dev-user -R "sfu_node|room_service" --output-on-failure
+slate test --preset tests --filter sfu_node
+slate test --preset tests --filter room_service
 ```
 
 这些本地测试验证配置、控制 API、房间/SFU 同步、媒体转发与录制，不代表已经
@@ -225,8 +219,7 @@ ctest --preset win-dev-user -R "sfu_node|room_service" --output-on-failure
 最小相关测试可单独运行：
 
 ```powershell
-cmake --build --preset win-dev-user --target turbo_media_test_signaling_config
-ctest --preset win-dev-user -R turbo_media_test_signaling_config --output-on-failure
+slate test --preset tests --filter turbo_media_test_signaling_config
 ```
 
 公网 HLS 兼容性测试默认关闭。显式运行时必须同时提供固定测试根地址：
@@ -234,7 +227,7 @@ ctest --preset win-dev-user -R turbo_media_test_signaling_config --output-on-fai
 ```powershell
 $env:TURBO_MEDIA_RUN_PUBLIC_HLS_TESTS = '1'
 $env:TURBO_MEDIA_PUBLIC_HLS_ROOT = 'https://mtoczko.github.io/hls-test-streams'
-ctest --preset win-dev-user -R turbo_media_test_hls_public --output-on-failure
+slate test --preset tests --filter turbo_media_test_hls_public
 ```
 
 启用公网测试但未提供根地址时会立即失败。
@@ -245,8 +238,8 @@ Windows 构建可将 SFU 媒体节点和转码工具分别安装到独立前缀�
 各自实际使用的 DLL，并将它们与可执行文件放在一起。
 
 ```powershell
-cmake --install <build-dir> --config Release --prefix <sfu-dir> --component SfuNode
-cmake --install <build-dir> --config Release --prefix <transcode-dir> --component MediaTranscode
+slate install --preset release --target sfu_node --components runtime --prefix out/sfu
+slate install --preset release --target turbo_pipeline_run --components runtime --prefix out/transcode
 ```
 
 `SfuNode` 包含 `sfu_node` 和 TOML 配置示例。`MediaTranscode` 包含 `turbo_pipeline_run`，
@@ -255,9 +248,9 @@ cmake --install <build-dir> --config Release --prefix <transcode-dir> --componen
 
 ### SIP 语音组件
 
-`TurboMedia::SIP` 处理 SIP 消息、事务和对话。应用通过 `sip_transport_t`
-接入信令传输。`TurboMedia::RTP` 处理 RTP/RTCP，媒体端点、端口和收发队列由应用自行管理。
-`TurboMedia::SDP` 协商媒体地址和格式，`TurboMedia::AudioCodec` 编解码 PCM。
+`turbo_media_sip` 处理 SIP 消息、事务和对话。应用通过 `sip_transport_t`
+接入信令传输。`turbo_media_rtp` 处理 RTP/RTCP，媒体端点、端口和收发队列由应用自行管理。
+`turbo_media_sdp` 协商媒体地址和格式，`turbo_media_audio_codec` 编解码 PCM。
 设备采集和播放可通过 `Salts::Media` 接入。
 
 应用使用 `<sip-registration.h>` 创建注册对象，并在信令线程中用单调时钟调用
@@ -268,73 +261,52 @@ UDP registrar 改写本地 Contact 时，SDK 用该事务的 `Via received/rport
 `sip_registration_unregister`，继续驱动 poll，直到收到 `SIP_REGISTRATION_INACTIVE`。
 销毁注册对象会停止本地续租，服务端绑定按原期限到期。
 
-将四个组件安装到同一 SDK 前缀。
+将 SDK 安装到同一前缀，然后用独立的 C 和 C++ 应用验证导出的包。
 
 ```powershell
-foreach ($component in 'SIP', 'RTP', 'SDP', 'AudioCodec') {
-  cmake --install <build-dir> --config Release --prefix <sip-sdk> --component $component
-}
+slate install --preset release --components runtime,dev --prefix out/sdk
+$env:TURBOMEDIA_ROOT = (Resolve-Path out/sdk).Path
+slate test --root sip/tests/installed_voice_consumer
 ```
 
-```cmake
-find_package(TurboMedia CONFIG REQUIRED COMPONENTS SIP RTP SDP AudioCodec)
-target_link_libraries(my_app PRIVATE
-  TurboMedia::SIP TurboMedia::RTP TurboMedia::SDP TurboMedia::AudioCodec)
-```
+在消费工程的 `slate.json` 中将各组件的 `pkg.json` 列入 `libraries`，
+然后在应用的 `private.deps` 中列出目标名。见 [消费工程](sip/tests/installed_voice_consumer/slate.json)
+和 [应用目标](sip/tests/installed_voice_consumer/module.json)。
 
 组件消费需要匹配的 SaltsBase、CMeta、Opus 和 SaltsCNet SDK 中的 `Salts::Crypto`。
 应用选用 CNet 作为网络后端时，单独链接 `Salts::CNet`。许可和第三方声明随组件安装至
-`share/TurboMedia`。从旧版升级时，SIP 调用方链接 `TurboMedia::SIP`。RTP 调用方链接
-`TurboMedia::RTP`，包含 `<turbo_rtp_packet.h>` 并使用 `rtp_packet_parse` 和
+`share/TurboMedia`。从旧版升级时，SIP 调用方链接 `turbo_media_sip`。RTP 调用方链接
+`turbo_media_rtp`，包含 `<turbo_rtp_packet.h>` 并使用 `rtp_packet_parse` 和
 `rtp_packet_serialize`。RTP 包结构的 ABI 已变更，升级时需重新编译和链接调用方。
 安装后验证入口见 [`installed_voice_consumer`](sip/tests/installed_voice_consumer)。
 
 #### ICE/STUN/TURN 媒体传输
 
-需要媒体 NAT 穿透时，额外安装并链接 `TurboMedia::RTPICE`。它依赖 `RTP`、`SDP`
+需要媒体 NAT 穿透时，额外安装并链接 `turbo_media_rtp_ice`。它依赖 `RTP`、`SDP`
 和 `salts-netutils` 提供的 `SaltsNet::ICE`。使用 `SALTSNET_ROOT` 选择 SDK，并按该版本的
 发布说明配置配套依赖。SIP 信令仍通过 `sip_transport_t` 单独收发。
 
-```cmake
-find_package(TurboMedia CONFIG REQUIRED COMPONENTS SIP RTP SDP AudioCodec RTPICE)
-target_link_libraries(my_app PRIVATE TurboMedia::SIP TurboMedia::RTP TurboMedia::SDP
-  TurboMedia::AudioCodec TurboMedia::RTPICE)
-```
+在消费工程中额外导入 `share/slate/turbo_media_rtp_ice/pkg.json`，并将 `turbo_media_rtp_ice` 加入应用依赖。
 
 在应用的媒体线程创建 `<turbo_rtp_ice.h>` 传输，使用 `ice_config_t` 配置 STUN/TURN
 和 ICE 角色。先收集候选并写入本地 SDP，通过 SIP 交换 offer/answer，再导入对端媒体段
 并执行连通性检查。连接后，用 `turbo_rtp_ice_send` 发送 RTP/RTCP，用
 `turbo_rtp_ice_poll` 驱动接收和 consent。当前支持 UDP、完整候选交换和协商后的
-`rtcp-mux`。用 `ctest -R '^turbo_media_test_sip_uac_e2e$'` 运行回环测试。
+`rtcp-mux`。用 `slate test --preset tests --filter turbo_media_test_sip_uac_e2e` 运行回环测试。
 为回环 TURN 服务设置 `TURBO_MEDIA_TEST_TURN_PORT` 后，测试仅通过 SDP 交换中继候选，
 并检查选中路径与双向 RTP/RTCP。 [回环测试](sip/tests/test_sip_uac_e2e.c)
 
 #### SIP 客户端 API
 
-`TurboMedia::SIPClient` 是可选的 SIP 语音客户端，入口为 `<turbo_sip_client.h>`。
+`turbo_media_sip_client` 是可选的 SIP 语音客户端，入口为 `<turbo_sip_client.h>`。
 Windows 提供 DLL 和匹配工具链的导入库，其他平台提供静态库。
 它将账户、呼入、拨号、接听、取消、挂断和 MESSAGE 组织成一个客户端实例。
 每个实例持有一个账户和一个当前通话。通话结束后释放句柄即可再次拨号。
 INVITE、BYE 和 MESSAGE 遇到 `401/407` 可用账户凭据自动重试。
 客户端为每个已接纳的分叉应答发送 ACK，保留第一个应答的对话，并对其他对话发送 BYE。
 
-Windows 语音 SDK 在同一个前缀安装以下组件：
-
-```powershell
-foreach ($component in 'SIP', 'SDP', 'SIPClient') {
-  cmake --install <build-dir> --config Release --prefix <sip-sdk> --component $component
-}
-```
-
-`SIPClient` 将 DLL 及运行时依赖装入 `bin/`，导入库装入 `lib/`。应用部署时将
-`bin/` 中的 DLL 放到可执行文件旁。开发时使用匹配的 Salts SDK 和 CMake 导出。
-静态平台另需安装 `RTP` 和 `AudioCodec`。应用直接使用低层 RTP 或 ICE API 时，
-按需安装 `RTP` 或 `RTP` 与 `RTPICE`。
-
-```cmake
-find_package(TurboMedia CONFIG REQUIRED COMPONENTS SIPClient)
-target_link_libraries(my_app PRIVATE TurboMedia::SIPClient)
-```
+Windows 语音客户端通过 `share/slate/turbo_media_sip_client/pkg.json` 导入。
+应用目标依赖 `turbo_media_sip_client`，部署时将 SDK 的运行时 DLL 放在可执行文件旁。
 
 配置中的 `signaling` 管理 SIP 路由和收发，`media` 独立管理 RTP/RTCP 端点和传输。
 应用从同一个 owner 调用 `turbo_sip_client_poll` 和输入接口，传入单调毫秒时钟。

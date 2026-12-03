@@ -1,0 +1,6 @@
+{
+  "targets": {
+    "cnet": {"provider": {"path": "${envPath:SALTS_CNET_ROOT}/share/slate/cnet/pkg.json"}},
+    "salts_crypto": {"provider": {"path": "${envPath:SALTS_CNET_ROOT}/share/slate/salts_crypto/pkg.json"}}
+  }
+}

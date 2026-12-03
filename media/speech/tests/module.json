@@ -6,7 +6,7 @@
         "files": ["test_speech.c"]
       },
       "private": {
-        "deps": ["turbo_media_speech", "salts_tinytest"],
+        "deps": ["turbo_media_speech", "tinytest"],
         "includeDirs": ["../../codec/include", "../include"]
       },
       "test": {}

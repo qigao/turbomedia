@@ -6,7 +6,7 @@
         "files": ["test_recognition.c"]
       },
       "private": {
-        "deps": ["turbo_media_recognition", "salts_tinytest"],
+        "deps": ["turbo_media_recognition", "tinytest"],
         "includeDirs": [
           "../../codec/include",
           "../include",

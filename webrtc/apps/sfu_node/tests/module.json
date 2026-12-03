@@ -1,6 +1,7 @@
 {
   "targets": {
     "test_sfu_node_app": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": ["test_sfu_node_app.c", "../src/config.c", "../src/http_api.c", "../src/server.c"]
@@ -15,13 +16,13 @@
           "turbo_media_tenant_quota",
           "turbo_media_tenant_quota_wire",
           "salts_crypto",
-          "salts_core",
-          "salts_jsonparser",
-          "salts_tomlparser",
+          "salts",
+          "json_parser",
+          "toml_parser",
           "turbo_media_demuxer",
           "turbo_media_http_media_client",
           "chttp_server",
-          "salts_tinytest",
+          "tinytest",
           "turbo_media_sdp",
           "turbo_media_rtp"
         ],
@@ -53,12 +54,13 @@
       }
     },
     "turbo_media_test_sfu_node_config": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": ["test_sfu_node_config.c", "../src/config.c"]
       },
       "private": {
-        "deps": ["turbo_media_auth", "turbo_media_tenant_quota", "salts_tinytest", "salts_core", "salts_tomlparser"],
+        "deps": ["turbo_media_auth", "turbo_media_tenant_quota", "tinytest", "salts", "toml_parser"],
         "includeDirs": ["../include", "../../../src/auth", "../../../src/security"],
         "defines": {
           "SFU_NODE_CONFIG_EXAMPLE_PATH": "\"$root/webrtc/apps/sfu_node/config/sfu_node.toml.example\""
@@ -67,6 +69,7 @@
       "test": {}
     },
     "turbo_media_test_sfu_node_dry_run": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "header_only",
       "runtimeDeps": ["sfu_node"],
       "test": {

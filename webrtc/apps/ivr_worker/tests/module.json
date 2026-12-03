@@ -1,28 +1,31 @@
 {
   "targets": {
     "test_ivr_worker_control": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": ["../test_ivr_worker_control.c", "../ivr_worker_control.c"]
       },
       "private": {
-        "deps": ["salts_tinytest", "salts_core"],
+        "deps": ["tinytest", "salts"],
         "includeDirs": ["..", "../../../tests"]
       },
       "test": {}
     },
     "test_ivr_worker_health": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": ["../test_ivr_worker_health.c", "../ivr_worker_health.c"]
       },
       "private": {
-        "deps": ["salts_tinytest", "salts_core"],
+        "deps": ["tinytest", "salts"],
         "includeDirs": ["..", "../../../tests"]
       },
       "test": {}
     },
     "test_ivr_worker_http": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": [
@@ -33,19 +36,20 @@
         ]
       },
       "private": {
-        "deps": [
+        "deps": ["cmeta_cmeta",
           "turbo_media_http_media_client",
-          "salts_tinytest",
-          "salts_core",
+          "tinytest",
+          "salts",
           "chttp_client",
           "chttp_app",
-          "salts_cnet"
+          "cnet"
         ],
         "includeDirs": ["..", "../../../ivr/src", "../../../tests", "../../../src/http"]
       },
       "test": {}
     },
     "turbo_media_test_ivr_worker_dry_run": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "header_only",
       "runtimeDeps": ["ivr_worker"],
       "test": {
@@ -55,6 +59,7 @@
       }
     },
     "turbo_media_test_ivr_worker_media_input_timeout_max": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "header_only",
       "runtimeDeps": ["ivr_worker"],
       "test": {
@@ -65,16 +70,15 @@
       }
     },
     "turbo_media_test_ivr_worker_rejects_media_input_timeout_over_max": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "header_only",
       "runtimeDeps": ["ivr_worker"],
       "test": {
         "timeout": 30,
-        "tool": "cmake",
+        "tool": "check-process",
         "environment": ["IVR_MEDIA_INPUT_INACTIVITY_TIMEOUT_MS=3600001"],
         "args": [
-          "-DEXPECT_FAILURE=ON",
-          "-P",
-          "$root/cmake/RunSlateCheck.cmake",
+          "--expect-failure",
           "--",
           "${artifact:ivr_worker}",
           "--dry-run"
@@ -82,32 +86,32 @@
       }
     },
     "turbo_media_test_ivr_worker_rejects_active_plaintext": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "header_only",
       "runtimeDeps": ["ivr_worker"],
       "test": {
         "timeout": 30,
-        "tool": "cmake",
+        "tool": "check-process",
         "args": [
-          "-DPROGRAM=$builddir/bin/ivr_worker${host:exe}",
-          "-P",
-          "$root/webrtc/apps/ivr_worker/tests/assert_active_plaintext_rejected.cmake"
+          "--expect-failure",
+          "--require", "active mode requires CHTTP H1 WebSocket mTLS",
+          "--", "${artifact:ivr_worker}", "--router-port", "17731"
         ]
       }
     },
     "turbo_media_test_ivr_worker_log_redaction": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "header_only",
       "runtimeDeps": ["ivr_worker"],
       "test": {
         "timeout": 30,
-        "tool": "cmake",
+        "tool": "check-process",
         "environment": [
           "IVR_OPENAI_BASE_URL=https://user:ivr-log-secret@example.invalid/v1?token=ivr-url-secret",
           "OPENAI_API_KEY=ivr-api-key-secret"
         ],
         "args": [
-          "-DREJECT_OUTPUT=ivr-log-secret|ivr-url-secret|ivr-api-key-secret",
-          "-P",
-          "$root/cmake/RunSlateCheck.cmake",
+          "--reject", "ivr-log-secret|ivr-url-secret|ivr-api-key-secret",
           "--",
           "${artifact:ivr_worker}",
           "--dry-run"

@@ -1,0 +1,76 @@
+{
+  "targets": {
+    "turbo_media_rtsp_nativeio_iocp_dispatch": {
+      "when": {"os": "windows"},
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "rtsp_nativeio_iocp_dispatch.c",
+          "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/src/native_io.c",
+          "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/src/native_io_accept_escrow.c",
+          "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/src/native_io_iocp.c"
+        ]
+      },
+      "private": {
+        "includeDirs": [
+          "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/include",
+          "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/src"
+        ],
+        "defines": {"SALTS_NATIVE_IO_KERNEL_TEST_HOOK": "1", "WIN32_LEAN_AND_MEAN": null, "_WIN32_WINNT": "0x0600"},
+        "deps": ["turbo_media_rtsp", "salts", "coroutine", "platform_threads"],
+        "flags": ["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-fvisibility=hidden"],
+        "libs": ["ws2_32"]
+      },
+      "options": {"cStd": "c11"},
+      "test": {"timeout": 120}
+    },
+    "turbo_media_rtsp_nativeio_kernel_dispatch": {
+      "when": {"os": ["linux", "macos"]},
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "rtsp_nativeio_kernel_dispatch.c",
+          "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/src/native_io.c",
+          "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/src/native_io_accept_escrow.c"
+        ]
+      },
+      "private": {
+        "includeDirs": [
+          "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/include",
+          "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/src"
+        ],
+        "defines": {"SALTS_NATIVE_IO_KERNEL_TEST_HOOK": "1"},
+        "deps": ["turbo_media_rtsp", "salts", "coroutine", "platform_threads"],
+        "flags": ["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-fvisibility=hidden"]
+      },
+      "options": {"cStd": "c11"},
+      "test": {"timeout": 120},
+      "variants": [
+        {
+          "when": {"os": "linux"},
+          "sources": {
+            "files": [
+              "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/src/native_io_linux.c",
+              "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/src/native_io_epoll.c",
+              "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/src/native_io_io_uring.c",
+              "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/src/native_io_readiness.c"
+            ]
+          },
+          "private": {"defines": {"_DEFAULT_SOURCE": "1", "_POSIX_C_SOURCE": "200809L", "_XOPEN_SOURCE": "700"}}
+        },
+        {
+          "when": {"os": "macos"},
+          "sources": {
+            "files": [
+              "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/src/native_io_bsd.c",
+              "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/src/native_io_kqueue.c",
+              "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/src/native_io_readiness.c",
+              "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/src/native_io_darwin_aio.c"
+            ]
+          },
+          "private": {"defines": {"_DARWIN_C_SOURCE": "1", "SALTS_NATIVE_DARWIN_AIO": "1"}}
+        }
+      ]
+    }
+  }
+}

@@ -13,11 +13,11 @@
         ]
       },
       "public": {
-        "deps": ["salts_media"],
+        "deps": ["media"],
         "includeDirs": ["../codec/include", "include"]
       },
       "private": {
-        "deps": ["salts_core", "vcpkg_ffmpeg"],
+        "deps": ["salts", "vcpkg_ffmpeg"],
         "includeDirs": ["."],
         "defines": {
           "SHARED_CXX": null,

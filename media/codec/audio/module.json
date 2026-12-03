@@ -9,8 +9,8 @@
         "includeDirs": ["include", "../include"]
       },
       "private": {
-        "deps": ["vcpkg_audiocodec"],
-        "includeDirs": ["$vcpkg/include"],
+        "deps": ["vcpkg_opus"],
+
         "defines": {
           "TURBO_MEDIA_HAS_OPUS": null
         }

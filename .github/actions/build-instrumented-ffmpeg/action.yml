@@ -7,6 +7,14 @@ inputs:
 runs:
   using: composite
   steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        repository: microsoft/vcpkg
+        # Official ffmpeg 6.1.1 port, revision 11.
+        ref: 247ab7f09a955ee9d876f6bc62ef2a94fb50fd3e
+        path: build/instrumented-vcpkg
+        persist-credentials: false
+    - uses: ./.github/actions/setup-slate
     - name: Build and verify the pinned cancellation fixture
       shell: bash
       env:
@@ -25,22 +33,28 @@ runs:
         test "$(git -C "$source_dir" rev-parse HEAD)" = "$expected"
         python3 streamgraph/adapters/ffmpeg/tests/instrumented/patch_ffmpeg_send.py \
           "$source_dir/libavcodec/decode.c"
-        (
-          cd "$source_dir"
-          ./configure \
-            --prefix="$prefix" --libdir="$prefix/lib" \
-            --cc="ccache $TM_FF_TEST_COMPILER" --disable-autodetect --disable-asm \
-            --disable-everything --enable-shared --disable-static \
-            --disable-programs --disable-doc --disable-network \
-            --disable-avdevice --disable-avfilter --disable-avformat \
-            --disable-postproc --disable-swresample --disable-swscale \
-            --enable-avcodec --enable-avutil --enable-pthreads \
-            --enable-decoder=mjpeg --enable-encoder=mjpeg \
-            --enable-decoder=mpeg2video --enable-encoder=mpeg2video
-          make -j4
-          make install
-        )
-        test -f "$prefix/lib/pkgconfig/libavcodec.pc"
-        nm -D --defined-only "$prefix/lib/libavcodec.so" | grep -q avcodec_tm_test_arm_send_packet
+        port_root="$GITHUB_WORKSPACE/build/instrumented-vcpkg"
+        export VCPKG_ROOT="$port_root"
+        port="$port_root/ports/ffmpeg"
+        git -C "$source_dir" diff --output="$port/tm-cancel.patch" -- libavcodec/decode.c
+        # Apply the qualification hook to the pinned port and retain the narrow codec set.
+        sed -i '/^    PATCHES$/a\        tm-cancel.patch' "$port/portfile.cmake"
+        sed -i '/^message(STATUS "Building Options:/i string(APPEND OPTIONS " --disable-everything --disable-asm --disable-network --enable-pthreads --enable-decoder=mjpeg --enable-encoder=mjpeg --enable-decoder=mpeg2video --enable-encoder=mpeg2video")' "$port/portfile.cmake"
+        export CC="$TM_FF_TEST_COMPILER"
+        if [[ "$CC" == clang ]]; then export CXX=clang++; else export CXX=g++; fi
+        triplets="$RUNNER_TEMP/instrumented-triplets"
+        mkdir -p "$triplets"
+        sed 's/VCPKG_LIBRARY_LINKAGE static/VCPKG_LIBRARY_LINKAGE dynamic/' \
+          "$port_root/triplets/x64-linux.cmake" > "$triplets/x64-linux.cmake"
+        echo 'set(VCPKG_BUILD_TYPE release)' >> "$triplets/x64-linux.cmake"
+        "$port_root/bootstrap-vcpkg.sh" -disableMetrics
+        export VCPKG_INSTALLED_DIR="$port_root/installed"
+        (cd "$port_root" && ./vcpkg install 'ffmpeg[core,avcodec]:x64-linux' \
+          --classic --overlay-triplets="$triplets" --binarysource=clear)
+        slate install --root slates/qualification/ffmpeg-port --platform linux-x64 \
+          --components runtime,dev --prefix "$prefix"
+        test -s "$prefix/share/slate/vcpkg_ffmpeg/pkg.json"
+        nm -D --defined-only "$prefix/lib/libavcodec.so" > "$RUNNER_TEMP/ffmpeg-exported-symbols"
+        grep -q avcodec_tm_test_arm_send_packet "$RUNNER_TEMP/ffmpeg-exported-symbols"
         echo "TM_FF_INSTRUMENTED_PREFIX=$prefix" >> "$GITHUB_ENV"
-        echo "FFmpeg commit: $expected, deliberately patched test-only libavcodec" >> "$GITHUB_STEP_SUMMARY"
+        echo "FFmpeg commit: $expected, instrumented ffmpeg 6.1.1#11 port" >> "$GITHUB_STEP_SUMMARY"

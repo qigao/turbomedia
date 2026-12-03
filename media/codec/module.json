@@ -24,8 +24,8 @@
         }
       },
       "private": {
-        "deps": ["vcpkg_audiocodec", "vcpkg_videocodec"],
-        "includeDirs": ["$vcpkg/include"],
+        "deps": ["vcpkg_opus", "platform_threads", "vcpkg_vpx", "vcpkg_openh264", "vcpkg_x265", "vcpkg_de265"],
+
         "defines": {
           "SHARED_CXX": null,
           "turbo_media_codec_EXPORTS": null

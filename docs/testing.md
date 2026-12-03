@@ -2,10 +2,18 @@
 
 全面的 TDD/BDD 测试套件，基于 TinyTest 框架构建。
 
-Windows Release 使用 `msvc-release-user` 的 configure/build/test
-preset，须在 VS 开发环境中执行。Salts、SaltsUtils、CHttp 与 SaltsNet 的
-运行库应来自匹配的 SDK；旧 `SaltsICE.dll` 对旧 Core/CNet 的依赖不能通过
-复制旧 DLL 到新 build 目录解决。
+Windows 使用 LLVM-MinGW 和架构匹配的拆分 SDK。依赖版本和环境变量见[根目录构建说明](../README.md#构建)。
+
+在兼容的 SaltsICE 发布之前，可以单独验证无 ICE 依赖的 SDK。先按根目录构建说明导出媒体包，并在当前进程设置 `SALTS_BASE_ROOT` 和宿主编译器路径，然后在项目根目录运行：
+
+```powershell
+$env:TURBOMEDIA_ROOT = Join-Path $PWD out/voice-codec-sdk
+slate install --preset release --components runtime,dev --prefix $env:TURBOMEDIA_ROOT --targets turbo_media_sip_client turbo_media_sip turbo_media_sdp turbo_media_rtp turbo_media_audio_codec turbo_media_video_codec turbo_media_codec
+slate test --root sip/tests/installed_voice_consumer
+slate test --root media/codec/tests/codec_package_consumer
+```
+
+上述 SIP 客户端目标名适用于 Windows。全量构建、SFU 子进程及 ICE 端到端测试需要与 CNet 0.1.28 匹配的 SaltsICE。
 
 TLS 用例使用 `webrtc/tests/fixtures/tls/localhost-cert.pem` 中的 localhost
 叶证书及测试根 CA 链，配套密钥仅用于测试。证书具有显式 BasicConstraints、
@@ -13,21 +21,22 @@ KeyUsage、serverAuth 与仅含 localhost 的 SAN，有效期为 2026-03-01 至
 2036-03-01。更新 fixture 时需保留未配置可信 CA 时拒绝连接、显式信任与
 正确 server name 时连接成功的断言，不关闭生产证书验证。
 
-在 VS x64 环境执行：
+在仓库根目录执行：
 
 ```powershell
-cmake --preset msvc-release-user
-cmake --build --preset msvc-release-user
-ctest --preset msvc-release-user --output-on-failure
+slate build --preset tests
+slate test --preset tests
 ```
 
-IVR 协议专项可用 `-R "^test_ivr_(frame|protocol|schema|schema_typed)$"`，
+IVR 协议专项可用 `slate test --preset tests --filter test_ivr_`，
 覆盖新 envelope/二进制字节、旧主版本拒绝和 generated/dynamic 互通。
 Iris/ORM 模块及对应 PostgreSQL live gate 已随主线退役，不属于当前测试图。
 
+在 Linux 上，`asan-ubsan` 和 `tsan` preset 分别启用地址/未定义行为和线程检查。要验证 Salts 私有 C11 SCTP 原型，将 `SALTS_SCTP_SOURCE_DIR` 指向含 `src/`、`include/` 和 `tests/assoc_data_test.c` 的 SCTP 源码目录，再运行 `slate test --preset sctp --filter c11_sctp`。Linux 专项检测使用 `sctp-tsan`。
+
 ## 测试文件概览
 
-测试源码和夹具放在所属模块的 `tests/` 目录，由该模块注册。各模块的测试可从同一个构建目录通过 CTest 运行。
+测试源码和夹具放在所属模块的 `tests/` 目录，由该模块注册。各模块的测试可从同一个构建目录通过 Slate 运行。
 
 | 路径 | 覆盖范围 |
 |------|---------|
@@ -65,18 +74,17 @@ Iris/ORM 模块及对应 PostgreSQL live gate 已随主线退役，不属于当�
 
 ### 构建所有 Windows 测试
 
-在 VS x64 开发环境执行：
+在仓库根目录执行：
 
 ```powershell
-cmake --preset msvc-release-user
-cmake --build --preset msvc-release-user
+slate build --preset tests
 ```
 
 ### 运行测试
 
 ```powershell
-ctest --preset msvc-release-user --output-on-failure
-ctest --preset msvc-release-user -R "^turbo_media_test_(transport_http|auth_token|signaling_lifecycle)$" --output-on-failure
+slate test --preset tests
+slate test --preset tests --filter turbo_media_test_transport_http
 ```
 
 平台构建和测试矩阵见 [Platform Build](../.github/workflows/platform-build.yml)。
@@ -84,9 +92,9 @@ ctest --preset msvc-release-user -R "^turbo_media_test_(transport_http|auth_toke
 ### 添加新测试
 
 1. 在所属模块的 `tests/` 创建 `test_<name>.c`。
-2. 在模块的 CMake 中沿用现有注册方式，列出源码和所需的库。
+2. 在模块的 `module.json` 中沿用现有注册方式，列出源码和所需的库。
 3. 若需要共用的媒体测试辅助函数，链接 `turbo_media_test_helpers` 并包含 `helpers.h`。
-4. 重新配置和构建后，通过 `ctest -R <测试名> --output-on-failure` 运行。
+4. 重新配置和构建后，通过 `slate test --preset tests --filter <测试名>` 运行。
 
 ```c
 #include "helpers.h"
@@ -418,35 +426,15 @@ it("操作应在合理时间内完成") {
 set -e
 
 echo "构建测试..."
-cmake --build build/release
+slate build --preset tests
 
 echo "运行测试..."
-ctest --test-dir build/release --output-on-failure
+slate test --preset tests
 
 echo "所有测试通过！"
 ```
 
-### CI 配置示例（GitHub Actions）
-
-```yaml
-name: Tests
-
-on: [push, pull_request]
-
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v2
-      - name: Install dependencies
-        run: sudo apt-get install -y cmake ninja-build
-      - name: Configure
-        run: cmake --preset release
-      - name: Build
-        run: cmake --build build/release
-      - name: Test
-        run: ctest --test-dir build/release --output-on-failure
-```
+CI 的平台、依赖恢复步骤、测试命令和 JUnit 输出见 [Platform Build](../.github/workflows/platform-build.yml)。
 
 ## 故障排查
 
@@ -454,7 +442,7 @@ jobs:
 
 1. **查看详细输出**：
    ```bash
-   ctest --test-dir build/release --verbose --rerun-failed
+   slate test --preset tests --filter turbo_media_test_codec
    ```
 
 2. **直接运行测试可执行文件**：
@@ -482,20 +470,6 @@ jobs:
 - **解决**: 安装依赖库或禁用相关测试
 
 ## 测试覆盖率
-
-### 生成覆盖率报告
-
-```bash
-# 使用 Coverage preset 构建
-cmake --preset coverage
-cmake --build build/coverage
-
-# 运行测试
-ctest --test-dir build/coverage
-
-# 生成覆盖率报告（需要 gcovr 或 lcov）
-gcovr --root . --html --html-details -o coverage.html
-```
 
 ### 覆盖目标
 
@@ -527,7 +501,7 @@ gcovr --root . --html --html-details -o coverage.html
 
 - [TinyTest 框架文档](../../turbonet/tinytest/README.md)
 - [TurboMedia 项目说明](../README.md)
-- [CMake 测试文档](https://cmake.org/cmake/help/latest/manual/ctest.1.html)
+- [Slate presets](../slate.json)
 
 ---
 

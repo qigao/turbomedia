@@ -1,0 +1,13 @@
+{
+  "version": "6.1.1",
+  "env": ["VCPKG_INSTALLED_DIR"],
+  "defaultPreset": "release",
+  "presets": {"release": {"config": "release"}},
+  "platforms": {
+    "linux-x64": {"os": "linux", "arch": "x64", "toolchains": [
+      {"id": "clang", "vcpkgRoot": "${envPath:VCPKG_INSTALLED_DIR}", "vcpkgTriplet": "x64-linux"}
+    ]}
+  },
+  "toolchains": {"clang": {"driver": "clang", "hostOs": "linux", "cc": "clang", "cxx": "clang++", "ar": "llvm-ar", "ld": "clang++"}},
+  "modules": ["."]
+}

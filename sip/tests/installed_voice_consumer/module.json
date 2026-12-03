@@ -1,0 +1,31 @@
+{
+  "targets": {
+    "tm_installed_voice": {
+      "kind": "executable",
+      "sources": {"files": ["voice_components.c"]},
+      "private": {"deps": ["turbo_media_sip", "turbo_media_rtp", "turbo_media_sdp", "turbo_media_audio_codec"]},
+      "test": {"name": "installed_voice_components"}
+    },
+    "tm_installed_voice_cpp": {
+      "kind": "executable",
+      "sources": {"files": ["voice_components.cpp"]},
+      "private": {"deps": ["turbo_media_sip", "turbo_media_audio_codec"]},
+      "test": {"name": "installed_voice_components_cpp"}
+    },
+    "tm_installed_sip_client": {
+      "kind": "executable",
+      "sources": {"files": ["../test_sip_client.c"]},
+      "private": {"deps": ["installed_client_sdk", "tinytest", "turbo_media_sip"]},
+      "test": {"name": "installed_sip_client"}
+    },
+    "installed_client_sdk": {
+      "provider": {"path": "${envPath:TURBOMEDIA_ROOT}/share/slate/turbo_media_sip_client/pkg.json"},
+      "variants": [
+        {
+          "when": {"os": ["linux", "macos"]},
+          "provider": {"path": "${envPath:TURBOMEDIA_ROOT}/share/slate/turbo_media_sip_client_static/pkg.json"}
+        }
+      ]
+    }
+  }
+}

@@ -2,6 +2,7 @@
  * Verifies that a message_id replay inside the retention window returns the
  * cached result, and a replay outside the window is explicitly rejected with
  * IVR_ESTALE instead of being silently re-applied. */
+#include "../../../internal/turbo_bind_fields.h"
 #include "ivr_control_gateway.h"
 #include "ivr_room_bridge.h"
 #include "ivr_frame.h"
@@ -72,15 +73,15 @@ static int wait_reply(int timeout_ms) {
 static int reply_i32(const char *field) {
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    if (data_bind_object_from_bin(g_codec, "IvrCommandResultV1",
+    if (data_bind_object_from(g_codec, "IvrCommandResultV1", DATA_BIND_FORMAT_BINARY,
                                   g_reply + IVR_FRAME_HEADER_SIZE,
-                                  g_reply_len - IVR_FRAME_HEADER_SIZE, &obj,
+                                  g_reply_len - IVR_FRAME_HEADER_SIZE, NULL, &obj,
                                   &err) != DATA_BIND_OK) {
         return INT32_MAX;
     }
     const DataBindValue *root = data_bind_object_value(obj);
     const DataBindValue *v = data_bind_value_get(root, field);
-    int out = v ? data_bind_value_as_int(v) : INT32_MAX;
+    int out = v ? tm_bind_int32(v) : INT32_MAX;
     data_bind_object_free(obj);
     return out;
 }

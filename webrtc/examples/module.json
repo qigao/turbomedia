@@ -1,16 +1,18 @@
 {
   "targets": {
     "browser_interop": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": ["browser_interop.c"]
       },
       "private": {
-        "deps": ["turbo_media_webrtc", "salts_core", "turbo_media_datachannel", "saltsnet_ice", "turbo_media_sdp"],
+        "deps": ["turbo_media_webrtc", "salts", "turbo_media_datachannel", "SaltsICE", "turbo_media_sdp"],
         "includeDirs": ["../../media/codec/include", "../include", "../../media/runtime/include", "../../sip/sdp/include"]
       }
     },
     "browser_media_interop": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": ["browser_media_interop.c"]
@@ -19,8 +21,8 @@
         "deps": [
           "turbo_media_rtc",
           "turbo_media_webrtc",
-          "saltsnet_ice",
-          "salts_core",
+          "SaltsICE",
+          "salts",
           "turbo_media_datachannel",
           "turbo_media_sdp"
         ],
@@ -43,7 +45,7 @@
         "files": ["benchmark.c"]
       },
       "private": {
-        "deps": ["turbo_media_datachannel", "salts_core"],
+        "deps": ["turbo_media_datachannel", "salts"],
         "includeDirs": ["../../media/codec/include", "../include", "../../sip/sdp/include"]
       }
     },
@@ -53,19 +55,19 @@
         "files": ["file_transfer.c"]
       },
       "private": {
-        "deps": ["turbo_media_datachannel", "salts_core"],
+        "deps": ["turbo_media_datachannel", "salts"],
         "includeDirs": ["../../media/codec/include", "../include", "../../sip/sdp/include"]
       }
     },
     "dc_ice_example": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": ["ice_datachannel.c", "../src/stb_sprintf.c"]
       },
       "private": {
-        "deps": ["turbo_media_webrtc", "salts_core", "turbo_media_datachannel"],
+        "deps": ["vcpkg_stb", "turbo_media_webrtc", "salts", "turbo_media_datachannel"],
         "includeDirs": [
-          "$vcpkg/include",
           "../../media/codec/include",
           "../include",
           "../../media/runtime/include",
@@ -79,21 +81,23 @@
         "files": ["simple_echo.c"]
       },
       "private": {
-        "deps": ["turbo_media_datachannel", "salts_core"],
+        "deps": ["turbo_media_datachannel", "salts"],
         "includeDirs": ["../../media/codec/include", "../include", "../../sip/sdp/include"]
       }
     },
     "rtc_live_audio": {
+      "when": {"os": ["windows", "linux", "macos"]},
       "kind": "executable",
       "sources": {
         "files": ["rtc_live_audio.c"]
       },
       "private": {
-        "deps": ["turbo_media_rtc_client", "salts_media", "salts_core"],
+        "deps": ["turbo_media_rtc_client", "media", "salts"],
         "includeDirs": ["../../media/codec/include", "../include"]
       }
     },
     "rtc_server": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": ["signaling_server.c"]
@@ -105,22 +109,21 @@
     },
     "rtc_signaled_peer": {
       "kind": "executable",
-      "sources": {
-        "files": ["signaled_peer.c"]
-      },
+      "sources": {"files": ["signaled_peer.c"]},
       "private": {
         "deps": [
           "turbo_media_webrtc",
           "turbo_media_sdp",
-          "salts_jsonparser",
+          "json_parser",
           "chttp_client",
-          "salts_core",
+          "salts",
           "turbo_media_datachannel",
-          "saltsnet_ice"
+          "SaltsICE"
         ],
-        "libs": ["ws2_32"],
         "includeDirs": ["../../media/codec/include", "../include", "../../media/runtime/include", "../../sip/sdp/include"]
-      }
+      },
+      "when": {"os": ["windows", "linux"]},
+      "variants": [{"when": {"os": "windows"}, "private": {"libs": ["ws2_32"]}}]
     }
   }
 }

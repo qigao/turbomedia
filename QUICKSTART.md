@@ -10,28 +10,19 @@ TurboMedia 是一个模块化的多媒体处理框架，提供：
 
 ## 安装和编译
 
-### 依赖项
+### Windows LLVM-MinGW
 
-```bash
-# 必需
-- CMake >= 3.20
-- C11 编译器
+安装 Slate 0.1.26、Ninja、Python 3 和 LLVM-MinGW。在项目根目录创建 `.env`，
+按示例填写与目标架构匹配的 SDK、vcpkg 安装目录及 re2c、Lemon 宿主工具路径。
+依赖版本见 [环境变量示例](.env.example)。
 
-# 可选（根据启用的功能）
-- libx264/OpenH264 (H.264)
-- x265 + libde265 (H.265)
-- libopus (Opus)
-- libvpx (VP8/VP9)
-- Salts CNet (网络传输)
-- Salts CHTTP (HTTP 客户端/服务端)
-```
+先按 [媒体依赖导出步骤](README.md#slate-和-ninja) 设置 `MEDIA_SLATE_ROOT`。整套构建需要与锁文件匹配的 SaltsICE；当前可单独构建 `codec_g711_smoke`。
 
-### 编译
-
-```bash
-cd turbomedia
-cmake --preset win-dev-user
-cmake --build --preset win-dev-user
+```powershell
+slate doctor --preset release
+slate build --preset release
+slate run --preset release --target codec_g711_smoke
+slate test --preset tests
 ```
 
 ## 基础用法

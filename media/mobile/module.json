@@ -1,0 +1,66 @@
+{
+  "targets": {
+    "turbo_media_android": {
+      "when": {"os": "android"},
+      "kind": "shared",
+      "sources": {
+        "files": [
+          "android/src/jni/turbo_media_jni.c",
+          "android/src/codec/hardware_codec_android.c",
+          "android/src/mobile/mobile_optimizations.c",
+          "android/src/mobile/battery_monitor.c",
+          "android/src/mobile/network_monitor.c"
+        ]
+      },
+      "public": {"includeDirs": [".", "../codec/include"], "deps": ["media"]},
+      "private": {
+        "includeDirs": ["android/src"],
+        "defines": {"TURBO_MEDIA_ANDROID": "1", "SHARED_CXX": null},
+        "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter", "-fvisibility=hidden"],
+        "libs": ["log", "mediandk"]
+      },
+      "install": {"headers": [{"from": "*.h", "to": "include"}]}
+    },
+    "turbo_media_ios": {
+      "when": {"os": "ios"},
+      "kind": "static",
+      "sources": {
+        "objc": [
+          "ios/src/codec/hardware_codec_ios.m",
+          "ios/src/mobile/mobile_optimizations_ios.m",
+          "ios/src/mobile/battery_monitor_ios.m",
+          "ios/src/mobile/network_monitor_ios.m"
+        ]
+      },
+      "public": {"includeDirs": [".", "../codec/include"], "deps": ["media"]},
+      "private": {
+        "includeDirs": ["ios/src"],
+        "defines": {"TURBO_MEDIA_IOS": "1"},
+        "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter", "-fvisibility=hidden", "-fobjc-arc"],
+        "linkFlags": [
+          "-Wl,-framework,Foundation",
+          "-Wl,-framework,CoreMedia",
+          "-Wl,-framework,CoreVideo",
+          "-Wl,-framework,VideoToolbox",
+          "-Wl,-framework,UIKit",
+          "-Wl,-framework,Network"
+        ]
+      },
+      "install": {"headers": [{"from": "*.h", "to": "include"}]}
+    },
+    "turbo_media_test_android_capture": {
+      "when": {"os": "android"},
+      "kind": "executable",
+      "sources": {"files": ["android/tests/test_android_capture.c"]},
+      "private": {"deps": ["tinytest", "media", "salts"]},
+      "test": {}
+    },
+    "turbo_media_test_mobile_optimizer": {
+      "when": {"os": "android"},
+      "kind": "executable",
+      "sources": {"files": ["android/tests/test_mobile_optimizer.c"]},
+      "private": {"deps": ["tinytest", "turbo_media_android"]},
+      "test": {}
+    }
+  }
+}

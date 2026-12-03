@@ -5,14 +5,7 @@ by TurboMedia.
 
 ## Current build boundary
 
-The parent TurboMedia CMake graph adds `media/mobile/ios` only when
-`CMAKE_SYSTEM_NAME=iOS`.
-
-The native target is:
-
-```
-TurboMedia::IOS
-```
+The parent Slate graph selects `turbo_media_ios` for ios targets. See [the mobile build guide](../README.md).
 
 It currently contains:
 

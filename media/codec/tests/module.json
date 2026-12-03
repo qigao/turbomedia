@@ -6,7 +6,7 @@
         "files": ["test_codec.c"]
       },
       "private": {
-        "deps": ["salts_tinytest", "turbo_media_codec"],
+        "deps": ["tinytest", "turbo_media_codec"],
         "includeDirs": ["../include"]
       },
       "test": {}

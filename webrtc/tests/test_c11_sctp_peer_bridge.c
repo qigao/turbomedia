@@ -41,7 +41,7 @@ static void fail(endpoint *e, int code) {
 }
 static int owner(void *p) {
   endpoint *e = (endpoint *)p;
-  return e && dc_peer_is_on_transport_owner(e->peer);
+  return e && turbo_dc_peer_is_on_owner(e->peer);
 }
 static void wipe_key(void *memory, size_t length) {
   volatile uint8_t *bytes = (volatile uint8_t *)memory;
@@ -298,7 +298,7 @@ static void destroy_pending_assoc_on_owner(turbo_dc_peer_t *peer,
   assert(probe != NULL);
   e = &probe->endpoint;
   assert(peer == e->peer);
-  assert(dc_peer_is_on_transport_owner(peer));
+  assert(turbo_dc_peer_is_on_owner(peer));
   sync_mutex_lock(&peer->operation_mutex);
   assert(peer->destroying);
   assert(peer->active_operations == 0u);

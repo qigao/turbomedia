@@ -49,23 +49,21 @@
         ]
       },
       "public": {
-        "deps": ["salts_core", "cmeta_cstl"],
+        "deps": ["salts", "cmeta_cstl"],
         "includeDirs": ["include"],
-        "defines": {
-          "TURBO_MEDIA_HAS_SIP": null
-        }
+        "defines": {"TURBO_MEDIA_HAS_SIP": null}
       },
       "private": {
-        "deps": ["salts_crypto", "mingw_threads"],
+        "deps": ["salts_crypto", "platform_threads"],
         "includeDirs": ["."],
         "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter"]
       },
       "install": {
-        "headers": [
-          {
-            "from": "include/*.h",
-            "to": "include/turbo_media/sip"
-          }
+        "headers": [{"from": "include/*.h", "to": "include/turbo_media/sip"}],
+        "assets": [
+          {"from": "../../LICENSE", "to": "share/TurboMedia"},
+          {"from": "../../NOTICE", "to": "share/TurboMedia"},
+          {"from": "../../THIRD_PARTY_NOTICES.md", "to": "share/TurboMedia"}
         ]
       }
     }

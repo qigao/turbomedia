@@ -59,9 +59,12 @@
         "files": ["test_handoff.c"]
       },
       "private": {
-        "deps": ["turbo_media_streamgraph", "mingw_threads"],
+        "deps": ["turbo_media_streamgraph"],
         "includeDirs": ["../include", "../../media/codec/include"]
       },
+      "variants": [
+        {"when": {"os": ["linux", "macos"]}, "private": {"libs": ["pthread"]}}
+      ],
       "test": {
         "name": "streamgraph_handoff"
       }
@@ -86,9 +89,13 @@
       },
       "runtimeDeps": ["streamgraph_test_provider_n", "streamgraph_test_provider_n1"],
       "private": {
-        "deps": ["turbo_media_streamgraph", "mingw_threads"],
+        "deps": ["turbo_media_streamgraph"],
         "includeDirs": ["../include", "../../media/codec/include"]
       },
+      "variants": [
+        {"when": {"os": ["linux", "macos"]}, "private": {"libs": ["pthread"]}},
+        {"when": {"os": "linux"}, "private": {"libs": ["dl"]}}
+      ],
       "test": {
         "name": "streamgraph_native_provider_dso",
         "args": ["${artifact:streamgraph_test_provider_n}", "${artifact:streamgraph_test_provider_n1}"]
@@ -100,9 +107,12 @@
         "files": ["test_owner_dispatch.c"]
       },
       "private": {
-        "deps": ["turbo_media_streamgraph", "mingw_threads"],
+        "deps": ["turbo_media_streamgraph"],
         "includeDirs": ["../include", "../../media/codec/include"]
       },
+      "variants": [
+        {"when": {"os": ["linux", "macos"]}, "private": {"libs": ["pthread"]}}
+      ],
       "test": {
         "name": "streamgraph_owner_dispatch"
       }
@@ -113,9 +123,12 @@
         "files": ["test_provider_completion.c"]
       },
       "private": {
-        "deps": ["turbo_media_streamgraph", "mingw_threads"],
+        "deps": ["turbo_media_streamgraph"],
         "includeDirs": ["../include", "../../media/codec/include"]
       },
+      "variants": [
+        {"when": {"os": ["linux", "macos"]}, "private": {"libs": ["pthread"]}}
+      ],
       "test": {
         "name": "streamgraph_provider_completion"
       }

@@ -30,18 +30,11 @@ Current adaptation status:
   Older MediaEngine, Simulcast, and Recorder Java classes are compatibility
   stubs and no longer declare native methods.
 - iOS Swift staging code now wraps the mobile optimizer only.
-- The mobile CMake files are platform-aware. On desktop toolchains they expose
-  source-only staging targets. On iOS/Android toolchains they configure native
-  `turbo_media_ios` / `turbo_media_android` targets.
+- The parent Slate manifest selects `turbo_media_ios` or `turbo_media_android` for the target platform.
 
-Build entry points:
+Build from the repository root with `slate install --preset release --platform android-arm64 --components runtime,dev --prefix out/android-sdk`. Set the split SDK roots and vcpkg triplet for the selected ABI. The Android and iOS build scripts stage individual architectures in `install/<arch>`. On macOS the iOS script uses Xcode to assemble the selected slices into an XCFramework.
 
-- Default desktop builds do not configure mobile targets.
-- Mobile targets are part of the default build; platform-specific SDK libraries are required.
-- On non-mobile toolchains this creates `turbo_media_ios_staging` and
-  `turbo_media_android_staging` source-only targets.
-- On iOS and Android toolchains the same CMake files configure native
-  `turbo_media_ios` and `turbo_media_android` targets.
+For several architectures in one invocation, set `TURBOMEDIA_SDK_ENVS` to a directory containing one `<slate-platform>.env` file per target, with the matching split SDK roots and `VCPKG_INSTALLED_DIR` as `KEY=value` lines. For a single ABI, export those values directly and set `ABIS=arm64-v8a` (Android) or `ARCHS=arm64` (iOS). The CI lock supplies Android arm64 and x64. Android x86 and iOS require separately provisioned target SDKs.
 
 Known remaining work:
 

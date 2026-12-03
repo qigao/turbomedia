@@ -32,7 +32,7 @@
             "to": "include"
           },
           {
-            "from": "$root/media/codec/include/turbo_export.h",
+            "from": "../media/codec/include/turbo_export.h",
             "to": "include"
           }
         ]

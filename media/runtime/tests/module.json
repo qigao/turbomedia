@@ -1,15 +1,28 @@
 {
   "forEach": [
     {
-      "files": ["test_media_source.c", "test_server_runtime.c"],
+      "files": ["test_media_source.c"],
       "namePrefix": "turbo_media_",
       "target": {
         "kind": "executable",
         "private": {
-          "deps": ["salts_tinytest", "turbo_media_runtime"],
+          "deps": ["tinytest", "salts", "turbo_media_runtime"],
           "includeDirs": ["../../codec/include", "../include"]
         },
         "test": {}
+      }
+    },
+    {
+      "files": ["test_server_runtime.c"],
+      "namePrefix": "turbo_media_",
+      "target": {
+        "kind": "executable",
+        "private": {
+          "deps": ["tinytest", "salts", "turbo_media_runtime"],
+          "includeDirs": ["../../codec/include", "../include"]
+        },
+        "test": {},
+        "when": {"os": ["windows", "linux"]}
       }
     }
   ]

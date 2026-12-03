@@ -2,6 +2,7 @@
  * The pure frame encoder is verified against the generated schema (decode the
  * BIN payload back and compare typed fields); no live server peer is needed.
  * Requires TURBO_MEDIA_HAS_CONTROL_WS (CHTTP H1 WebSocket + salts-idlc present). */
+#include "../../../internal/turbo_bind_fields.h"
 #include "ivr_control_gateway.h"
 #include "ivr_frame.h"
 #include "ivr_room_bridge.h"
@@ -61,24 +62,24 @@ void test_encode_conference_join(void) {
     /* payload decodes back to the typed message */
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    check_equal(data_bind_object_from_bin(g_codec,
-                                                "ConferenceJoinCommandV1",
+    check_equal(data_bind_object_from(g_codec,
+                                                "ConferenceJoinCommandV1", DATA_BIND_FORMAT_BINARY,
                                                 frame + IVR_FRAME_HEADER_SIZE,
-                                                len - IVR_FRAME_HEADER_SIZE,
+                                                len - IVR_FRAME_HEADER_SIZE, NULL,
                                                 &obj, &err), DATA_BIND_OK);
     const DataBindValue *root = data_bind_object_value(obj);
     const DataBindValue *mid = data_bind_value_get(root, "message_id");
     check_not_null(mid);
-    check_equal(data_bind_value_as_string(mid), "mid-1");
+    check_equal(tm_bind_string(mid), "mid-1");
     const DataBindValue *role = data_bind_value_get(root, "participant_role");
     check_not_null(role);
-    check_equal(data_bind_value_as_string(role), "caller");
+    check_equal(tm_bind_string(role), "caller");
     const DataBindValue *gen = data_bind_value_get(root, "call_generation");
     check_not_null(gen);
-    check_equal((uint64_t)(data_bind_value_as_uint64(gen)), (uint64_t)(3u));
+    check_equal((uint64_t)(tm_bind_uint64(gen)), (uint64_t)(3u));
     const DataBindValue *ver = data_bind_value_get(root, "expected_room_version");
     check_not_null(ver);
-    check_equal((uint64_t)(data_bind_value_as_uint64(ver)), (uint64_t)(17u));
+    check_equal((uint64_t)(tm_bind_uint64(ver)), (uint64_t)(17u));
     data_bind_object_free(obj);
 }
 
@@ -100,15 +101,15 @@ void test_encode_get_snapshot(void) {
     check_equal((uint32_t)(info.schema_type_id), (uint32_t)(IVR_TYPE_GET_SNAPSHOT_COMMAND_V1));
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    check_equal(data_bind_object_from_bin(g_codec, "GetSnapshotCommandV1",
+    check_equal(data_bind_object_from(g_codec, "GetSnapshotCommandV1", DATA_BIND_FORMAT_BINARY,
                                                 frame + IVR_FRAME_HEADER_SIZE,
-                                                len - IVR_FRAME_HEADER_SIZE,
+                                                len - IVR_FRAME_HEADER_SIZE, NULL,
                                                 &obj, &err), DATA_BIND_OK);
     const DataBindValue *root = data_bind_object_value(obj);
     check_null(data_bind_value_get(root, "expected_room_version"));
     const DataBindValue *mid = data_bind_value_get(root, "message_id");
     check_not_null(mid);
-    check_equal(data_bind_value_as_string(mid), "mid-1");
+    check_equal(tm_bind_string(mid), "mid-1");
     data_bind_object_free(obj);
 }
 
@@ -124,17 +125,17 @@ void test_encode_worker_sync(void) {
     check_equal((uint32_t)(info.schema_type_id), (uint32_t)(IVR_TYPE_WORKER_SYNC_COMMAND_V1));
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    check_equal(data_bind_object_from_bin(g_codec, "WorkerSyncCommandV1",
+    check_equal(data_bind_object_from(g_codec, "WorkerSyncCommandV1", DATA_BIND_FORMAT_BINARY,
                                                 frame + IVR_FRAME_HEADER_SIZE,
-                                                len - IVR_FRAME_HEADER_SIZE,
+                                                len - IVR_FRAME_HEADER_SIZE, NULL,
                                                 &obj, &err), DATA_BIND_OK);
     const DataBindValue *root = data_bind_object_value(obj);
     const DataBindValue *mid = data_bind_value_get(root, "message_id");
     check_not_null(mid);
-    check_equal(data_bind_value_as_string(mid), "ws-1");
+    check_equal(tm_bind_string(mid), "ws-1");
     const DataBindValue *wid = data_bind_value_get(root, "worker_id");
     check_not_null(wid);
-    check_equal(data_bind_value_as_string(wid), "ivr-worker-01");
+    check_equal(tm_bind_string(wid), "ivr-worker-01");
     check_null(data_bind_value_get(root, "room_id"));
     data_bind_object_free(obj);
 }
@@ -166,21 +167,21 @@ void test_encode_worker_sync_v2_and_heartbeat(void) {
 
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    check_equal(data_bind_object_from_bin(g_codec, "WorkerSyncCommandV2",
+    check_equal(data_bind_object_from(g_codec, "WorkerSyncCommandV2", DATA_BIND_FORMAT_BINARY,
                                                 frame + IVR_FRAME_HEADER_SIZE,
-                                                len - IVR_FRAME_HEADER_SIZE,
+                                                len - IVR_FRAME_HEADER_SIZE, NULL,
                                                 &obj, &err), DATA_BIND_OK);
     const DataBindValue *root = data_bind_object_value(obj);
-    check_equal(data_bind_value_as_string(data_bind_value_get(root, "instance_id")), "instance-7");
-    check_equal((uint64_t)(data_bind_value_as_uint64(
+    check_equal(tm_bind_string(data_bind_value_get(root, "instance_id")), "instance-7");
+    check_equal((uint64_t)(tm_bind_uint64(
                 data_bind_value_get(root, "connection_generation"))), (uint64_t)(7u));
-    check_equal((uint64_t)(data_bind_value_as_uint64(
+    check_equal((uint64_t)(tm_bind_uint64(
                 data_bind_value_get(root, "max_sessions"))), (uint64_t)(8u));
-    check_equal((uint64_t)(data_bind_value_as_uint64(
+    check_equal((uint64_t)(tm_bind_uint64(
                 data_bind_value_get(root, "active_sessions"))), (uint64_t)(3u));
-    check_equal(data_bind_value_as_uint64(
+    check_equal(tm_bind_uint64(
                 data_bind_value_get(root, "pending_recovery_results")), (uint64_t)2u);
-    check_false(data_bind_value_as_bool(data_bind_value_get(root, "health_ready")));
+    check_false(tm_bind_bool(data_bind_value_get(root, "health_ready")));
     data_bind_object_free(obj);
 
     check_equal(ivr_control_gateway_encode_worker_heartbeat(
@@ -232,15 +233,15 @@ static void decode_string_field(const char *type_name, const uint8_t *frame,
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
     out[0] = '\0';
-    if (data_bind_object_from_bin(g_codec, type_name,
+    if (data_bind_object_from(g_codec, type_name, DATA_BIND_FORMAT_BINARY,
                                   frame + IVR_FRAME_HEADER_SIZE,
-                                  len - IVR_FRAME_HEADER_SIZE, &obj,
+                                  len - IVR_FRAME_HEADER_SIZE, NULL, &obj,
                                   &err) != DATA_BIND_OK) {
         return;
     }
     const DataBindValue *root = data_bind_object_value(obj);
     const DataBindValue *v = data_bind_value_get(root, field);
-    const char *s = v ? data_bind_value_as_string(v) : "";
+    const char *s = v ? tm_bind_string(v) : "";
     snprintf(out, out_size, "%s", s ? s : "");
     data_bind_object_free(obj);
 }
@@ -415,16 +416,16 @@ void test_encode_dispatch_result_accepted(void) {
 
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    check_equal(data_bind_object_from_bin(g_codec, "CallDispatchResultV1",
+    check_equal(data_bind_object_from(g_codec, "CallDispatchResultV1", DATA_BIND_FORMAT_BINARY,
                                                 frame + IVR_FRAME_HEADER_SIZE,
-                                                len - IVR_FRAME_HEADER_SIZE,
+                                                len - IVR_FRAME_HEADER_SIZE, NULL,
                                                 &obj, &err), DATA_BIND_OK);
     const DataBindValue *root = data_bind_object_value(obj);
-    check_equal(data_bind_value_as_string(data_bind_value_get(root, "message_id")), "dispatch-1");
-    check_equal(data_bind_value_as_string(data_bind_value_get(root, "worker_id")), "ivr-worker-01");
-    check_equal((uint64_t)(data_bind_value_as_uint64(
+    check_equal(tm_bind_string(data_bind_value_get(root, "message_id")), "dispatch-1");
+    check_equal(tm_bind_string(data_bind_value_get(root, "worker_id")), "ivr-worker-01");
+    check_equal((uint64_t)(tm_bind_uint64(
                 data_bind_value_get(root, "call_generation"))), (uint64_t)(7u));
-    check_equal((int)(data_bind_value_as_int(data_bind_value_get(root, "status_code"))), (int)(IVR_OK));
+    check_equal((int)(tm_bind_int32(data_bind_value_get(root, "status_code"))), (int)(IVR_OK));
     data_bind_object_free(obj);
 }
 
@@ -660,8 +661,8 @@ static ivr_status_t encode_legacy_cancel_v1(uint8_t *frame,
         return IVR_EINVAL;
     }
     *frame_size = 0;
-    if (data_bind_object_from_json(g_codec, "MediaCancelCommandV1", json,
-                                   strlen(json), &object,
+    if (data_bind_object_from(g_codec, "MediaCancelCommandV1", DATA_BIND_FORMAT_JSON, json,
+                                   strlen(json), NULL, &object,
                                    &error) != DATA_BIND_OK ||
         data_bind_object_serialize_bin(g_codec, object, &binary,
                                        &binary_size,

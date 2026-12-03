@@ -5,12 +5,7 @@ owned by TurboMedia.
 
 ## Current build boundary
 
-The parent TurboMedia CMake graph adds `media/mobile/android` only for Android
-CLIENT builds. The native target is:
-
-```
-TurboMedia::Android
-```
+The parent Slate graph selects `turbo_media_android` for android targets. See [the mobile build guide](../README.md).
 
 It currently contains:
 

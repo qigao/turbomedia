@@ -1,0 +1,52 @@
+{
+  "targets": {
+    "turbo_monitor_console": {
+      "kind": "executable",
+      "sources": {"files": ["monitor_main.c", "monitor_media.c"]},
+      "private": {"deps": ["chttp_server", "cmeta_cmeta", "salts", "chttp_app", "vcpkg_ffmpeg"]},
+      "install": {"assets": [{"from": "web", "to": "share/TurboMedia/monitor"}]},
+      "when": {"os": ["windows", "linux"]},
+      "variants": [
+        {
+          "when": {"os": "windows"},
+          "private": {"libs": ["$builddir/monitor/windows.o"]},
+          "preTasks": [
+            {
+              "name": "monitor_manifest",
+              "tool": "windres",
+              "inputs": ["windows.rc", "windows.manifest"],
+              "outputs": ["$builddir/monitor/windows.o"],
+              "args": [
+                "-I",
+                "$moduledir",
+                "-i",
+                "$moduledir/windows.rc",
+                "-O",
+                "coff",
+                "-o",
+                "$builddir/monitor/windows.o"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "turbo_monitor_rtsp_fixture": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "executable",
+      "testOnly": true,
+      "sources": {"files": ["tests/rtsp_fixture.c"]},
+      "private": {"deps": ["salts", "turbo_media_codec", "turbo_media_rtp", "turbo_media_server_rtsp", "turbo_media_rtsp", "turbo_media_runtime", "vcpkg_ffmpeg"]}
+    },
+    "turbo_monitor_console_e2e": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "header_only",
+      "runtimeDeps": ["turbo_monitor_console", "turbo_monitor_rtsp_fixture"],
+      "test": {
+        "tool": "python",
+        "args": ["$moduledir/tests/test_console.py", "${artifact:turbo_monitor_console}", "${artifact:turbo_monitor_rtsp_fixture}", "$moduledir/web"],
+        "timeout": 65
+      }
+    }
+  }
+}

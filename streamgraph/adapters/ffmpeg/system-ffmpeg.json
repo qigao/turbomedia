@@ -1,0 +1,8 @@
+{
+  "targets": {
+    "streamgraph_ffmpeg_link": {
+      "when": {"os": "linux", "config": "ffmpeg"},
+      "provider": {"path": "${envPath:MEDIA_SLATE_ROOT}/share/slate/vcpkg_ffmpeg/pkg.json"}
+    }
+  }
+}

@@ -1,3 +1,0 @@
-add_subdirectory(lemon) 
-add_subdirectory(monocypher)
-add_subdirectory(croar)

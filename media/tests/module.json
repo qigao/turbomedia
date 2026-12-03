@@ -9,7 +9,7 @@
         "config": "benchmark"
       },
       "private": {
-        "deps": ["salts_tinytest", "turbo_media_test_helpers", "turbo_media_codec", "salts_media"],
+        "deps": ["tinytest", "turbo_media_test_helpers", "turbo_media_codec", "media"],
         "includeDirs": [".", "../codec/include"]
       },
       "test": {
@@ -22,7 +22,7 @@
         "files": ["test_capture.c"]
       },
       "private": {
-        "deps": ["salts_tinytest", "salts_media"]
+        "deps": ["tinytest", "media"]
       },
       "test": {}
     },
@@ -42,7 +42,7 @@
         "files": ["test_integration.c"]
       },
       "private": {
-        "deps": ["salts_tinytest", "turbo_media_codec", "salts_media"],
+        "deps": ["tinytest", "turbo_media_codec", "media"],
         "includeDirs": ["../codec/include"]
       },
       "test": {}

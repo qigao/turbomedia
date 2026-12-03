@@ -4,31 +4,24 @@
     "turbo_media_pipeline": {
       "kind": "shared",
       "outputPrefix": "lib",
-      "sources": {
-        "files": ["src/turbo_pipeline.c", "src/turbo_pipeline_compositor.c", "src/pipeline_compositor_gpu.c"]
-      },
-      "public": {
-        "deps": ["salts_core"],
-        "includeDirs": ["../../media/codec/include", "include"]
-      },
+      "sources": {"files": ["src/turbo_pipeline.c", "src/turbo_pipeline_compositor.c"]},
+      "public": {"deps": ["salts"], "includeDirs": ["../../media/codec/include", "include"]},
       "private": {
-        "deps": ["salts_databind", "salts_cyaml", "turbo_media_runtime", "turbo_media_rtp", "vcpkg_ffmpeg"],
-        "libs": ["d3d11", "d3dcompiler", "dxgi", "dxguid"],
-        "defines": {
-          "SHARED_CXX": null,
-          "turbo_media_pipeline_EXPORTS": null
-        },
+        "deps": ["data_bind", "cyaml", "turbo_media_runtime", "turbo_media_rtp", "vcpkg_ffmpeg"],
+        "defines": {"SHARED_CXX": null, "turbo_media_pipeline_EXPORTS": null},
         "includeDirs": ["../../media/runtime/include", "../../sip/rtp/include"],
         "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter"]
       },
-      "install": {
-        "headers": [
-          {
-            "from": "include/*.h",
-            "to": "include"
-          }
-        ]
-      }
+      "install": {"headers": [{"from": "include/*.h", "to": "include"}]},
+      "when": {"os": ["windows", "linux"]},
+      "variants": [
+        {
+          "when": {"os": "windows"},
+          "sources": {"files": ["src/pipeline_compositor_gpu.c"]},
+          "private": {"libs": ["d3d11", "d3dcompiler", "dxgi", "dxguid"]}
+        },
+        {"when": {"os": "linux"}, "private": {"libs": ["m"]}}
+      ]
     }
   }
 }

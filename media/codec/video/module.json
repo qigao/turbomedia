@@ -9,8 +9,8 @@
         "includeDirs": ["include", "../include"]
       },
       "private": {
-        "deps": ["vcpkg_videocodec"],
-        "includeDirs": ["$vcpkg/include"],
+        "deps": ["platform_threads", "vcpkg_vpx", "vcpkg_openh264", "vcpkg_x265", "vcpkg_de265"],
+
         "defines": {
           "TURBO_MEDIA_HAS_VPX": null,
           "TURBO_MEDIA_HAS_H264": null,

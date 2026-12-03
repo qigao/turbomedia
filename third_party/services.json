@@ -1,0 +1,10 @@
+{
+  "targets": {
+    "data_bind": {"provider": {"path": "${envPath:SALTS_UTILS_ROOT}/share/slate/data_bind/pkg.json"}},
+    "data_bind_plugin": {"provider": {"path": "${envPath:SALTS_UTILS_ROOT}/share/slate/data_bind_plugin/pkg.json"}},
+    "jinja": {"provider": {"path": "${envPath:SALTS_UTILS_ROOT}/share/slate/jinja/pkg.json"}},
+    "chttp_app": {"provider": {"path": "${envPath:CHTTP_ROOT}/share/slate/chttp_app/pkg.json"}},
+    "chttp_server": {"provider": {"path": "${envPath:CHTTP_ROOT}/share/slate/chttp_server/pkg.json"}},
+    "chttp_client": {"provider": {"path": "${envPath:CHTTP_ROOT}/share/slate/chttp_client/pkg.json"}}
+  }
+}

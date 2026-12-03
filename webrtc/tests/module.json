@@ -2,12 +2,10 @@
   "targets": {
     "turbo_media_test_datachannel": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_datachannel.c"]
-      },
+      "sources": {"files": ["test_datachannel.c"]},
       "private": {
-        "deps": ["salts_tinytest", "salts_core", "cmeta_cstl", "turbo_media_datachannel", "turbo_media_sdp"],
-        "includeDirs": ["../include", "../src", "$vcpkg/include", "../../media/codec/include", "../../sip/sdp/include"]
+        "deps": ["tinytest", "salts", "cmeta_cstl", "turbo_media_datachannel", "turbo_media_sdp"],
+        "includeDirs": ["../include", "../src", "../../media/codec/include", "../../sip/sdp/include"]
       },
       "test": {}
     },
@@ -28,14 +26,15 @@
       },
       "private": {
         "deps": [
-          "salts_tinytest",
-          "salts_core",
+          "vcpkg_stb",
+          "tinytest",
+          "salts",
           "cmeta_cstl",
           "turbo_media_sdp",
-          "salts_ltvparser",
+          "ltv_parser",
           "turbo_media_cnet_adapter",
-          "salts_cnet",
-          "saltsnet_ice",
+          "cnet",
+          "SaltsICE",
           "vcpkg_usrsctp",
           "salts_crypto",
           "vcpkg_roaring"
@@ -43,78 +42,99 @@
         "includeDirs": [
           "../include",
           "../src",
-          "$vcpkg/include",
           "../../media/codec/include",
           "../../sip/sdp/include",
           "../../streaming/transport/internal"
         ],
-        "defines": {
-          "TURBO_MEDIA_TEST_DCEP_SENDV": "1",
-          "TURBO_MEDIA_TEST_CHANNEL_SENDV": "1"
-        }
+        "defines": {"TURBO_MEDIA_TEST_DCEP_SENDV": "1", "TURBO_MEDIA_TEST_CHANNEL_SENDV": "1"}
       },
+      "test": {"args": ["lifecycle"], "timeout": 30},
+      "variants": [
+        {
+          "when": {"config": "sctp-tsan", "os": "linux"},
+          "private": {"flags": ["-fsanitize=thread", "-fno-omit-frame-pointer", "-g"], "linkFlags": ["-fsanitize=thread"]}
+        }
+      ]
+    },
+    "turbo_media_test_datachannel_peer_destroy_drain_dtls_udp": {
+      "kind": "header_only",
+      "runtimeDeps": ["turbo_media_test_datachannel_peer_destroy_drain"],
       "test": {
+        "program": "${artifact:turbo_media_test_datachannel_peer_destroy_drain}",
+        "args": ["dtls-udp"],
+        "timeout": 30
+      }
+    },
+    "turbo_media_test_datachannel_peer_destroy_drain_dtls_tcp": {
+      "kind": "header_only",
+      "runtimeDeps": ["turbo_media_test_datachannel_peer_destroy_drain"],
+      "test": {
+        "program": "${artifact:turbo_media_test_datachannel_peer_destroy_drain}",
+        "args": ["dtls-tcp"],
         "timeout": 30
       }
     },
     "turbo_media_test_dc_msg": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_dc_msg.c"]
-      },
+      "sources": {"files": ["test_dc_msg.c"]},
       "private": {
         "deps": [
-          "salts_tinytest",
-          "salts_core",
+          "tinytest",
+          "salts",
           "cmeta_cstl",
           "turbo_media_datachannel",
           "turbo_media_sdp",
-          "salts_ltvparser"
+          "ltv_parser"
         ],
-        "includeDirs": ["../include", "../src", "$vcpkg/include", "../../media/codec/include", "../../sip/sdp/include"]
+        "includeDirs": ["../include", "../src", "../../media/codec/include", "../../sip/sdp/include"]
       },
       "test": {}
     },
     "turbo_media_test_dcep_ack_fault": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_dcep_ack_fault.c", "../src/turbo_datachannel_errors.c"]
-      },
+      "sources": {"files": ["test_dcep_ack_fault.c", "../src/turbo_datachannel_errors.c"]},
       "private": {
         "deps": [
-          "salts_tinytest",
-          "salts_core",
+          "tinytest",
+          "salts",
           "cmeta_cstl",
           "turbo_media_datachannel",
           "turbo_media_sdp",
-          "salts_cnet",
+          "cnet",
           "salts_crypto",
           "vcpkg_usrsctp",
           "vcpkg_roaring"
         ],
-        "includeDirs": ["../include", "../src", "$vcpkg/include", "../../media/codec/include", "../../sip/sdp/include"]
+        "includeDirs": ["../include", "../src", "../../media/codec/include", "../../sip/sdp/include"]
       },
-      "test": {}
+      "test": {},
+      "variants": [
+        {
+          "when": {"config": "sctp-tsan", "os": "linux"},
+          "private": {
+            "flags": ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"],
+            "linkFlags": ["-fsanitize=address,undefined"]
+          }
+        }
+      ]
     },
     "turbo_media_test_ice_integration": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
-      "sources": {
-        "files": ["test_ice_integration.c"]
-      },
+      "sources": {"files": ["test_ice_integration.c"]},
       "private": {
         "deps": [
-          "salts_tinytest",
-          "salts_core",
+          "tinytest",
+          "salts",
           "cmeta_cstl",
           "turbo_media_datachannel",
           "turbo_media_sdp",
           "turbo_media_webrtc",
-          "saltsnet_ice"
+          "SaltsICE"
         ],
         "includeDirs": [
           "../include",
           "../src",
-          "$vcpkg/include",
           "../../media/codec/include",
           "../../sip/sdp/include",
           "../../media/runtime/include"
@@ -124,13 +144,11 @@
     },
     "turbo_media_test_recognition_integration": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_recognition_integration.c"]
-      },
+      "sources": {"files": ["test_recognition_integration.c"]},
       "private": {
         "deps": [
-          "salts_tinytest",
-          "salts_core",
+          "tinytest",
+          "salts",
           "cmeta_cstl",
           "turbo_media_datachannel",
           "turbo_media_sdp",
@@ -140,7 +158,6 @@
         "includeDirs": [
           "../include",
           "../src",
-          "$vcpkg/include",
           "../src/rtc/media",
           "../../media/codec/include",
           "../../sip/sdp/include",
@@ -155,34 +172,28 @@
     },
     "turbo_media_test_revocation_fanout": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_revocation_fanout.c"]
-      },
+      "sources": {"files": ["test_revocation_fanout.c"]},
       "private": {
-        "deps": ["salts_tinytest", "salts_core", "cmeta_cstl", "turbo_media_auth"],
-        "includeDirs": ["../include", "../src", "$vcpkg/include", "../src/auth"]
+        "deps": ["tinytest", "salts", "cmeta_cstl", "turbo_media_auth"],
+        "includeDirs": ["../include", "../src", "../src/auth"]
       },
       "test": {}
     },
     "turbo_media_test_revocation_https": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_revocation_https.c"]
-      },
+      "sources": {"files": ["test_revocation_https.c"]},
       "private": {
-        "deps": ["salts_tinytest", "salts_core", "cmeta_cstl", "turbo_media_revocation_https", "chttp_client"],
-        "includeDirs": ["../include", "../src", "$vcpkg/include", "../src/auth"]
+        "deps": ["tinytest", "salts", "cmeta_cstl", "turbo_media_revocation_https", "chttp_client"],
+        "includeDirs": ["../include", "../src", "../src/auth"]
       },
       "test": {}
     },
     "turbo_media_test_salts_ice_owner": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_salts_ice_owner.c", "../src/salts_ice_owner.c"]
-      },
+      "sources": {"files": ["test_salts_ice_owner.c", "../src/salts_ice_owner.c"]},
       "private": {
-        "deps": ["salts_tinytest", "salts_core", "cmeta_cstl", "saltsnet_ice"],
-        "includeDirs": ["../include", "../src", "$vcpkg/include"]
+        "deps": ["tinytest", "salts", "cmeta_cstl", "SaltsICE"],
+        "includeDirs": ["../include", "../src"]
       },
       "test": {}
     },
@@ -197,20 +208,19 @@
       },
       "private": {
         "deps": [
-          "salts_tinytest",
-          "salts_core",
+          "tinytest",
+          "salts",
           "cmeta_cstl",
           "turbo_media_datachannel",
           "turbo_media_sdp",
           "turbo_media_auth",
           "turbo_media_tenant_quota",
-          "salts_tomlparser",
-          "salts_cnet"
+          "toml_parser",
+          "cnet"
         ],
         "includeDirs": [
           "../include",
           "../src",
-          "$vcpkg/include",
           "../apps/signaling_server/include",
           "../src/signaling",
           "../../media/codec/include",
@@ -226,29 +236,26 @@
     },
     "turbo_media_test_signaling_internals": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_signaling_internals.c", "../src/signaling/signaling_source_identity.c"]
-      },
+      "sources": {"files": ["test_signaling_internals.c", "../src/signaling/signaling_source_identity.c"]},
       "private": {
         "deps": [
-          "salts_tinytest",
-          "salts_core",
+          "tinytest",
+          "salts",
           "cmeta_cstl",
           "turbo_media_datachannel",
           "turbo_media_sdp",
-          "salts_cnet",
+          "cnet",
           "chttp_client",
           "chttp_app",
           "turbo_media_auth",
           "turbo_media_tenant_quota",
           "turbo_media_tenant_quota_wire",
-          "salts_jsonparser",
+          "json_parser",
           "salts_crypto"
         ],
         "includeDirs": [
           "../include",
           "../src",
-          "$vcpkg/include",
           "../src/security",
           "../../media/codec/include",
           "../../sip/sdp/include",
@@ -259,31 +266,27 @@
     },
     "turbo_media_test_signaling_json": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_signaling_json.c"]
-      },
+      "sources": {"files": ["test_signaling_json.c"]},
       "private": {
         "deps": [
-          "salts_tinytest",
-          "salts_core",
+          "tinytest",
+          "salts",
           "cmeta_cstl",
           "turbo_media_datachannel",
           "turbo_media_sdp",
-          "salts_jsonparser"
+          "json_parser"
         ],
-        "includeDirs": ["../include", "../src", "$vcpkg/include", "../../media/codec/include", "../../sip/sdp/include"]
+        "includeDirs": ["../include", "../src", "../../media/codec/include", "../../sip/sdp/include"]
       },
       "test": {}
     },
     "turbo_media_test_signaling_lifecycle": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_signaling_lifecycle.c"]
-      },
+      "sources": {"files": ["test_signaling_lifecycle.c"]},
       "private": {
         "deps": [
-          "salts_tinytest",
-          "salts_core",
+          "tinytest",
+          "salts",
           "cmeta_cstl",
           "turbo_media_datachannel",
           "turbo_media_sdp",
@@ -297,7 +300,6 @@
         "includeDirs": [
           "../include",
           "../src",
-          "$vcpkg/include",
           "../../media/codec/include",
           "../../sip/sdp/include",
           "../../streaming/transport/include",
@@ -313,24 +315,20 @@
     },
     "turbo_media_test_signaling_source_identity": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_signaling_source_identity.c", "../src/signaling/signaling_source_identity.c"]
-      },
+      "sources": {"files": ["test_signaling_source_identity.c", "../src/signaling/signaling_source_identity.c"]},
       "private": {
-        "deps": ["salts_tinytest", "salts_core", "cmeta_cstl", "salts_cnet"],
-        "includeDirs": ["../include", "../src", "$vcpkg/include"]
+        "deps": ["tinytest", "salts", "cmeta_cstl", "cnet"],
+        "includeDirs": ["../include", "../src"]
       },
       "test": {}
     },
     "turbo_media_test_simulcast": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_simulcast.c"]
-      },
+      "sources": {"files": ["test_simulcast.c"]},
       "private": {
         "deps": [
-          "salts_tinytest",
-          "salts_core",
+          "tinytest",
+          "salts",
           "cmeta_cstl",
           "turbo_media_datachannel",
           "turbo_media_sdp",
@@ -341,7 +339,6 @@
         "includeDirs": [
           "../include",
           "../src",
-          "$vcpkg/include",
           "../src/rtc/media",
           "../../media/codec/include",
           "../../sip/sdp/include",
@@ -356,13 +353,11 @@
     },
     "turbo_media_test_speech_integration": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_speech_integration.c"]
-      },
+      "sources": {"files": ["test_speech_integration.c"]},
       "private": {
         "deps": [
-          "salts_tinytest",
-          "salts_core",
+          "tinytest",
+          "salts",
           "cmeta_cstl",
           "turbo_media_datachannel",
           "turbo_media_sdp",
@@ -372,7 +367,6 @@
         "includeDirs": [
           "../include",
           "../src",
-          "$vcpkg/include",
           "../src/rtc/media",
           "../../media/codec/include",
           "../../sip/sdp/include",
@@ -387,34 +381,36 @@
     },
     "turbo_media_test_tenant_quota_wire": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_tenant_quota_wire.c"]
-      },
+      "sources": {"files": ["test_tenant_quota_wire.c"]},
       "private": {
         "deps": [
-          "salts_tinytest",
-          "salts_core",
+          "tinytest",
+          "salts",
           "cmeta_cstl",
           "turbo_media_tenant_quota_wire",
           "turbo_media_tenant_quota"
         ],
-        "includeDirs": ["../include", "../src", "$vcpkg/include", "../src/security"]
+        "includeDirs": ["../include", "../src", "../src/security"]
       },
       "test": {}
     },
     "turbo_media_test_webrtc": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_webrtc.c"]
-      },
+      "sources": {"files": ["test_webrtc.c", "whep_udp_proxy.c"]},
       "private": {
         "deps": [
-          "salts_tinytest",
+          "tinytest",
+          "turbo_media_server_rtsp",
+          "turbo_media_rtp",
+          "turbo_media_rtsp",
+          "turbo_media_datachannel",
+          "turbo_media_sdp",
+          "SaltsICE",
           "turbo_media_webrtc",
           "turbo_media_runtime",
           "turbo_media_pipeline",
           "turbo_media_transport",
-          "salts_core",
+          "salts",
           "turbo_media_rtc"
         ],
         "includeDirs": [
@@ -431,28 +427,28 @@
           "../../media/containers/muxer/include"
         ]
       },
-      "test": {}
+      "test": {},
+      "when": {"os": ["windows", "linux"]},
+      "variants": [{"when": {"os": "windows"}, "private": {"libs": ["ws2_32"]}}]
     },
     "turbo_media_test_webrtc_e2e": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
-      "sources": {
-        "files": ["test_e2e_connection.c"]
-      },
+      "sources": {"files": ["test_e2e_connection.c"]},
       "private": {
         "deps": [
-          "salts_tinytest",
-          "salts_core",
+          "tinytest",
+          "salts",
           "cmeta_cstl",
           "turbo_media_datachannel",
           "turbo_media_sdp",
           "turbo_media_webrtc",
           "turbo_media_rtc",
-          "saltsnet_ice"
+          "SaltsICE"
         ],
         "includeDirs": [
           "../include",
           "../src",
-          "$vcpkg/include",
           "../../media/codec/include",
           "../../sip/sdp/include",
           "../../media/runtime/include",
@@ -473,8 +469,8 @@
       "target": {
         "kind": "executable",
         "private": {
-          "deps": ["salts_tinytest", "salts_core", "cmeta_cstl", "turbo_media_auth", "salts_crypto"],
-          "includeDirs": ["../include", "../src", "$vcpkg/include", "../src/auth"]
+          "deps": ["tinytest", "salts", "cmeta_cstl", "turbo_media_auth", "salts_crypto"],
+          "includeDirs": ["../include", "../src", "../src/auth"]
         },
         "test": {}
       }
@@ -486,8 +482,8 @@
         "kind": "executable",
         "private": {
           "deps": [
-            "salts_tinytest",
-            "salts_core",
+            "tinytest",
+            "salts",
             "cmeta_cstl",
             "turbo_media_datachannel",
             "turbo_media_sdp",
@@ -496,7 +492,6 @@
           "includeDirs": [
             "../include",
             "../src",
-            "$vcpkg/include",
             "../src/rtc/media",
             "../../media/codec/include",
             "../../sip/sdp/include",
@@ -516,7 +511,7 @@
       "target": {
         "kind": "executable",
         "private": {
-          "deps": ["salts_tinytest", "turbo_media_rtc_client"],
+          "deps": ["tinytest", "turbo_media_rtc_client"],
           "includeDirs": ["../../media/codec/include", "../include"]
         },
         "test": {}
@@ -529,8 +524,8 @@
         "kind": "executable",
         "private": {
           "deps": [
-            "salts_tinytest",
-            "salts_core",
+            "tinytest",
+            "salts",
             "cmeta_cstl",
             "turbo_media_datachannel",
             "turbo_media_sdp",
@@ -540,7 +535,6 @@
           "includeDirs": [
             "../include",
             "../src",
-            "$vcpkg/include",
             "../src/rtc/media",
             "../../media/codec/include",
             "../../sip/sdp/include",
@@ -560,8 +554,8 @@
       "target": {
         "kind": "executable",
         "private": {
-          "deps": ["salts_tinytest", "salts_core", "cmeta_cstl", "turbo_media_tenant_quota"],
-          "includeDirs": ["../include", "../src", "$vcpkg/include", "../src/security"]
+          "deps": ["tinytest", "salts", "cmeta_cstl", "turbo_media_tenant_quota"],
+          "includeDirs": ["../include", "../src", "../src/security"]
         },
         "test": {}
       }

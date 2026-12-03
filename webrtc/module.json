@@ -16,7 +16,7 @@
         "includeDirs": ["src/auth"]
       },
       "private": {
-        "deps": ["salts_jsonparser", "salts_crypto", "salts_core"]
+        "deps": ["json_parser", "salts_crypto", "salts"]
       }
     },
     "turbo_media_datachannel": {
@@ -35,15 +35,16 @@
         ]
       },
       "public": {
-        "deps": ["turbo_media_sdp", "salts_ltvparser"],
+        "deps": ["turbo_media_sdp", "ltv_parser"],
         "includeDirs": ["../media/codec/include", "include"]
       },
       "private": {
         "deps": [
+          "vcpkg_stb",
           "turbo_media_cnet_adapter",
-          "salts_cnet",
-          "saltsnet_ice",
-          "salts_core",
+          "cnet",
+          "SaltsICE",
+          "salts",
           "cmeta_cstl",
           "vcpkg_usrsctp",
           "salts_crypto",
@@ -86,10 +87,14 @@
         "includeDirs": ["src/http"]
       },
       "private": {
-        "deps": ["chttp_client", "salts_cnet", "salts_core"]
+        "deps": ["chttp_client", "cnet", "salts"]
       },
       "install": {
         "headers": [
+          {
+            "from": "src/http/turbo_http_media_client.h",
+            "to": "include"
+          },
           {
             "from": "include/http_api.h",
             "to": "include"
@@ -106,7 +111,7 @@
         "includeDirs": ["src/auth"]
       },
       "private": {
-        "deps": ["turbo_media_auth", "turbo_media_transport", "salts_jsonparser"],
+        "deps": ["turbo_media_auth", "turbo_media_transport", "json_parser"],
         "includeDirs": ["../media/codec/include", "../streaming/transport/include"]
       }
     },
@@ -144,12 +149,12 @@
       "private": {
         "deps": [
           "turbo_media_codec",
-          "saltsnet_ice",
-          "salts_cnet",
-          "salts_core",
+          "SaltsICE",
+          "cnet",
+          "salts",
           "cmeta_cstl",
           "vcpkg_srtp2",
-          "salts_media"
+          "media"
         ],
         "includeDirs": [
           "src",
@@ -212,11 +217,11 @@
         ]
       },
       "public": {
-        "deps": ["salts_media"],
+        "deps": ["media"],
         "includeDirs": ["../media/codec/include", "include"]
       },
       "private": {
-        "deps": ["turbo_media_rtc", "turbo_media_http_media_client", "salts_media", "salts_core"],
+        "deps": ["turbo_media_rtc", "turbo_media_http_media_client", "media", "salts"],
         "includeDirs": [
           "src/http",
           "../sip/sdp/include",
@@ -271,10 +276,11 @@
         "includeDirs": ["src/security"]
       },
       "private": {
-        "deps": ["turbo_media_tenant_quota", "salts_jsonparser"]
+        "deps": ["turbo_media_tenant_quota", "json_parser"]
       }
     },
     "turbo_media_webrtc": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "shared",
       "outputPrefix": "lib",
       "sources": {
@@ -287,14 +293,14 @@
         ]
       },
       "public": {
-        "deps": ["turbo_media_runtime", "turbo_media_datachannel", "saltsnet_ice"],
+        "deps": ["turbo_media_runtime", "turbo_media_datachannel", "SaltsICE"],
         "includeDirs": ["../media/codec/include", "include"],
         "defines": {
           "TURBO_MEDIA_HAS_WEBRTC": null
         }
       },
       "private": {
-        "deps": ["turbo_media_rtc", "turbo_media_sdp", "salts_core"],
+        "deps": ["turbo_media_rtc", "turbo_media_sdp", "salts"],
         "defines": {
           "SHARED_CXX": null,
           "turbo_media_webrtc_EXPORTS": null
@@ -338,7 +344,7 @@
         ]
       },
       "public": {
-        "deps": ["salts_cnet", "chttp_server"],
+        "deps": ["cnet", "chttp_server"],
         "includeDirs": ["../media/codec/include", "include"],
         "defines": {
           "TURBO_MEDIA_HAS_WEBRTC_SIGNALING": null
@@ -350,11 +356,11 @@
           "turbo_media_tenant_quota",
           "turbo_media_tenant_quota_wire",
           "chttp_app",
-          "salts_jsonparser",
-          "salts_core",
+          "json_parser",
+          "salts",
           "cmeta_cstl"
         ],
-        "includeDirs": ["$vcpkg/include", "src/auth", "src/security"],
+        "includeDirs": ["src/auth", "src/security"],
         "defines": {
           "SHARED_CXX": null,
           "turbo_media_webrtc_signaling_EXPORTS": null

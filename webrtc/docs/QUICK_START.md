@@ -6,27 +6,14 @@ Get started with TurboMedia WebRTC in 5 minutes.
 
 ### Prerequisites
 
-```bash
-# Ubuntu/Debian
-sudo apt-get install cmake ninja-build
-
-# macOS
-brew install cmake ninja
-
-# Windows (vcpkg)
-vcpkg install
-```
-
-Set `SALTS_CNET_ROOT` to the SaltsCNet SDK that exports the DTLS-SRTP API.
-The CMake presets resolve the remaining native dependencies from the vcpkg manifest.
+Install Slate 0.1.26, Ninja, the native compiler and the matching split SDKs. The [repository build instructions](../../README.md#构建) list the environment variables and host generators.
 
 ### Build
 
 ```bash
 git clone https://github.com/qigao/turbomedia.git
 cd turbomedia
-cmake -B build -G Ninja
-cmake --build build
+slate build --preset release --build-dir build
 ```
 
 ## Basic P2P Connection

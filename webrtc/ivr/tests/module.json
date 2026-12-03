@@ -2,24 +2,20 @@
   "targets": {
     "test_ivr_control_ws": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_ivr_control_ws.c", "../src/ivr_control_ws.c", "../src/ivr_thread.c"]
-      },
+      "sources": {"files": ["test_ivr_control_ws.c", "../src/ivr_control_ws.c", "../src/ivr_thread.c"]},
       "private": {
-        "deps": ["chttp_client", "chttp_app", "salts_cnet", "salts_core", "salts_tinytest", "mingw_threads"],
-        "libs": ["ws2_32"],
+        "deps": ["chttp_server", "cmeta_cmeta", "chttp_client", "chttp_app", "cnet", "salts", "tinytest", "platform_threads"],
         "includeDirs": ["../src", "../include"]
       },
-      "test": {}
+      "test": {},
+      "when": {"os": ["windows", "linux"]},
+      "variants": [{"when": {"os": "windows"}, "private": {"libs": ["ws2_32"]}}]
     },
     "test_ivr_openai_provider": {
       "kind": "executable",
-      "sources": {
-        "files": ["test_ivr_openai_provider.c", "../../apps/ivr_worker/ivr_speech_session_factory.c"]
-      },
+      "sources": {"files": ["test_ivr_openai_provider.c", "../../apps/ivr_worker/ivr_speech_session_factory.c"]},
       "private": {
-        "deps": ["turbo_media_ivr", "salts_tinytest"],
-        "libs": ["ws2_32"],
+        "deps": ["turbo_media_ivr", "tinytest"],
         "includeDirs": [
           "../src",
           "../include",
@@ -30,11 +26,11 @@
           "../../../media/speech/include",
           "$builddir/webrtc/ivr/generated"
         ],
-        "defines": {
-          "IVR_TEST_SCHEMA_PATH": "\"$root/webrtc/ivr/schema/turbomedia_ivr_v2.schema\""
-        }
+        "defines": {"IVR_TEST_SCHEMA_PATH": "\"$root/webrtc/ivr/schema/turbomedia_ivr_v2.schema\""}
       },
-      "test": {}
+      "test": {},
+      "when": {"os": ["windows", "linux"]},
+      "variants": [{"when": {"os": "windows"}, "private": {"libs": ["ws2_32"]}}]
     }
   },
   "forEach": [
@@ -58,10 +54,8 @@
       "target": {
         "kind": "executable",
         "private": {
-          "defines": {
-            "IVR_TEST_SCHEMA_PATH": "\"$root/webrtc/ivr/schema/turbomedia_ivr_v2.schema\""
-          },
-          "deps": ["turbo_media_ivr", "salts_tinytest"],
+          "defines": {"IVR_TEST_SCHEMA_PATH": "\"$root/webrtc/ivr/schema/turbomedia_ivr_v2.schema\""},
+          "deps": ["turbo_media_ivr", "tinytest"],
           "includeDirs": [
             "../src",
             "../include",
@@ -70,10 +64,11 @@
             "../../../media/codec/include",
             "../../../media/speech/include",
             "$builddir/webrtc/ivr/generated"
-          ],
-          "libs": ["ws2_32"]
+          ]
         },
-        "test": {}
+        "test": {},
+        "when": {"os": ["windows", "linux"]},
+        "variants": [{"when": {"os": "windows"}, "private": {"libs": ["ws2_32"]}}]
       }
     }
   ]

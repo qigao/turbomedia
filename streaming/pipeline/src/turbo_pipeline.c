@@ -1,3 +1,4 @@
+#include "../../../internal/turbo_bind_fields.h"
 #include "turbo_pipeline.h"
 #include "pipeline_compositor_internal.h"
 
@@ -467,7 +468,7 @@ static int pipeline_copy_optional_string(const DataBindValue *object, const char
                                          turbo_pipeline_error_t *error, const char *node_id) {
     const DataBindValue *value = pipeline_field(object, name);
     if (!value) return 1;
-    return pipeline_copy_string(destination, capacity, data_bind_value_as_string(value), error,
+    return pipeline_copy_string(destination, capacity, tm_bind_string(value), error,
                                 node_id, name);
 }
 
@@ -489,7 +490,7 @@ static int pipeline_copy_options(const DataBindValue *config, pipeline_node_t *n
                                   node->id, "option key") ||
             !pipeline_copy_string(node->config.options[i].value,
                                   sizeof(node->config.options[i].value),
-                                  data_bind_value_as_string(entry.value), error, node->id,
+                                  tm_bind_string(entry.value), error, node->id,
                                   "option value"))
             return 0;
     }
@@ -544,10 +545,10 @@ static int pipeline_read_node_config(const DataBindValue *config, pipeline_node_
 #define PIPELINE_READ_INT(name, member)                                                    \
     do {                                                                                   \
         field = pipeline_field(config, name);                                               \
-        if (field) node->config.member = data_bind_value_as_int(field);                     \
+        if (field) node->config.member = tm_bind_int32(field);                     \
     } while (0)
     field = pipeline_field(config, "bitrate");
-    if (field) node->config.bitrate = data_bind_value_as_int64(field);
+    if (field) node->config.bitrate = tm_bind_int64(field);
     PIPELINE_READ_INT("width", width);
     PIPELINE_READ_INT("height", height);
     PIPELINE_READ_INT("frame_rate", frame_rate);
@@ -1171,14 +1172,14 @@ static int pipeline_read_yaml(turbo_pipeline_t *pipeline, const char *yaml, size
         data_bind_free(codec);
         return 0;
     }
-    if (strcmp(data_bind_value_as_string(pipeline_field(header, "api_version")),
+    if (strcmp(tm_bind_string(pipeline_field(header, "api_version")),
                "turbo.media.pipeline/v1") != 0) {
         pipeline_error_set(error, TURBO_PIPELINE_ECONFIG, NULL,
                            "api_version must be turbo.media.pipeline/v1");
         goto fail;
     }
     if (!pipeline_copy_string(pipeline->id, sizeof(pipeline->id),
-                              data_bind_value_as_string(pipeline_field(header, "id")), error,
+                              tm_bind_string(pipeline_field(header, "id")), error,
                               NULL, "id"))
         goto fail;
 
@@ -1189,9 +1190,9 @@ static int pipeline_read_yaml(turbo_pipeline_t *pipeline, const char *yaml, size
                                        &limits, &bind_error);
     if (status == DATA_BIND_OK) {
         const DataBindValue *value = pipeline_field(limits, "open_timeout_ms");
-        if (value) pipeline->open_timeout_ms = data_bind_value_as_int(value);
+        if (value) pipeline->open_timeout_ms = tm_bind_int32(value);
         value = pipeline_field(limits, "io_timeout_ms");
-        if (value) pipeline->io_timeout_ms = data_bind_value_as_int(value);
+        if (value) pipeline->io_timeout_ms = tm_bind_int32(value);
     } else if (!strstr(bind_error.message, "matched no values")) {
         pipeline_error_set(error, TURBO_PIPELINE_ECONFIG, NULL,
                            "limits validation failed: %s", bind_error.message);
@@ -1226,13 +1227,13 @@ static int pipeline_read_yaml(turbo_pipeline_t *pipeline, const char *yaml, size
         char config_path[64];
         const char *kind;
         if (!pipeline_copy_string(node->id, sizeof(node->id),
-                                  data_bind_value_as_string(pipeline_field(value, "id")),
+                                  tm_bind_string(pipeline_field(value, "id")),
                                   error, NULL, "node id"))
             goto fail;
-        kind = data_bind_value_as_string(pipeline_field(value, "kind"));
+        kind = tm_bind_string(pipeline_field(value, "kind"));
         node->kind = pipeline_parse_kind(kind);
         if (!pipeline_copy_string(node->factory, sizeof(node->factory),
-                                  data_bind_value_as_string(pipeline_field(value, "factory")),
+                                  tm_bind_string(pipeline_field(value, "factory")),
                                   error, node->id, "factory"))
             goto fail;
         snprintf(config_path, sizeof(config_path), "/nodes[%zu]/config", i);
@@ -1268,8 +1269,8 @@ static int pipeline_read_yaml(turbo_pipeline_t *pipeline, const char *yaml, size
     }
     for (i = 0; i < pipeline->edge_count; ++i) {
         const DataBindValue *value = data_bind_value_at(edges, i);
-        const char *from = data_bind_value_as_string(pipeline_field(value, "from"));
-        const char *to = data_bind_value_as_string(pipeline_field(value, "to"));
+        const char *from = tm_bind_string(pipeline_field(value, "from"));
+        const char *to = tm_bind_string(pipeline_field(value, "to"));
         if (!pipeline_parse_endpoint(from, pipeline->edges[i].from_id,
                                      sizeof(pipeline->edges[i].from_id),
                                      pipeline->edges[i].from_pad,

@@ -1,12 +1,13 @@
 {
   "targets": {
     "test_ivr_control_adapter": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": ["test_ivr_control_adapter.c", "../src/ivr_control_adapter.c"]
       },
       "private": {
-        "deps": ["turbo_media_rtc_apps", "turbo_media_rtc", "turbo_media_ivr", "salts_tinytest"],
+        "deps": ["turbo_media_rtc_apps", "turbo_media_rtc", "turbo_media_ivr", "tinytest"],
         "includeDirs": [
           "../include",
           "../src",
@@ -32,13 +33,11 @@
       }
     },
     "test_ivr_whip_transport": {
+      "runtimeDeps": ["sfu_node"],
       "kind": "executable",
-      "sources": {
-        "files": ["test_ivr_whip_transport.c"]
-      },
+      "sources": {"files": ["test_ivr_whip_transport.c"]},
       "private": {
-        "deps": ["turbo_media_ivr_rtc", "salts_tinytest", "turbo_media_rtp"],
-        "libs": ["ws2_32"],
+        "deps": ["turbo_media_ivr_rtc", "tinytest", "turbo_media_rtp"],
         "includeDirs": [
           "../../../ivr/src",
           "../../../ivr/include",
@@ -53,16 +52,14 @@
           "../../../../media/containers/demuxer/include",
           "../../../../media/containers/muxer/include"
         ],
-        "defines": {
-          "TEST_BIN_DIR": "\"$builddir/bin\"",
-          "SFU_NODE_BIN": "\"sfu_node\""
-        }
+        "defines": {"TEST_BIN_DIR": "\"$builddir/bin\"", "SFU_NODE_BIN": "\"sfu_node\""}
       },
-      "test": {
-        "timeout": 240
-      }
+      "test": {"timeout": 240},
+      "when": {"os": ["windows", "linux"]},
+      "variants": [{"when": {"os": "windows"}, "private": {"libs": ["ws2_32"]}}]
     },
     "test_room_service_app": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": [
@@ -88,12 +85,12 @@
           "turbo_media_tenant_quota",
           "turbo_media_tenant_quota_wire",
           "salts_crypto",
-          "salts_core",
-          "salts_jsonparser",
-          "salts_tomlparser",
-          "salts_cyaml",
-          "salts_datetimeparser",
-          "salts_tinytest",
+          "salts",
+          "json_parser",
+          "toml_parser",
+          "cyaml",
+          "datetime_parser",
+          "tinytest",
           "turbo_media_ivr",
           "turbo_media_sdp",
           "turbo_media_rtp"
@@ -130,13 +127,11 @@
       }
     },
     "test_sfu_minimal_environment": {
+      "runtimeDeps": ["sfu_node"],
       "kind": "executable",
-      "sources": {
-        "files": ["test_sfu_minimal_environment.c"]
-      },
+      "sources": {"files": ["test_sfu_minimal_environment.c"]},
       "private": {
-        "deps": ["turbo_media_ivr", "salts_tinytest"],
-        "libs": ["ws2_32"],
+        "deps": ["turbo_media_ivr", "tinytest"],
         "includeDirs": [
           "../../../tests",
           "../../../ivr/src",
@@ -145,22 +140,20 @@
           "../../../../media/speech/include",
           "$builddir/webrtc/ivr/generated"
         ],
-        "defines": {
-          "TEST_BIN_DIR": "\"$builddir/bin\"",
-          "SFU_NODE_BIN": "\"sfu_node\""
-        }
+        "defines": {"TEST_BIN_DIR": "\"$builddir/bin\"", "SFU_NODE_BIN": "\"sfu_node\""}
       },
-      "test": {
-        "timeout": 60
-      }
+      "test": {"timeout": 60},
+      "when": {"os": ["windows", "linux"]},
+      "variants": [{"when": {"os": "windows"}, "private": {"libs": ["ws2_32"]}}]
     },
     "turbo_media_test_room_service_config": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": ["test_room_service_config.c", "../src/config.c"]
       },
       "private": {
-        "deps": ["turbo_media_auth", "salts_tinytest", "salts_core", "salts_tomlparser"],
+        "deps": ["turbo_media_auth", "tinytest", "salts", "toml_parser"],
         "includeDirs": ["../include", "../../../src/auth"],
         "defines": {
           "ROOM_SERVICE_CONFIG_EXAMPLE_PATH": "\"$root/webrtc/apps/room_service/config/room_service.toml.example\""
@@ -169,6 +162,7 @@
       "test": {}
     },
     "turbo_media_test_room_service_dry_run": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "header_only",
       "runtimeDeps": ["room_service"],
       "test": {
@@ -178,15 +172,14 @@
       }
     },
     "turbo_media_test_room_service_log_redaction": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "header_only",
       "runtimeDeps": ["room_service"],
       "test": {
         "timeout": 10,
-        "tool": "cmake",
+        "tool": "check-process",
         "args": [
-          "-DREJECT_OUTPUT=room-log-secret|room-url-secret|room-node-secret|room-auth-secret",
-          "-P",
-          "$root/cmake/RunSlateCheck.cmake",
+          "--reject", "room-log-secret|room-url-secret|room-node-secret|room-auth-secret",
           "--",
           "${artifact:room_service}",
           "--config",

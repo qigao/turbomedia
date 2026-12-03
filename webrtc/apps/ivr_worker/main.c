@@ -8,6 +8,7 @@
  * Run loop stops on SIGINT/SIGTERM: begin_drain -> stop subscriber -> destroy
  * gateway -> destroy worker. `--dry-run` validates the config and exercises
  * worker/session creation without touching CHTTP H1 WebSocket. */
+#include "../../../internal/turbo_bind_fields.h"
 #include "ivr/ivr_worker.h"
 #include "ivr_media_bot.h"
 #include "ivr_openai_provider.h"
@@ -1806,18 +1807,18 @@ static void handle_reply(const uint8_t *frame, size_t len) {
         int status = -1;
         const char *message_id = "";
         if (codec &&
-            data_bind_object_from_bin(codec, "WorkerSyncResultV1",
+            data_bind_object_from(codec, "WorkerSyncResultV1", DATA_BIND_FORMAT_BINARY,
                                       frame + IVR_FRAME_HEADER_SIZE,
-                                      len - IVR_FRAME_HEADER_SIZE, &obj,
+                                      len - IVR_FRAME_HEADER_SIZE, NULL, &obj,
                                       &err) == DATA_BIND_OK) {
             const DataBindValue *root = data_bind_object_value(obj);
             const DataBindValue *v = data_bind_value_get(root, "status_code");
             if (v) {
-                status = data_bind_value_as_int(v);
+                status = tm_bind_int32(v);
             }
             v = data_bind_value_get(root, "message_id");
-            if (v && data_bind_value_as_string(v)) {
-                message_id = data_bind_value_as_string(v);
+            if (v && tm_bind_string(v)) {
+                message_id = tm_bind_string(v);
             }
             if (status != IVR_OK && strncmp(message_id, "ws-", 3) == 0 &&
                 ivr_worker_active_sessions(g_worker) > 0) {

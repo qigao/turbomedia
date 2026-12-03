@@ -46,9 +46,9 @@ static DataBindObject *make_join(void) {
         "\"expected_room_version\":42,\"participant_role\":\"ivr-bot\"}";
     DataBindError error = DATA_BIND_ERROR_INIT;
     DataBindObject *object = NULL;
-    check_equal(data_bind_object_from_json(
-                          g_codec, "ConferenceJoinCommandV1", json,
-                          sizeof(json) - 1, &object, &error), DATA_BIND_OK);
+    check_equal(data_bind_object_from(
+                          g_codec, "ConferenceJoinCommandV1", DATA_BIND_FORMAT_JSON, json,
+                          sizeof(json) - 1, NULL, &object, &error), DATA_BIND_OK);
     return object;
 }
 
@@ -154,9 +154,9 @@ void test_object_type_mismatch_rejected(void) {
     DataBindObject *object = NULL;
     ivr_frame_info_t info = join_info(IVR_FMT_BIN);
 
-    check_equal(data_bind_object_from_json(
-                          g_codec, "WorkerSyncCommandV1", json,
-                          sizeof(json) - 1, &object, &error), DATA_BIND_OK);
+    check_equal(data_bind_object_from(
+                          g_codec, "WorkerSyncCommandV1", DATA_BIND_FORMAT_JSON, json,
+                          sizeof(json) - 1, NULL, &object, &error), DATA_BIND_OK);
     check_equal(ivr_protocol_encode(g_codec, &info, object, frame,
                                           sizeof(frame), &frame_len), IVR_EINVAL);
     check_equal((uint64_t)(frame_len), (uint64_t)(0));

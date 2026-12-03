@@ -2,6 +2,7 @@
   "include": ["tests/module.json"],
   "targets": {
     "ivr_worker": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
         "files": [
@@ -22,7 +23,7 @@
           "chttp_client",
           "chttp_server",
           "chttp_app",
-          "salts_tomlparser",
+          "toml_parser",
           "turbo_media_rtp"
         ],
         "includeDirs": [

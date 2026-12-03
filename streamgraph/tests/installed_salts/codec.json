@@ -1,0 +1,88 @@
+{
+  "targets": {
+    "streamgraph_ace_codec_101": {
+      "kind": "shared",
+      "testOnly": true,
+      "sources": {"files": ["real_component_provider.c"]},
+      "private": {
+        "deps": [
+          "cmeta_provider",
+          "cnet",
+          "turbo_media_streamgraph",
+          "streamgraph_test_ffmpeg",
+          "vcpkg_ffmpeg"
+        ],
+        "defines": {"TM_TEST_DSO_GENERATION": "101", "TM_TEST_FFMPEG_DSO": "1", "SHARED_CXX": null},
+        "flags": ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function"]
+      },
+      "when": {"os": "linux"}
+    },
+    "streamgraph_ace_codec_102": {
+      "kind": "shared",
+      "testOnly": true,
+      "sources": {"files": ["real_component_provider.c"]},
+      "private": {
+        "deps": [
+          "cmeta_provider",
+          "cnet",
+          "turbo_media_streamgraph",
+          "streamgraph_test_ffmpeg",
+          "vcpkg_ffmpeg"
+        ],
+        "defines": {"TM_TEST_DSO_GENERATION": "102", "TM_TEST_FFMPEG_DSO": "1", "SHARED_CXX": null},
+        "flags": ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function"]
+      },
+      "when": {"os": "linux"}
+    },
+    "streamgraph_ace_component_plugin_test": {
+      "kind": "executable",
+      "sources": {"files": ["test_component_plugin.c"]},
+      "runtimeDeps": ["streamgraph_ace_codec_101", "streamgraph_ace_codec_102"],
+      "private": {
+        "deps": [
+          "cmeta_ace",
+          "cmeta_plugin",
+          "cnet",
+          "platform_threads",
+          "turbo_media_streamgraph",
+          "streamgraph_test_ffmpeg",
+          "vcpkg_ffmpeg"
+        ],
+        "flags": ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function"],
+        "defines": {"TM_TEST_FFMPEG_DSO": "1"}
+      },
+      "test": {
+        "name": "streamgraph_ace_component_plugin",
+        "timeout": 90,
+        "args": ["${artifact:streamgraph_ace_codec_101}", "${artifact:streamgraph_ace_codec_102}"]
+      },
+      "when": {"os": "linux"},
+      "variants": [{"when": {"config": "instrumented"}, "private": {"defines": {"TM_TEST_FFMPEG_INNER_GATE": "1"}}}]
+    },
+    "streamgraph_ace_delayed_component_plugin_test": {
+      "kind": "executable",
+      "sources": {"files": ["test_delayed_component_plugin.c"]},
+      "runtimeDeps": ["streamgraph_ace_codec_101", "streamgraph_ace_codec_102"],
+      "private": {
+        "deps": [
+          "cmeta_ace",
+          "cmeta_plugin",
+          "cnet",
+          "platform_threads",
+          "turbo_media_streamgraph",
+          "streamgraph_test_ffmpeg",
+          "vcpkg_ffmpeg"
+        ],
+        "flags": ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function"],
+        "defines": {"TM_TEST_FFMPEG_DSO": "1"}
+      },
+      "test": {
+        "name": "streamgraph_ace_delayed_component_plugin",
+        "timeout": 90,
+        "args": ["${artifact:streamgraph_ace_codec_101}", "${artifact:streamgraph_ace_codec_102}"]
+      },
+      "when": {"os": "linux"},
+      "variants": [{"when": {"config": "instrumented"}, "private": {"defines": {"TM_TEST_FFMPEG_INNER_GATE": "1"}}}]
+    }
+  }
+}

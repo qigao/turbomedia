@@ -3,6 +3,16 @@ name: StreamGraph native FFmpeg decode provider
 'on':
   pull_request:
     paths:
+      - "streamgraph/slate.json"
+      - "slates/media-ports.json"
+      - "slates/slate.json"
+      - "slates/Platforms.json"
+      - "ci/restore-media-cache.py"
+      - "ci/sdk-lock.json"
+      - ".github/actions/setup-slate/**"
+      - "streamgraph/adapters/ffmpeg/tests/install_consumer/**"
+      - "streamgraph/adapters/ffmpeg/*.json"
+      - ".github/workflows/streamgraph-ffmpeg-provider.yml"
       - 'streamgraph/src/**/*.[ch]'
       - 'streamgraph/include/**/*.[ch]'
       - 'media/codec/include/turbo_export.h'
@@ -13,6 +23,16 @@ name: StreamGraph native FFmpeg decode provider
   push:
     branches: [master]
     paths:
+      - "streamgraph/slate.json"
+      - "slates/media-ports.json"
+      - "slates/slate.json"
+      - "slates/Platforms.json"
+      - "ci/restore-media-cache.py"
+      - "ci/sdk-lock.json"
+      - ".github/actions/setup-slate/**"
+      - "streamgraph/adapters/ffmpeg/tests/install_consumer/**"
+      - "streamgraph/adapters/ffmpeg/*.json"
+      - ".github/workflows/streamgraph-ffmpeg-provider.yml"
       - 'streamgraph/src/**/*.[ch]'
       - 'streamgraph/include/**/*.[ch]'
       - 'media/codec/include/turbo_export.h'
@@ -36,38 +56,35 @@ jobs:
         mode: [native, asan-ubsan, tsan]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Install desktop libavcodec development dependencies
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: qigao/vcpkg-cache
+          ref: ec58174a83d92c8423feeb9d4aac05219bb03424
+          path: build/ci-infrastructure/vcpkg-cache
+          persist-credentials: false
+      - name: Install native tools and system dependencies
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libavcodec-dev libavutil-dev pkg-config ninja-build
-          pkg-config --modversion libavcodec libavutil
-      - name: Configure and compile real FFmpeg Provider
-        shell: bash
+          sudo apt-get install -y --no-install-recommends pkgconf ninja-build libpipewire-0.3-dev libx11-dev libxext-dev
+      - name: Restore released FFmpeg port
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python ci/restore-media-cache.py x64-linux x64-linux
+      - uses: ./.github/actions/setup-slate
+      - name: Export the FFmpeg port with Slate
         run: |
-          set -euo pipefail
-          opts=()
-          if [ "${{ matrix.mode }}" = "asan-ubsan" ]; then
-            opts+=(-DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer")
-            opts+=(-DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined")
-            opts+=(-DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined")
-          elif [ "${{ matrix.mode }}" = "tsan" ]; then
-            opts+=(-DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer")
-            opts+=(-DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer")
-            opts+=(-DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread")
-            opts+=(-DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread")
-          fi
-          cmake -S streamgraph -B "streamgraph/build/ffmpeg-${{ matrix.mode }}" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug \
-            -DBUILD_TESTING=ON \
-            -DTM_STREAMGRAPH_ENABLE_FFMPEG_PROVIDER=ON \
-            "${opts[@]}"
-          cmake --build "streamgraph/build/ffmpeg-${{ matrix.mode }}" \
-            --target streamgraph_ffmpeg_decode_test streamgraph_ffmpeg_async_test streamgraph_ffmpeg_delayed_drain_test streamgraph_ffmpeg_delayed_provider_test
-      - name: Test owner decoded-frame lifetime, QoS and EOF
-        shell: bash
+          prefix="$RUNNER_TEMP/ffmpeg-sdk"
+          slate install --root slates --preset release --platform linux-x64 --components runtime,dev --prefix "$prefix"
+          echo "MEDIA_SLATE_ROOT=$prefix" >> "$GITHUB_ENV"
+      - name: Build and test the FFmpeg provider
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+        run: slate test --root streamgraph --preset ffmpeg-${{ matrix.mode }} --compiler gcc --label ffmpeg
+      - name: Verify the installed FFmpeg SDK from C and C++
+        if: matrix.mode == 'native'
+        env:
+          TURBOMEDIA_ROOT: ${{ runner.temp }}/sg-sdk
         run: |
-          set -euo pipefail
-          if [ "${{ matrix.mode }}" = "asan-ubsan" ]; then export ASAN_OPTIONS=detect_leaks=1; fi
-          ctest --test-dir "streamgraph/build/ffmpeg-${{ matrix.mode }}" \
-            -R 'streamgraph_ffmpeg_' --no-tests=error --output-on-failure --timeout 60
+          slate install --root streamgraph --preset ffmpeg-native --components runtime,dev --prefix "$TURBOMEDIA_ROOT"
+          slate test --root streamgraph/adapters/ffmpeg/tests/install_consumer

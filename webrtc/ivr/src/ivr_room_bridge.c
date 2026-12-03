@@ -1,3 +1,4 @@
+#include "../../../internal/turbo_bind_fields.h"
 #include "ivr_room_bridge.h"
 #include "ivr_frame.h"
 #include "ivr_thread.h"
@@ -511,7 +512,7 @@ static const char *ivr_type_name_find(uint16_t type_id) {
 
 static uint64_t field_u64(const DataBindValue *root, const char *field) {
     const DataBindValue *v = data_bind_value_get(root, field);
-    return v ? data_bind_value_as_uint64(v) : 0;
+    return v ? tm_bind_uint64(v) : 0;
 }
 
 static uint32_t field_u32(const DataBindValue *root, const char *field) {
@@ -521,25 +522,25 @@ static uint32_t field_u32(const DataBindValue *root, const char *field) {
 
 static int field_bool(const DataBindValue *root, const char *field) {
     const DataBindValue *v = data_bind_value_get(root, field);
-    return v ? data_bind_value_as_bool(v) : 0;
+    return v ? tm_bind_bool(v) : 0;
 }
 
 static const char *field_text(const DataBindValue *root, const char *field) {
     const DataBindValue *value = data_bind_value_get(root, field);
-    return value ? data_bind_value_as_string(value) : NULL;
+    return value ? tm_bind_string(value) : NULL;
 }
 
 static void field_str(const DataBindValue *root, const char *field, char *out,
                       size_t out_size) {
     const DataBindValue *v = data_bind_value_get(root, field);
-    const char *s = v ? data_bind_value_as_string(v) : "";
+    const char *s = v ? tm_bind_string(v) : "";
     snprintf(out, out_size, "%s", s ? s : "");
 }
 
 static int field_str_checked(const DataBindValue *root, const char *field,
                              char *out, size_t out_size, int required) {
     const DataBindValue *value = data_bind_value_get(root, field);
-    const char *text = value ? data_bind_value_as_string(value) : NULL;
+    const char *text = value ? tm_bind_string(value) : NULL;
     size_t size = text ? strlen(text) : 0u;
     if (!out || out_size == 0 || size >= out_size ||
         (required && size == 0)) {
@@ -572,9 +573,9 @@ ivr_status_t ivr_room_decode_frame(DataBind *codec, const uint8_t *frame,
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
     const char *type_name = ivr_type_name_find(info.schema_type_id);
-    if (data_bind_object_from_bin(codec, type_name,
+    if (data_bind_object_from(codec, type_name, DATA_BIND_FORMAT_BINARY,
                                   frame + IVR_FRAME_HEADER_SIZE,
-                                  len - IVR_FRAME_HEADER_SIZE, &obj,
+                                  len - IVR_FRAME_HEADER_SIZE, NULL, &obj,
                                   &err) != DATA_BIND_OK) {
         return IVR_ESTATE;
     }
@@ -628,9 +629,9 @@ static ivr_status_t ivr_room_decode_call_result(
         info.schema_type_id != type_id) {
         return IVR_ESTATE;
     }
-    if (data_bind_object_from_bin(codec, type_name,
+    if (data_bind_object_from(codec, type_name, DATA_BIND_FORMAT_BINARY,
                                   frame + IVR_FRAME_HEADER_SIZE,
-                                  len - IVR_FRAME_HEADER_SIZE, &obj,
+                                  len - IVR_FRAME_HEADER_SIZE, NULL, &obj,
                                   &err) != DATA_BIND_OK) {
         return IVR_ESTATE;
     }
@@ -643,7 +644,7 @@ static ivr_status_t ivr_room_decode_call_result(
     field_str(root, "call_id", out->call_id, sizeof(out->call_id));
     out->call_generation = field_u64(root, "call_generation");
     status = data_bind_value_get(root, "status_code");
-    out->status_code = status ? data_bind_value_as_int(status) : IVR_ESTATE;
+    out->status_code = status ? tm_bind_int32(status) : IVR_ESTATE;
     field_str(root, "error_code", out->error_code, sizeof(out->error_code));
     field_str(root, "error_message", out->error_message,
               sizeof(out->error_message));
@@ -715,9 +716,9 @@ ivr_status_t ivr_room_decode_media_event(DataBind *codec,
     if (ivr_frame_decode(frame, len, &info) != IVR_OK ||
         info.format != IVR_FMT_BIN || info.kind != IVR_KIND_EVENT ||
         info.schema_type_id != IVR_TYPE_MEDIA_EVENT_V1 ||
-        data_bind_object_from_bin(codec, "MediaEventV1",
+        data_bind_object_from(codec, "MediaEventV1", DATA_BIND_FORMAT_BINARY,
                                   frame + IVR_FRAME_HEADER_SIZE,
-                                  len - IVR_FRAME_HEADER_SIZE, &object,
+                                  len - IVR_FRAME_HEADER_SIZE, NULL, &object,
                                   &error) != DATA_BIND_OK) {
         return IVR_ESTATE;
     }
@@ -814,8 +815,8 @@ static int decode_inventory_record(DataBind *codec, const json_value_t *item,
     }
     json = json_serialize(item, &json_size);
     if (!json ||
-        data_bind_object_from_json(codec, "WorkerMediaInventoryRecordV2",
-                                   json, json_size, &object,
+        data_bind_object_from(codec, "WorkerMediaInventoryRecordV2", DATA_BIND_FORMAT_JSON,
+                                   json, json_size, NULL, &object,
                                    &error) != DATA_BIND_OK) {
         json_serialize_free(json);
         return 0;
@@ -886,9 +887,9 @@ ivr_status_t ivr_room_decode_inventory_page(
     if (ivr_frame_decode(frame, len, &info) != IVR_OK ||
         info.format != IVR_FMT_BIN || info.kind != IVR_KIND_RESULT ||
         info.schema_type_id != IVR_TYPE_WORKER_MEDIA_INVENTORY_PAGE_V1 ||
-        data_bind_object_from_bin(codec, "WorkerMediaInventoryPageV1",
+        data_bind_object_from(codec, "WorkerMediaInventoryPageV1", DATA_BIND_FORMAT_BINARY,
                                   frame + IVR_FRAME_HEADER_SIZE,
-                                  len - IVR_FRAME_HEADER_SIZE, &object,
+                                  len - IVR_FRAME_HEADER_SIZE, NULL, &object,
                                   &error) != DATA_BIND_OK) {
         return IVR_ESTATE;
     }
@@ -919,7 +920,7 @@ ivr_status_t ivr_room_decode_inventory_page(
     out->page.total_active = field_u32(root, "total_active");
     out->page.count = field_u32(root, "count");
     out->page.has_more = field_bool(root, "has_more");
-    out->status_code = status_value ? data_bind_value_as_int(status_value) : 1;
+    out->status_code = status_value ? tm_bind_int32(status_value) : 1;
     records_count = json_array_size(records);
     if (out->status_code > 0 ||
         out->page.count > IVR_WORKER_INVENTORY_MAX_PAGE_SIZE ||
@@ -1001,8 +1002,8 @@ ivr_status_t ivr_room_bridge_encode_participant_joined(
     }
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    if (data_bind_object_from_json(codec, "ConferenceParticipantJoinedEventV1",
-                                   json, strlen(json), &obj, &err) !=
+    if (data_bind_object_from(codec, "ConferenceParticipantJoinedEventV1", DATA_BIND_FORMAT_JSON,
+                                   json, strlen(json), NULL, &obj, &err) !=
         DATA_BIND_OK) {
         return IVR_EINVAL;
     }
@@ -1102,8 +1103,8 @@ ivr_status_t ivr_room_bridge_publish_worker_lost(
     ivr_json_builder_string_cstr(&jb, reason);
     ivr_json_builder_raw(&jb, "}");
     if (!ivr_json_builder_ok(&jb) ||
-        data_bind_object_from_json(bridge->codec, "IvrWorkerLostEventV1",
-                                   json, strlen(json), &obj, &err) !=
+        data_bind_object_from(bridge->codec, "IvrWorkerLostEventV1", DATA_BIND_FORMAT_JSON,
+                                   json, strlen(json), NULL, &obj, &err) !=
             DATA_BIND_OK ||
         data_bind_object_serialize_bin(bridge->codec, obj, &bin, &bin_len,
                                        &err) != DATA_BIND_OK) {
@@ -1175,7 +1176,7 @@ ivr_status_t ivr_room_bridge_encode_snapshot(
     }
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    if (data_bind_object_from_json(codec, "RoomSnapshotV1", json, strlen(json),
+    if (data_bind_object_from(codec, "RoomSnapshotV1", DATA_BIND_FORMAT_JSON, json, strlen(json), NULL,
                                    &obj, &err) != DATA_BIND_OK) {
         return IVR_EINVAL;
     }
@@ -1235,8 +1236,8 @@ ivr_status_t ivr_room_encode_worker_sync_result(
     }
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    if (data_bind_object_from_json(codec, "WorkerSyncResultV1", json,
-                                   strlen(json), &obj, &err) != DATA_BIND_OK) {
+    if (data_bind_object_from(codec, "WorkerSyncResultV1", DATA_BIND_FORMAT_JSON, json,
+                                   strlen(json), NULL, &obj, &err) != DATA_BIND_OK) {
         return IVR_EINVAL;
     }
     uint8_t *bin = NULL;
@@ -1309,8 +1310,8 @@ ivr_status_t ivr_room_encode_result(
     }
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    if (data_bind_object_from_json(codec, "IvrCommandResultV1", json,
-                                   strlen(json), &obj, &err) != DATA_BIND_OK) {
+    if (data_bind_object_from(codec, "IvrCommandResultV1", DATA_BIND_FORMAT_JSON, json,
+                                   strlen(json), NULL, &obj, &err) != DATA_BIND_OK) {
         return IVR_EINVAL;
     }
     uint8_t *bin = NULL;
@@ -1752,8 +1753,8 @@ ivr_status_t ivr_room_bridge_encode_dispatch(
     }
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    if (data_bind_object_from_json(codec, "CallDispatchCommandV1", json,
-                                   strlen(json), &obj, &err) != DATA_BIND_OK) {
+    if (data_bind_object_from(codec, "CallDispatchCommandV1", DATA_BIND_FORMAT_JSON, json,
+                                   strlen(json), NULL, &obj, &err) != DATA_BIND_OK) {
         return IVR_EINVAL;
     }
     uint8_t *bin = NULL;
@@ -1817,8 +1818,8 @@ ivr_status_t ivr_room_bridge_encode_release(
     }
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    if (data_bind_object_from_json(codec, "CallReleaseCommandV1", json,
-                                   strlen(json), &obj, &err) != DATA_BIND_OK) {
+    if (data_bind_object_from(codec, "CallReleaseCommandV1", DATA_BIND_FORMAT_JSON, json,
+                                   strlen(json), NULL, &obj, &err) != DATA_BIND_OK) {
         return IVR_EINVAL;
     }
     uint8_t *bin = NULL;
@@ -1907,8 +1908,8 @@ ivr_status_t ivr_room_bridge_encode_dispatch_v2(
     }
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    if (data_bind_object_from_json(codec, "CallDispatchCommandV2", json,
-                                   strlen(json), &obj, &err) != DATA_BIND_OK) {
+    if (data_bind_object_from(codec, "CallDispatchCommandV2", DATA_BIND_FORMAT_JSON, json,
+                                   strlen(json), NULL, &obj, &err) != DATA_BIND_OK) {
         return IVR_EINVAL;
     }
     uint8_t *bin = NULL;
@@ -2077,7 +2078,7 @@ ivr_status_t ivr_room_bridge_encode_media_command(
     ivr_json_builder_raw(&builder, "}");
 #undef MEDIA_COMMAND_STRING
     if (!ivr_json_builder_ok(&builder) ||
-        data_bind_object_from_json(codec, type_name, json, strlen(json),
+        data_bind_object_from(codec, type_name, DATA_BIND_FORMAT_JSON, json, strlen(json), NULL,
                                    &object, &error) != DATA_BIND_OK ||
         data_bind_object_serialize_bin(codec, object, &binary, &binary_size,
                                        &error) != DATA_BIND_OK) {
@@ -2167,8 +2168,8 @@ ivr_status_t ivr_room_bridge_encode_inventory_query(
 #undef INVENTORY_QUERY_NUMBER
     ivr_json_builder_raw(&builder, "}");
     if (!ivr_json_builder_ok(&builder) ||
-        data_bind_object_from_json(codec, "WorkerMediaInventoryQueryV1", json,
-                                   strlen(json), &object,
+        data_bind_object_from(codec, "WorkerMediaInventoryQueryV1", DATA_BIND_FORMAT_JSON, json,
+                                   strlen(json), NULL, &object,
                                    &error) != DATA_BIND_OK ||
         data_bind_object_serialize_bin(codec, object, &binary, &binary_size,
                                        &error) != DATA_BIND_OK) {

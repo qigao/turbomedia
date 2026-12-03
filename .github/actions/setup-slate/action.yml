@@ -1,0 +1,12 @@
+name: Set up Slate
+description: Install the repository's pinned Slate CLI for the runner
+runs:
+  using: composite
+  steps:
+    - id: host
+      shell: bash
+      run: echo "rid=$(echo "${RUNNER_OS}-${RUNNER_ARCH}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+    - uses: qigao/salts-base/.github/actions/setup-slate@f136c90bb4c2057e9bc5d6a2415720cd674849d5
+      with:
+        version: '0.1.26'
+        rid: ${{ steps.host.outputs.rid }}

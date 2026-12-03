@@ -2,6 +2,7 @@
  * Spins the ivr_room_bridge server + the control WebSocket client gateway and
  * verifies: command frame round-trip, IvrCommandResultV1 reply, message_id
  * idempotency, and stale expected_room_version rejection. */
+#include "../../../internal/turbo_bind_fields.h"
 #include "ivr_control_gateway.h"
 #include "ivr_room_bridge.h"
 #include "ivr_frame.h"
@@ -145,15 +146,15 @@ static int wait_reply(int timeout_ms) {
 static uint64_t result_u64(const char *field) {
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    if (data_bind_object_from_bin(g_codec, "IvrCommandResultV1",
+    if (data_bind_object_from(g_codec, "IvrCommandResultV1", DATA_BIND_FORMAT_BINARY,
                                   g_reply + IVR_FRAME_HEADER_SIZE,
-                                  g_reply_len - IVR_FRAME_HEADER_SIZE, &obj,
+                                  g_reply_len - IVR_FRAME_HEADER_SIZE, NULL, &obj,
                                   &err) != DATA_BIND_OK) {
         return UINT64_MAX;
     }
     const DataBindValue *root = data_bind_object_value(obj);
     const DataBindValue *v = data_bind_value_get(root, field);
-    uint64_t out = v ? data_bind_value_as_uint64(v) : UINT64_MAX;
+    uint64_t out = v ? tm_bind_uint64(v) : UINT64_MAX;
     data_bind_object_free(obj);
     return out;
 }
@@ -161,15 +162,15 @@ static uint64_t result_u64(const char *field) {
 static int result_i32(const char *field) {
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    if (data_bind_object_from_bin(g_codec, "IvrCommandResultV1",
+    if (data_bind_object_from(g_codec, "IvrCommandResultV1", DATA_BIND_FORMAT_BINARY,
                                   g_reply + IVR_FRAME_HEADER_SIZE,
-                                  g_reply_len - IVR_FRAME_HEADER_SIZE, &obj,
+                                  g_reply_len - IVR_FRAME_HEADER_SIZE, NULL, &obj,
                                   &err) != DATA_BIND_OK) {
         return INT32_MAX;
     }
     const DataBindValue *root = data_bind_object_value(obj);
     const DataBindValue *v = data_bind_value_get(root, field);
-    int out = v ? data_bind_value_as_int(v) : INT32_MAX;
+    int out = v ? tm_bind_int32(v) : INT32_MAX;
     data_bind_object_free(obj);
     return out;
 }
@@ -177,13 +178,13 @@ static int result_i32(const char *field) {
 static void result_string(const char *field, char *out, size_t out_size) {
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    if (data_bind_object_from_bin(g_codec, "IvrCommandResultV1",
+    if (data_bind_object_from(g_codec, "IvrCommandResultV1", DATA_BIND_FORMAT_BINARY,
                                   g_reply + IVR_FRAME_HEADER_SIZE,
-                                  g_reply_len - IVR_FRAME_HEADER_SIZE, &obj,
+                                  g_reply_len - IVR_FRAME_HEADER_SIZE, NULL, &obj,
                                   &err) == DATA_BIND_OK) {
         const DataBindValue *root = data_bind_object_value(obj);
         const DataBindValue *v = data_bind_value_get(root, field);
-        const char *s = v ? data_bind_value_as_string(v) : "";
+        const char *s = v ? tm_bind_string(v) : "";
         snprintf(out, out_size, "%s", s ? s : "");
         data_bind_object_free(obj);
     } else {
@@ -338,36 +339,36 @@ void test_worker_sync_roundtrip(void) {
     check_equal((uint32_t)(info.schema_type_id), (uint32_t)(IVR_TYPE_WORKER_SYNC_RESULT_V1));
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    check_equal(data_bind_object_from_bin(g_codec, "WorkerSyncResultV1",
+    check_equal(data_bind_object_from(g_codec, "WorkerSyncResultV1", DATA_BIND_FORMAT_BINARY,
                                                 g_reply + IVR_FRAME_HEADER_SIZE,
                                                 g_reply_len -
-                                                    IVR_FRAME_HEADER_SIZE,
+                                                    IVR_FRAME_HEADER_SIZE, NULL,
                                                 &obj, &err), DATA_BIND_OK);
     const DataBindValue *root = data_bind_object_value(obj);
     const DataBindValue *sc = data_bind_value_get(root, "status_code");
     check_not_null(sc);
-    check_equal((int)(data_bind_value_as_int(sc)), (int)(0));
+    check_equal((int)(tm_bind_int32(sc)), (int)(0));
     const DataBindValue *mid = data_bind_value_get(root, "message_id");
     check_not_null(mid);
-    check_equal(data_bind_value_as_string(mid), "ws-1");
+    check_equal(tm_bind_string(mid), "ws-1");
     const DataBindValue *wid = data_bind_value_get(root, "worker_id");
     check_not_null(wid);
-    check_equal(data_bind_value_as_string(wid), "ivr-worker-test");
+    check_equal(tm_bind_string(wid), "ivr-worker-test");
     data_bind_object_free(obj);
 }
 
 static int worker_sync_status(void) {
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    if (data_bind_object_from_bin(g_codec, "WorkerSyncResultV1",
+    if (data_bind_object_from(g_codec, "WorkerSyncResultV1", DATA_BIND_FORMAT_BINARY,
                                   g_reply + IVR_FRAME_HEADER_SIZE,
-                                  g_reply_len - IVR_FRAME_HEADER_SIZE, &obj,
+                                  g_reply_len - IVR_FRAME_HEADER_SIZE, NULL, &obj,
                                   &err) != DATA_BIND_OK) {
         return INT32_MAX;
     }
     const DataBindValue *root = data_bind_object_value(obj);
     const DataBindValue *v = data_bind_value_get(root, "status_code");
-    int out = v ? data_bind_value_as_int(v) : INT32_MAX;
+    int out = v ? tm_bind_int32(v) : INT32_MAX;
     data_bind_object_free(obj);
     return out;
 }
@@ -934,15 +935,15 @@ static void decode_str(const char *type_name, const uint8_t *frame,
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
     out[0] = '\0';
-    if (data_bind_object_from_bin(g_codec, type_name,
+    if (data_bind_object_from(g_codec, type_name, DATA_BIND_FORMAT_BINARY,
                                   frame + IVR_FRAME_HEADER_SIZE,
-                                  len - IVR_FRAME_HEADER_SIZE, &obj,
+                                  len - IVR_FRAME_HEADER_SIZE, NULL, &obj,
                                   &err) != DATA_BIND_OK) {
         return;
     }
     const DataBindValue *root = data_bind_object_value(obj);
     const DataBindValue *v = data_bind_value_get(root, field);
-    const char *s = v ? data_bind_value_as_string(v) : "";
+    const char *s = v ? tm_bind_string(v) : "";
     snprintf(out, out_size, "%s", s ? s : "");
     data_bind_object_free(obj);
 }

@@ -7,6 +7,7 @@
  *  2. Live WebSocket client/server round trip over the real aggregate: a join is
  *     applied to the room, message_id retry replays, stale expected version is
  *     rejected (IVR_EVERSION) without mutating the room. */
+#include "../../../../internal/turbo_bind_fields.h"
 #include "ivr_control_adapter.h"
 #include "ivr_control_gateway.h"
 #include "ivr_frame.h"
@@ -84,15 +85,15 @@ static int wait_command(int timeout_ms) {
 static uint64_t reply_u64(const char *field) {
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    if (data_bind_object_from_bin(g_codec, "IvrCommandResultV1",
+    if (data_bind_object_from(g_codec, "IvrCommandResultV1", DATA_BIND_FORMAT_BINARY,
                                   g_reply + IVR_FRAME_HEADER_SIZE,
-                                  g_reply_len - IVR_FRAME_HEADER_SIZE, &obj,
+                                  g_reply_len - IVR_FRAME_HEADER_SIZE, NULL, &obj,
                                   &err) != DATA_BIND_OK) {
         return UINT64_MAX;
     }
     const DataBindValue *root = data_bind_object_value(obj);
     const DataBindValue *v = data_bind_value_get(root, field);
-    uint64_t out = v ? data_bind_value_as_uint64(v) : UINT64_MAX;
+    uint64_t out = v ? tm_bind_uint64(v) : UINT64_MAX;
     data_bind_object_free(obj);
     return out;
 }
@@ -100,15 +101,15 @@ static uint64_t reply_u64(const char *field) {
 static int reply_i32(const char *field) {
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    if (data_bind_object_from_bin(g_codec, "IvrCommandResultV1",
+    if (data_bind_object_from(g_codec, "IvrCommandResultV1", DATA_BIND_FORMAT_BINARY,
                                   g_reply + IVR_FRAME_HEADER_SIZE,
-                                  g_reply_len - IVR_FRAME_HEADER_SIZE, &obj,
+                                  g_reply_len - IVR_FRAME_HEADER_SIZE, NULL, &obj,
                                   &err) != DATA_BIND_OK) {
         return INT32_MAX;
     }
     const DataBindValue *root = data_bind_object_value(obj);
     const DataBindValue *v = data_bind_value_get(root, field);
-    int out = v ? data_bind_value_as_int(v) : INT32_MAX;
+    int out = v ? tm_bind_int32(v) : INT32_MAX;
     data_bind_object_free(obj);
     return out;
 }
@@ -116,15 +117,15 @@ static int reply_i32(const char *field) {
 static int worker_reply_i32(const char *field) {
     DataBindError err = DATA_BIND_ERROR_INIT;
     DataBindObject *obj = NULL;
-    if (data_bind_object_from_bin(g_codec, "WorkerSyncResultV1",
+    if (data_bind_object_from(g_codec, "WorkerSyncResultV1", DATA_BIND_FORMAT_BINARY,
                                   g_reply + IVR_FRAME_HEADER_SIZE,
-                                  g_reply_len - IVR_FRAME_HEADER_SIZE, &obj,
+                                  g_reply_len - IVR_FRAME_HEADER_SIZE, NULL, &obj,
                                   &err) != DATA_BIND_OK) {
         return INT32_MAX;
     }
     const DataBindValue *root = data_bind_object_value(obj);
     const DataBindValue *v = data_bind_value_get(root, field);
-    int out = v ? data_bind_value_as_int(v) : INT32_MAX;
+    int out = v ? tm_bind_int32(v) : INT32_MAX;
     data_bind_object_free(obj);
     return out;
 }
@@ -695,17 +696,17 @@ static int sync_worker(const char *message_prefix) {
         if (ivr_control_gateway_send_worker_sync(g_gateway, message_id) !=
                 IVR_OK ||
             !wait_reply(8000) ||
-            data_bind_object_from_bin(
-                g_codec, "WorkerSyncResultV1",
+            data_bind_object_from(
+                g_codec, "WorkerSyncResultV1", DATA_BIND_FORMAT_BINARY,
                 g_reply + IVR_FRAME_HEADER_SIZE,
-                g_reply_len - IVR_FRAME_HEADER_SIZE, &obj,
+                g_reply_len - IVR_FRAME_HEADER_SIZE, NULL, &obj,
                 &err) != DATA_BIND_OK) {
             continue;
         }
         const DataBindValue *root = data_bind_object_value(obj);
         const DataBindValue *status =
             data_bind_value_get(root, "status_code");
-        int synced = status && data_bind_value_as_int(status) == 0;
+        int synced = status && tm_bind_int32(status) == 0;
         data_bind_object_free(obj);
         if (synced) {
             return 1;

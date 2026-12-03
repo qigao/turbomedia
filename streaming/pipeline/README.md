@@ -126,7 +126,7 @@ join timer，不会等待剩余时长。
 长时网络 smoke 配置还包括
 [`examples/public_hls_to_matroska.yml`](../../examples/public_hls_to_matroska.yml)。
 它锁定 Apple 示例的单一 video media playlist，避免 master playlist 的多
-rendition 枚举，并适合手动执行带 `--stop-after` 的有界验证，不进入默认 CTest。
+rendition 枚举，并适合手动执行带 `--stop-after` 的有界验证，不进入默认测试。
 FFmpeg 依赖已启用 vcpkg 的 `xml2`、`opus` 与 `openh264` feature，使 `dash`
 demuxer、实时 `libopus` 和 `libopenh264` 编码器可用。公开 DASH 转封装配置见
 [`examples/public_dash_to_matroska.yml`](../../examples/public_dash_to_matroska.yml)。
@@ -370,9 +370,9 @@ Salts Crypto 校验远端证书指纹并导出密钥，libSRTP 保护媒体报�
 
 逐帧编辑用例检查 NV12 输入经过缩放和格式转换后的 YUV420P 各平面，
 逐字节核对写出的像素，并验证 Runtime/RTP 视频路径、回调失败和控制面状态。
-可用 `ctest --test-dir <build-dir> -R '^turbo_media_test_pipeline$' --output-on-failure`
+可用 `slate test --preset tests --filter turbo_media_test_pipeline`
 运行这些用例。
-合成器用例通过 `ctest --test-dir <build-dir> -R '^turbo_media_test_pipeline_compositor$'`
+合成器用例通过 `slate test --preset tests --filter turbo_media_test_pipeline_compositor`
 运行，验证 Alpha、负行跨度、合成像素、辅路选帧、满队列与 H.264 色彩标签。
 有 Direct3D 11 硬件时，还会逐字节比较 CPU 和 GPU 的 I420 输出，并根据输出核对所有亮度桶和时间戳。
 

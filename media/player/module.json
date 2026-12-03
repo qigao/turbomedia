@@ -8,7 +8,7 @@
         "files": ["ffmpeg_player.c"]
       },
       "public": {
-        "deps": ["turbo_media_codec", "turbo_media_demuxer", "salts_media"],
+        "deps": ["turbo_media_codec", "turbo_media_demuxer", "media"],
         "includeDirs": ["../codec/include"]
       },
       "private": {

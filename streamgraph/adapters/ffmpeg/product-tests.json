@@ -1,0 +1,23 @@
+{
+  "targets": {
+    "streamgraph_test_ffmpeg": {
+      "kind": "shared",
+      "sources": {
+        "files": [
+          "src/turbo_streamgraph_ffmpeg.c",
+          "src/turbo_streamgraph_ffmpeg_async.c",
+          "src/turbo_streamgraph_ffmpeg_delayed.c"
+        ]
+      },
+      "public": {"deps": ["turbo_media_streamgraph"], "includeDirs": ["include"]},
+      "private": {
+        "deps": ["vcpkg_ffmpeg"],
+        "defines": {"SHARED_CXX": null},
+        "flags": ["-Wall", "-Wextra", "-Werror", "-pedantic"]
+      },
+      "when": {"os": "linux"},
+      "testOnly": true
+    },
+    "streamgraph_ffmpeg_link": {"kind": "header_only", "when": {"config": "ffmpeg", "os": "linux"}, "public": {"deps": ["vcpkg_ffmpeg"]}}
+  }
+}

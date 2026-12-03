@@ -4,7 +4,7 @@ TurboMedia 2.0 is a C11/C++17 multimedia runtime with one build graph, explicit
 ownership, bounded resources, fail-fast configuration, and platform-selected
 capabilities.
 
-When documentation and code disagree, the CMake graph, public headers, and
+When documentation and code disagree, the Slate graph, public headers, and
 runtime behavior are the source of truth.
 
 ## 1. Architectural rules
@@ -72,7 +72,7 @@ mobile adapters"]
 | `streamgraph/` | Typed media graph and provider integration |
 
 Muxer and demuxer share format code in `media/containers/common/`.
-`TurboMedia::Transport` provides the CNet, HTTP, and URL adapters.
+`turbo_media_transport` provides the CNet, HTTP, and URL adapters.
 The layout follows the existing build domains and preserves installed header
 paths and platform availability. Source tools and CI path
 filters use the new paths. The directory moves and build-path changes can be
@@ -82,20 +82,20 @@ SIP signaling depends on the shared Salts core, containers, crypto and threads.
 The SIP client composes it with the shared transport and audio codec targets.
 WebRTC and streaming adapters use the media server runtime to publish and
 subscribe to sources. Each protocol module owns its wire state and builds its
-targets from its own CMake entry point.
+targets from its module.json.
 
 ### Components
 
 The shared layer is always built.
 
-- `TurboMedia::MediaRuntime` owns the media-source registry, tracks, frame
+- `turbo_media_runtime` owns the media-source registry, tracks, frame
   publishing, and subscriptions. Its desktop build also owns server runtime
   and protocol session state.
-- `TurboMedia::Codec` owns codec-facing conversion.
-- `TurboMedia::Muxer` / `TurboMedia::Demuxer` own container boundaries.
-- `TurboMedia::Transport` owns the shared network adapters.
-- `TurboMedia::SIP` owns SIP signaling. `TurboMedia::RTP` owns media packet I/O.
-- `TurboMedia::RTSP` owns protocol parsing/session logic.
+- `turbo_media_codec` owns codec-facing conversion.
+- `turbo_media_muxer` / `turbo_media_demuxer` own container boundaries.
+- `turbo_media_transport` owns the shared network adapters.
+- `turbo_media_sip` owns SIP signaling. `turbo_media_rtp` owns media packet I/O.
+- `turbo_media_rtsp` owns protocol parsing/session logic.
 - FFmpeg types do not enter the public media ABI.
 
 `media/containers/common/codec_helpers` remains internal to the classic
@@ -118,8 +118,8 @@ flowchart LR
   Capture --> Processing --> Queue --> Codec --> Playback
 ```
 
-`TurboMedia::ClientProcessing` owns processing lifecycle and bounded queues.
-`TurboMedia::Player` combines container/codec logic with playback.
+`turbo_media_client_processing` owns processing lifecycle and bounded queues.
+`turbo_media_player` combines container/codec logic with playback.
 Platform adapters never replace Salts device ownership.
 
 ### SIP voice
@@ -132,8 +132,8 @@ and stop, and resource drain across the two owners.
 
 `SIP`, `RTP`, `SDP`, and `AudioCodec` can be installed together as static
 components. PCM is the device boundary. Apps can supply their own audio I/O or
-use `Salts::Media`. SIP code links `TurboMedia::SIP`; media packet code links
-`TurboMedia::RTP`.
+use `Salts::Media`. SIP code links `turbo_media_sip`; media packet code links
+`turbo_media_rtp`.
 
 `sip_registration_poll` drives REGISTER retries and renewal from the signaling
 owner, with the existing UAC transaction handling retransmissions and timeout.
@@ -145,7 +145,7 @@ The registration uses SHA-256 when offered and supports legacy MD5 and `qop=auth
 Digest registration, UTF-8 MESSAGE, and PCMU audio use the loopback registrar and
 separate signaling and media UDP ports in tests.
 
-`TurboMedia::SIPClient` composes `SIP`, `SDP`, `RTP` and `AudioCodec` behind
+`turbo_media_sip_client` composes `SIP`, `SDP`, `RTP` and `AudioCodec` behind
 one account handle and one current call. It owns registration and call state,
 codec instances, RTP time and the RTCP report schedule. The application owns
 signal routing, media endpoints, playout timing and device I/O. The two
@@ -169,7 +169,7 @@ deploy one TurboMedia client DLL. The application still owns both transports
 and can link the low-level components separately.
 
 Windows applications moving from the static client rebuild against
-`TurboMedia::SIPClient` from a fresh SDK prefix and deploy the DLLs from that
+`turbo_media_sip_client` from a fresh SDK prefix and deploy the DLLs from that
 prefix together. To roll back, restore the previous SDK and rebuild its
 consumers. The transport callback contract and media formats carry over.
 
@@ -178,7 +178,7 @@ sections by setting port zero, and uses the offered payload mapping. The RTC
 PeerConnection already computes its WebRTC-specific answer and calls the
 serializer with the negotiated SDP.
 
-`TurboMedia::RTPICE` is an optional transport for an RTP/RTCP-mux media session.
+`turbo_media_rtp_ice` is an optional transport for an RTP/RTCP-mux media session.
 The application owns the media thread and drives the existing SaltsNet ICE agent.
 Gathering and connectivity checks are synchronous on that owner. SDP carries the
 credentials, candidates and default address; SIP carries the SDP as its body.
@@ -193,11 +193,11 @@ connection address, which changes the SDP struct ABI and requires consumer rebui
 
 The shared WebRTC subtree provides:
 
-- `TurboMedia::SDP`
-- `TurboMedia::DataChannel`
-- `TurboMedia::RTC`
-- `TurboMedia::RTCClient`
-- `TurboMedia::WebRTCSignaling`
+- `turbo_media_sdp`
+- `turbo_media_datachannel`
+- `turbo_media_rtc`
+- `turbo_media_rtc_client`
+- `turbo_media_webrtc_signaling`
 
 RTC owns RTP sessions, RTCP feedback, NACK, TWCC, simulcast, jitter, SRTP, the
 media engine, and PeerConnection state. Owner-driven polling advances ICE, DTLS, SRTP,
@@ -206,12 +206,12 @@ DataChannel transport, and timers.
 ```mermaid
 flowchart LR
   SDP["SDP"]
-  RTP["TurboMedia::RTP"]
+  RTP["turbo_media_rtp"]
   ICE["SaltsNet::ICE"]
   DTLS["DTLS"]
   SRTP["libSRTP"]
   DC["DataChannel / SCTP"]
-  RTC["TurboMedia::RTC"]
+  RTC["turbo_media_rtc"]
   Client["RTCClient"]
   Desktop["Linux/Windows WebRTC facade"]
 
@@ -229,7 +229,7 @@ The Linux/Windows WebRTC facade additionally integrates desktop
 `ServerRuntime`. Android/macOS/iOS do not create that target.
 
 RTC, SIP media, Pipeline, and the recorder use the packet ABI from
-`TurboMedia::RTP`. Keeping both serializers would require callers to choose
+`turbo_media_rtp`. Keeping both serializers would require callers to choose
 between incompatible packet layouts with the same symbol. The common packet type
 keeps opaque extension bytes and exposes decoded one-byte extensions for RTC.
 Parsing borrows the source buffer. After serializing in place, callers parse
@@ -248,34 +248,34 @@ runtime in `media/runtime`.
 
 RTSP, WebRTC, and Pipeline share runtime handles and call the same media-source
 and server APIs. Two shared libraries gave the server runtime a separate binary
-dependency on the source registry. A single `TurboMedia::MediaRuntime` library
+dependency on the source registry. A single `turbo_media_runtime` library
 provides both APIs to these callers and removes one desktop shared library.
 The registry and session lifecycles, C headers, and error semantics carry over.
 The server API is available on Windows and Linux.
 
-Consumers migrating from `TurboMedia::Core` or `TurboMedia::Server` link
-`TurboMedia::MediaRuntime` and rebuild against the new SDK. Use a clean install
+Consumers migrating from `turbo_media_core` or `turbo_media_server` link
+`turbo_media_runtime` and rebuild against the new SDK. Use a clean install
 prefix to verify the shipped set. To roll back, rebuild and deploy the previous
 SDK and its callers together. Existing media and configuration remain valid.
 
 Linux and Windows additionally build:
 
-- `TurboMedia::Streamer`
-- `TurboMedia::Pipeline`
-- `TurboMedia::ServerRTSP`
-- `TurboMedia::WebRTC`
+- `turbo_media_streamer`
+- `turbo_media_pipeline`
+- `turbo_media_server_rtsp`
+- `turbo_media_webrtc`
 - RoomService / SFU / IVR / signaling applications
 
 RulesForge is required only for this desktop capability.
 
 ### Streamer
 
-`TurboMedia::Streamer` provides HLS, DASH, RTMP, and HTTP-FLV on top of the
+`turbo_media_streamer` provides HLS, DASH, RTMP, and HTTP-FLV on top of the
 shared codec/container/transport graph.
 
 ### Pipeline
 
-`TurboMedia::Pipeline` executes bounded YAML graphs.
+`turbo_media_pipeline` executes bounded YAML graphs.
 
 The [monitoring console design](docs/design/monitoring-console-zh.md) describes
 an application that uses Pipeline for program video and manages source health,
@@ -313,18 +313,19 @@ configure, compile, and install the same TurboMedia graph.
 
 ## 8. Build, install, and package export
 
-Every public component is exported through `TurboMediaTargets.cmake` under
-the `TurboMedia::` namespace.
+Stage a target SDK with `slate install --preset release --components runtime,dev --prefix out/sdk`. A consuming project's `slate.json` lists the installed package metadata, and its module declares the target in `public.deps` or `private.deps`.
 
-```cmake
-find_package(TurboMedia CONFIG REQUIRED COMPONENTS RTC DataChannel)
+```json
+{
+  "env": ["TURBOMEDIA_ROOT"],
+  "libraries": [
+    "${envPath:TURBOMEDIA_ROOT}/share/slate/turbo_media_rtc/pkg.json",
+    "${envPath:TURBOMEDIA_ROOT}/share/slate/turbo_media_datachannel/pkg.json"
+  ]
+}
 ```
 
-The installed package does not record or require a product identity. Requested
-components are checked against targets that exist for the current platform.
-
-FFmpeg lookup remains conditional on FFmpeg-backed components such as Muxer,
-Demuxer, Player, Pipeline, Streamer, or RtcApps.
+Availability follows the selected platform. The SDK carries the runtime files, include paths and link inputs used by its exported targets.
 
 ## 9. CI contract
 

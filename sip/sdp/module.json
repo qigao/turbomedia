@@ -10,7 +10,7 @@
         "includeDirs": ["../../media/codec/include", "include"]
       },
       "private": {
-        "deps": ["salts_core"],
+        "deps": ["salts"],
         "includeDirs": [".", "$builddir/sip/sdp"],
         "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter"]
       },

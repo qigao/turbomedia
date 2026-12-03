@@ -1,0 +1,34 @@
+{
+  "targets": {
+    "vcpkg_ffmpeg": {
+      "provider": {"path": "${envPath:TM_FF_INSTRUMENTED_PREFIX}/share/slate/vcpkg_ffmpeg/pkg.json"}
+    },
+    "turbo_media_streamgraph_ffmpeg": {
+      "kind": "shared",
+      "sources": {
+        "files": [
+          "../../streamgraph/adapters/ffmpeg/src/turbo_streamgraph_ffmpeg.c",
+          "../../streamgraph/adapters/ffmpeg/src/turbo_streamgraph_ffmpeg_async.c",
+          "../../streamgraph/adapters/ffmpeg/src/turbo_streamgraph_ffmpeg_delayed.c"
+        ]
+      },
+      "public": {"deps": ["turbo_media_streamgraph"], "includeDirs": ["../../streamgraph/adapters/ffmpeg/include"]},
+      "private": {
+        "deps": ["vcpkg_ffmpeg"],
+        "defines": {"SHARED_CXX": null},
+        "flags": ["-Wall", "-Wextra", "-Werror", "-pedantic"]
+      }
+    },
+    "streamgraph_ffmpeg_instrumented_cancel_test": {
+      "kind": "executable",
+      "sources": {"files": ["../../streamgraph/adapters/ffmpeg/tests/instrumented/test_cancel_inside_send.c"]},
+      "private": {
+        "deps": ["vcpkg_ffmpeg", "turbo_media_streamgraph_ffmpeg", "turbo_media_streamgraph"],
+        "libs": ["pthread"],
+        "flags": ["-Wall", "-Wextra", "-Werror", "-pedantic"]
+      },
+      "test": {"name": "streamgraph_ffmpeg_instrumented_cancel", "timeout": 60}
+    },
+    "streamgraph_test_ffmpeg": {"kind": "header_only", "public": {"deps": ["turbo_media_streamgraph_ffmpeg"]}}
+  }
+}

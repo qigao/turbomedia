@@ -1,0 +1,16 @@
+{
+  "targets": {
+    "tm_sg_ffmpeg_consumer_c": {
+      "kind": "executable",
+      "sources": {"files": ["consumer.c"]},
+      "private": {"deps": ["turbo_media_streamgraph_ffmpeg"]},
+      "test": {"name": "installed_ffmpeg_c"}
+    },
+    "tm_sg_ffmpeg_consumer_cpp": {
+      "kind": "executable",
+      "sources": {"files": ["consumer.cpp"]},
+      "private": {"deps": ["turbo_media_streamgraph_ffmpeg"]},
+      "test": {"name": "installed_ffmpeg_cpp"}
+    }
+  }
+}

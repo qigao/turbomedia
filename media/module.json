@@ -7,6 +7,7 @@
     "recognition/module.json",
     "runtime/module.json",
     "speech/module.json",
-    "tests/module.json"
+    "tests/module.json",
+    "mobile/module.json"
   ]
 }

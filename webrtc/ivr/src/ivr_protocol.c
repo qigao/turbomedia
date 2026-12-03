@@ -45,11 +45,11 @@ ivr_status_t ivr_protocol_decode(DataBind *codec, const uint8_t *frame,
     payload = frame + IVR_FRAME_HEADER_SIZE;
     payload_len = frame_len - IVR_FRAME_HEADER_SIZE;
     if (info.format == IVR_FMT_BIN) {
-        status = data_bind_object_from_bin(codec, type_name, payload,
-                                           payload_len, &object, &error);
+        status = data_bind_object_from(codec, type_name, DATA_BIND_FORMAT_BINARY, payload,
+                                           payload_len, NULL, &object, &error);
     } else if (info.format == IVR_FMT_TEXT) {
-        status = data_bind_object_from_json(codec, type_name,
-                                            (const char *)payload, payload_len,
+        status = data_bind_object_from(codec, type_name, DATA_BIND_FORMAT_JSON,
+                                            (const char *)payload, payload_len, NULL,
                                             &object, &error);
     } else {
         return IVR_ESTATE;
@@ -103,7 +103,7 @@ ivr_status_t ivr_protocol_encode(DataBind *codec,
         }
     } else if (info->format == IVR_FMT_TEXT) {
         char *text = NULL;
-        status = data_bind_object_serialize_json(codec, object, &text,
+        status = data_bind_object_serialize_text(codec, object, DATA_BIND_FORMAT_JSON, &text,
                                                  &payload_len, &error);
         if (status != DATA_BIND_OK) {
             return status == DATA_BIND_ERR_OOM ? IVR_ENOSPC : IVR_ESTATE;

@@ -7,6 +7,7 @@
   ],
   "targets": {
     "turbo_media_rtc_apps": {
+      "when": {"os": ["windows", "linux"]},
       "kind": "static",
       "sources": {
         "files": [
@@ -17,7 +18,7 @@
         ]
       },
       "public": {
-        "deps": ["turbo_media_rtc", "salts_core"],
+        "deps": ["turbo_media_rtc", "salts"],
         "includeDirs": ["../../media/codec/include"]
       },
       "private": {

@@ -1,0 +1,260 @@
+{
+  "targets": {
+    "salts_sctp_test_protocol": {
+      "when": {"config": ["sctp", "sctp-tsan"]},
+      "kind": "static",
+      "testOnly": true,
+      "sources": {
+        "files": [
+          "${envPath:SALTS_SCTP_SOURCE_DIR}/src/sctp_wire.c",
+          "${envPath:SALTS_SCTP_SOURCE_DIR}/src/sctp_init_params.c",
+          "${envPath:SALTS_SCTP_SOURCE_DIR}/src/sctp_collision.c",
+          "${envPath:SALTS_SCTP_SOURCE_DIR}/src/sctp_data.c",
+          "${envPath:SALTS_SCTP_SOURCE_DIR}/src/sctp_assoc.c",
+          "${envPath:SALTS_SCTP_SOURCE_DIR}/src/sctp_dcep.c",
+          "${envPath:SALTS_SCTP_SOURCE_DIR}/src/sctp_webrtc.c"
+        ]
+      },
+      "public": {"includeDirs": ["${envPath:SALTS_SCTP_SOURCE_DIR}/src", "${envPath:SALTS_SCTP_SOURCE_DIR}/include"]},
+      "private": {"flags": ["-Wall", "-Wextra", "-Wpedantic", "-Werror"]},
+      "variants": [
+        {
+          "when": {"config": "sctp-tsan", "os": "linux"},
+          "private": {"flags": ["-fsanitize=thread", "-fno-omit-frame-pointer", "-g"], "linkFlags": ["-fsanitize=thread"]}
+        }
+      ]
+    },
+    "turbo_media_test_salts_c11_sctp_private_handoff": {
+      "when": {"config": ["sctp", "sctp-tsan"]},
+      "kind": "executable",
+      "sources": {"files": ["${envPath:SALTS_SCTP_SOURCE_DIR}/tests/assoc_data_test.c"]},
+      "private": {
+        "deps": ["salts_sctp_test_protocol", "tinytest", "salts", "cmeta_cstl"],
+        "includeDirs": [
+          "../include",
+          "../src",
+          "../../media/codec/include",
+          "../../sip/sdp/include",
+          "../../streaming/transport/internal"
+        ],
+        "flags": ["-Wall", "-Wextra", "-Wpedantic", "-Werror"]
+      },
+      "test": {"timeout": 30},
+      "variants": [
+        {
+          "when": {"config": "sctp-tsan", "os": "linux"},
+          "private": {"flags": ["-fsanitize=thread", "-fno-omit-frame-pointer", "-g"], "linkFlags": ["-fsanitize=thread"]}
+        }
+      ]
+    },
+    "turbo_media_test_salts_c11_sctp_dtls_handoff": {
+      "when": {"config": ["sctp", "sctp-tsan"]},
+      "kind": "executable",
+      "sources": {"files": ["test_salts_c11_sctp_dtls_handoff.c"]},
+      "private": {
+        "deps": ["salts_sctp_test_protocol", "tinytest", "salts", "cmeta_cstl"],
+        "includeDirs": [
+          "../include",
+          "../src",
+          "../../media/codec/include",
+          "../../sip/sdp/include",
+          "../../streaming/transport/internal"
+        ],
+        "flags": ["-Wall", "-Wextra", "-Wpedantic", "-Werror"]
+      },
+      "test": {"timeout": 30},
+      "variants": [
+        {
+          "when": {"config": "sctp-tsan", "os": "linux"},
+          "private": {"flags": ["-fsanitize=thread", "-fno-omit-frame-pointer", "-g"], "linkFlags": ["-fsanitize=thread"]}
+        }
+      ]
+    },
+    "turbo_media_test_c11_sctp_dtls_records": {
+      "when": {"config": ["sctp", "sctp-tsan"]},
+      "kind": "executable",
+      "sources": {"files": ["test_c11_sctp_dtls_records.c"]},
+      "private": {
+        "deps": [
+          "salts_sctp_test_protocol",
+          "tinytest",
+          "salts",
+          "cmeta_cstl",
+          "turbo_media_sdp",
+          "salts_crypto"
+        ],
+        "includeDirs": [
+          "../include",
+          "../src",
+          "../../media/codec/include",
+          "../../sip/sdp/include",
+          "../../streaming/transport/internal"
+        ],
+        "flags": ["-Wall", "-Wextra", "-Wpedantic", "-Werror"]
+      },
+      "test": {"timeout": 30},
+      "variants": [
+        {
+          "when": {"config": "sctp-tsan", "os": "linux"},
+          "private": {"flags": ["-fsanitize=thread", "-fno-omit-frame-pointer", "-g"], "linkFlags": ["-fsanitize=thread"]}
+        }
+      ]
+    },
+    "turbo_media_test_c11_sctp_peer_bridge": {
+      "when": {"config": ["sctp", "sctp-tsan"]},
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_c11_sctp_peer_bridge.c",
+          "../src/turbo_datachannel.c",
+          "../src/dc_certificate.c",
+          "../src/turbo_datachannel_errors.c",
+          "../src/turbo_dc_msg.c",
+          "../src/dcep_protocol.c",
+          "../src/dtls_session.c",
+          "../src/sctp_session.c",
+          "../src/stb_sprintf.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "vcpkg_stb",
+          "salts_sctp_test_protocol",
+          "tinytest",
+          "salts",
+          "cmeta_cstl",
+          "turbo_media_sdp",
+          "ltv_parser",
+          "turbo_media_cnet_adapter",
+          "cnet",
+          "SaltsICE",
+          "vcpkg_usrsctp",
+          "salts_crypto",
+          "vcpkg_roaring"
+        ],
+        "includeDirs": [
+          "../include",
+          "../src",
+          "../../media/codec/include",
+          "../../sip/sdp/include",
+          "../../streaming/transport/internal"
+        ],
+        "flags": ["-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+        "defines": {"TURBO_MEDIA_TEST_C11_SCTP_BRIDGE": "1"}
+      },
+      "test": {"timeout": 30},
+      "variants": [
+        {
+          "when": {"config": "sctp-tsan", "os": "linux"},
+          "private": {"flags": ["-fsanitize=thread", "-fno-omit-frame-pointer", "-g"], "linkFlags": ["-fsanitize=thread"]}
+        }
+      ]
+    },
+    "rtc_signaled_peer_c11": {
+      "when": {"config": ["sctp", "sctp-tsan"], "os": "linux"},
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "../examples/signaled_peer.c",
+          "../src/turbo_datachannel.c",
+          "../src/dc_certificate.c",
+          "../src/turbo_datachannel_errors.c",
+          "../src/turbo_dc_msg.c",
+          "../src/dcep_protocol.c",
+          "../src/dtls_session.c",
+          "../src/sctp_session.c",
+          "../src/stb_sprintf.c",
+          "../src/ice_integration.c",
+          "../src/salts_ice_owner.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "vcpkg_stb",
+          "salts_sctp_test_protocol",
+          "tinytest",
+          "salts",
+          "cmeta_cstl",
+          "turbo_media_sdp",
+          "ltv_parser",
+          "turbo_media_cnet_adapter",
+          "cnet",
+          "SaltsICE",
+          "vcpkg_usrsctp",
+          "salts_crypto",
+          "vcpkg_roaring",
+          "chttp_client",
+          "json_parser"
+        ],
+        "includeDirs": [
+          "../include",
+          "../src",
+          "../../media/codec/include",
+          "../../sip/sdp/include",
+          "../../streaming/transport/internal",
+          "."
+        ],
+        "flags": ["-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+        "defines": {"TURBO_MEDIA_TEST_C11_SCTP_BRIDGE": "1", "TURBO_MEDIA_TEST_PUBLIC_C11_SCTP": "1"}
+      },
+      "variants": [
+        {
+          "when": {"config": "sctp-tsan", "os": "linux"},
+          "private": {"flags": ["-fsanitize=thread", "-fno-omit-frame-pointer", "-g"], "linkFlags": ["-fsanitize=thread"]}
+        }
+      ],
+      "testOnly": true
+    },
+    "turbo_media_test_datachannel_channel_leases_asan": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_datachannel_peer_destroy_drain.c",
+          "../src/turbo_datachannel.c",
+          "../src/dc_certificate.c",
+          "../src/turbo_datachannel_errors.c",
+          "../src/turbo_dc_msg.c",
+          "../src/dcep_protocol.c",
+          "../src/dtls_session.c",
+          "../src/sctp_session.c",
+          "../src/stb_sprintf.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "vcpkg_stb",
+          "tinytest",
+          "salts",
+          "cmeta_cstl",
+          "turbo_media_sdp",
+          "ltv_parser",
+          "turbo_media_cnet_adapter",
+          "cnet",
+          "SaltsICE",
+          "vcpkg_usrsctp",
+          "salts_crypto",
+          "vcpkg_roaring"
+        ],
+        "includeDirs": [
+          "../include",
+          "../src",
+          "../../media/codec/include",
+          "../../sip/sdp/include",
+          "../../streaming/transport/internal"
+        ],
+        "defines": {"TURBO_MEDIA_TEST_DCEP_SENDV": "1", "TURBO_MEDIA_TEST_CHANNEL_SENDV": "1"}
+      },
+      "test": {"args": ["lifecycle"], "timeout": 30},
+      "variants": [
+        {
+          "when": {"config": "sctp-tsan", "os": "linux"},
+          "private": {
+            "flags": ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"],
+            "linkFlags": ["-fsanitize=address,undefined"]
+          }
+        }
+      ],
+      "when": {"config": "sctp-tsan", "os": "linux"}
+    }
+  }
+}

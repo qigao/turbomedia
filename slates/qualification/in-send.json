@@ -1,0 +1,6 @@
+{
+  "include": [
+    "instrumented-ffmpeg.json",
+    "../../streamgraph/module.json"
+  ]
+}

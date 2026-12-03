@@ -30,27 +30,23 @@ flowchart LR
 
 ## Executable qualification
 
-The `streamgraph_ffmpeg_decode` test creates a real FFmpeg MJPEG encoder in the **test**, generates three compressed packets without fixture downloads, then feeds the actual FFmpeg **decoder** Source into a typed StreamGraph Source→Processor→record+preview chain. It asserts decode value/FrameRef progression, full ordered-lossless backpressure without duplicate decode, the exactly-once pending-frame handoff, terminal EOS/flush and cancellation/oversize rejection. Separate Linux native and ASan/UBSan workflows install `libavcodec-dev` and `libavutil-dev` as **desktop-only test dependencies**.
+The `streamgraph_ffmpeg_decode` test creates a real FFmpeg MJPEG encoder in the **test**, generates three compressed packets without fixture downloads, then feeds the actual FFmpeg **decoder** Source into a typed StreamGraph Source→Processor→record+preview chain. It asserts decode value/FrameRef progression, full ordered-lossless backpressure without duplicate decode, the exactly-once pending-frame handoff, terminal EOS/flush and cancellation/oversize rejection. The standalone Linux presets import the released FFmpeg port through `MEDIA_SLATE_ROOT/share/slate/vcpkg_ffmpeg/pkg.json`. See the [media SDK export](../../../README.md#slate-和-ninja).
 
 To build locally where pkg-config and libavcodec headers are installed:
 
 ```sh
-cmake -S streamgraph -B streamgraph/build/ffmpeg -G Ninja \
-  -DTM_STREAMGRAPH_ENABLE_FFMPEG_PROVIDER=ON -DBUILD_TESTING=ON
-cmake --build streamgraph/build/ffmpeg --target streamgraph_ffmpeg_decode_test
-ctest --test-dir streamgraph/build/ffmpeg -R streamgraph_ffmpeg_decode --output-on-failure
+slate test --root streamgraph --preset ffmpeg-native --label ffmpeg
 ```
 
 ## Independent installed adapter SDK
 
-When `TM_STREAMGRAPH_ENABLE_FFMPEG_PROVIDER=ON` is selected in the isolated desktop build, CMake installs a **separate** `TurboMediaStreamGraphFFmpeg` package with the imported `TurboMedia::StreamGraphFFmpeg` target. Its config depends on the independently exported base `TurboMediaStreamGraph` package, so the original `TurboMedia::StreamGraph` ABI remains unchanged and consumers opt in explicitly.
-
-After `cmake --install streamgraph/build/ffmpeg --prefix /path/to/sg-sdk`, a standalone application can use:
-
-```cmake
-find_package(TurboMediaStreamGraphFFmpeg CONFIG REQUIRED)
-target_link_libraries(my_desktop_app PRIVATE TurboMedia::StreamGraphFFmpeg)
+```sh
+export TURBOMEDIA_ROOT="$PWD/out/sg-sdk"
+slate install --root streamgraph --preset ffmpeg-native --components runtime,dev --prefix "$TURBOMEDIA_ROOT"
+slate test --root streamgraph/adapters/ffmpeg/tests/install_consumer
 ```
+
+Import `share/slate/turbo_media_streamgraph_ffmpeg/pkg.json` in the consumer's `libraries`, then link `turbo_media_streamgraph_ffmpeg` in the module's dependencies.
 
 The FFmpeg runtime shared libraries remain desktop Provider dependencies; no `AVFrame` or `AVPacket` appears in installed public headers. The dedicated workflow builds a separate C11 and C++17 installed SDK consumer, executes it independently, and rejects a missing package export. This is **not** a production media-provider version/release claim.
 

@@ -34,8 +34,7 @@
 ### 1. 构建项目
 
 ```bash
-cmake -B build -G Ninja
-cmake --build build
+slate build --preset release --build-dir build
 ```
 
 ### 2. 启动信令服务器

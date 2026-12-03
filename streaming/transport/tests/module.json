@@ -6,7 +6,7 @@
       "target": {
         "kind": "executable",
         "private": {
-          "deps": ["salts_tinytest", "turbo_media_transport", "chttp_client", "chttp_app"],
+          "deps": ["tinytest", "turbo_media_transport", "chttp_client", "chttp_app", "chttp_server", "cnet", "cmeta_cmeta"],
           "includeDirs": ["../../../media/codec/include", "../include"]
         },
         "test": {}

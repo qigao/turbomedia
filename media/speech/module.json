@@ -11,7 +11,7 @@
         "includeDirs": ["../codec/include", "include"]
       },
       "private": {
-        "deps": ["salts_core"],
+        "deps": ["salts"],
         "defines": {
           "SHARED_CXX": null,
           "turbo_media_speech_EXPORTS": null
