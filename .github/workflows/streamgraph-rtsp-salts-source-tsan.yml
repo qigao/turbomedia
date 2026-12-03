@@ -204,7 +204,19 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           set -euo pipefail
-          export LD_LIBRARY_PATH="$TM_FF_INSTRUMENTED_PREFIX/lib:${LD_LIBRARY_PATH:-}"
+          # Use one shared compiler-rt for the instrumented test processes and loaded SDKs.
+          runtime="$(clang -print-file-name=libclang_rt.tsan-x86_64.so)"
+          test -f "$runtime"
+          export LD_LIBRARY_PATH="$(dirname "$runtime"):$TM_FF_INSTRUMENTED_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export TM_TSAN_CXX="$(command -v clang++)"
+          linker="$RUNNER_TEMP/rtsp-tsan-linker"
+          mkdir -p "$linker"
+          cat > "$linker/clang++" <<'EOF'
+          #!/usr/bin/env bash
+          exec "$TM_TSAN_CXX" -Qunused-arguments -shared-libsan "$@"
+          EOF
+          chmod +x "$linker/clang++"
+          export PATH="$linker:$PATH"
           mkdir -p build/rtsp-native-source-tsan
           for run in {1..3}; do
             slate test --root slates/qualification --build-dir "$GITHUB_WORKSPACE/build/rtsp-native-source-tsan" --preset "instrumented-$MODE" --targets turbo_media_test_rtsp turbo_media_test_rtsp_lib turbo_media_test_server_runtime turbo_media_test_server_rtsp_adapter turbo_media_test_rtsp_deferred_check_cleanup streamgraph_rtsp_ace_delayed_component_plugin_test streamgraph_ace_component_plugin_test 2>&1 | tee -a build/rtsp-native-source-tsan/results.log
