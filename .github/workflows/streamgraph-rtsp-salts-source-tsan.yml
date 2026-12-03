@@ -204,16 +204,14 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           set -euo pipefail
-          # Use one shared compiler-rt for the instrumented test processes and loaded SDKs.
-          runtime="$(clang -print-file-name=libclang_rt.tsan-x86_64.so)"
-          test -f "$runtime"
-          export LD_LIBRARY_PATH="$(dirname "$runtime"):$TM_FF_INSTRUMENTED_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          # Give TSan's TLS interceptor an explicit reference to the ELF loader.
+          export LD_LIBRARY_PATH="$TM_FF_INSTRUMENTED_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           export TM_TSAN_CXX="$(command -v clang++)"
           linker="$RUNNER_TEMP/rtsp-tsan-linker"
           mkdir -p "$linker"
           cat > "$linker/clang++" <<'EOF'
           #!/usr/bin/env bash
-          exec "$TM_TSAN_CXX" -Qunused-arguments -shared-libsan "$@"
+          exec "$TM_TSAN_CXX" -Qunused-arguments "$@" -Wl,--push-state,--no-as-needed,-l:ld-linux-x86-64.so.2,--pop-state
           EOF
           chmod +x "$linker/clang++"
           export PATH="$linker:$PATH"
