@@ -1,5 +1,15 @@
 #include "mkv-ioutil.h"
 
+void mkv_write_size(const struct mkv_ioutil_t* io, uint64_t offset, uint32_t size)
+{
+    uint64_t offset2;
+    assert(size < 0x10000000);
+    offset2 = mkv_buffer_tell(io);
+    mkv_buffer_seek(io, offset);
+    mkv_buffer_w32(io, size | 0x10000000);
+    mkv_buffer_seek(io, offset2);
+}
+
 static const uint8_t s_ebml_log2_tab[256] = {
     0,0,1,1,2,2,2,2,3,3,3,3,3,3,3,3,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,
     5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,

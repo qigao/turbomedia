@@ -45,6 +45,7 @@
           "mov/mov-sidx.c",
           "mov/mov-stco.c",
           "mov/mov-stsc.c",
+          "mov/mov-stsd.c",
           "mov/mov-stss.c",
           "mov/mov-stsz.c",
           "mov/mov-stts.c",
@@ -56,6 +57,7 @@
           "mov/mov-track.c",
           "mov/mov-trex.c",
           "mov/mov-trun.c",
+          "mov/mov-tx3g.c",
           "mov/mov-udta.c",
           "mov/mov-vpcc.c",
           "mkv/ebml.c",
@@ -71,6 +73,9 @@
       "public": {
         "deps": ["salts", "cmeta_cstl"],
         "includeDirs": ["flv", "mpeg", "codec_helpers", "mov", "mkv", "../../codec/include"]
+      },
+      "private": {
+        "defines": {"MOV_WRITER_ONLY": null}
       }
     }
   }

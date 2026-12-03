@@ -82,7 +82,7 @@ jobs:
           - {profile: windows-llvm-mingw-x64, runner: windows-2025, triplet: qigao-x64-windows-llvm-mingw, target: x64, mode: release}
           - {profile: windows-llvm-mingw-arm64, runner: windows-11-arm, triplet: qigao-arm64-windows-llvm-mingw, target: arm64, mode: release}
     env:
-      NATIVE_IO_TEST_SOURCE: '8e390473602abcffb3d00e5a8b255be121799a84'
+      NATIVE_IO_TEST_SOURCE: 'f5645fe2c062ca175c140d9e39bf1bb67059e4e0'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -109,6 +109,11 @@ jobs:
         with:
           target: ${{ matrix.target }}
       - uses: ./.github/actions/setup-native-generators
+      - name: Install Clang and the response-file archiver
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang llvm ninja-build
       - uses: ./.github/actions/setup-slate
       - name: Run real RTSP kernel dispatch and cancellation three times
         shell: bash
@@ -124,5 +129,9 @@ jobs:
           target=turbo_media_rtsp_nativeio_kernel_dispatch
           if [[ "$RUNNER_OS" == Windows ]]; then target=turbo_media_rtsp_nativeio_iocp_dispatch; fi
           for run in {1..3}; do
-            slate test --root slates/qualification --preset "$MODE" --target "$target"
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              slate test --root slates/qualification --preset "$MODE" --compiler llvm-mingw --target "$target"
+            else
+              slate test --root slates/qualification --preset "$MODE" --compiler clang --target "$target"
+            fi
           done

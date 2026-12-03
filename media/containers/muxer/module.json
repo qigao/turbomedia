@@ -13,8 +13,6 @@
           "flv/flv_writer.c",
           "mov/mov-writer.c",
           "mov/fmp4-writer.c",
-          "../common/mov/mov-stsd.c",
-          "../common/mov/mov-tx3g.c",
           "mkv/mkv-writer.c"
         ]
       },
@@ -40,9 +38,6 @@
           "../common/mkv",
           "../common/mov"
         ],
-        "defines": {
-          "MOV_WRITER_ONLY": null
-        },
         "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter"]
       },
       "install": {

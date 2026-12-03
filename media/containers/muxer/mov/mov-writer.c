@@ -47,16 +47,6 @@ static size_t mov_write_moov(struct mov_t* mov)
 	return size;
 }
 
-void mov_write_size(const struct mov_t* mov, uint64_t offset, size_t size)
-{
-	uint64_t offset2;
-    assert(size < UINT32_MAX);
-	offset2 = mov_buffer_tell(&mov->io);
-	mov_buffer_seek(&mov->io, offset);
-	mov_buffer_w32(&mov->io, (uint32_t)size);
-	mov_buffer_seek(&mov->io, offset2);
-}
-
 static int mov_writer_init(struct mov_t* mov)
 {
 	mov->ftyp.major_brand = MOV_BRAND_ISOM;

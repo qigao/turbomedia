@@ -11,6 +11,7 @@
     "release": {"config": "release", "cStd": "gnu11", "cxxStd": "c++17", "tests": true}
   },
   "libraries": [
+    "${envPath:TURBOMEDIA_ROOT}/share/slate/turbo_media_streamgraph/pkg.json",
     "${envPath:TURBOMEDIA_ROOT}/share/slate/turbo_media_streamgraph_ffmpeg/pkg.json"
   ],
   "platforms": {

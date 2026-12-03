@@ -317,6 +317,7 @@
         "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter"]
       },
       "install": {
+        "packageDeps": true,
         "headers": [
           {
             "from": "include/turbo_media_webrtc.h",

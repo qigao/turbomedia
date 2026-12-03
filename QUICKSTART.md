@@ -16,7 +16,7 @@ TurboMedia 是一个模块化的多媒体处理框架，提供：
 按示例填写与目标架构匹配的 SDK、vcpkg 安装目录及 re2c、Lemon 宿主工具路径。
 依赖版本见 [环境变量示例](.env.example)。
 
-先按 [媒体依赖导出步骤](README.md#slate-和-ninja) 设置 `MEDIA_SLATE_ROOT`。整套构建需要与锁文件匹配的 SaltsICE；当前可单独构建 `codec_g711_smoke`。
+先按 [媒体依赖导出步骤](README.md#slate-和-ninja) 设置 `MEDIA_SLATE_ROOT`，并从 [发布锁](ci/sdk-lock.json) 恢复匹配的 SaltsICE 和其他 SDK。
 
 ```powershell
 slate doctor --preset release

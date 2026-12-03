@@ -8,7 +8,7 @@
 #include <string.h>
 
 #include <core/fmt.h>
-#include <queue/ring_buffer_spsc.h>
+#include <queue/spsc_ring.h>
 #include <threads/threads.h>
 
 #include <libavutil/imgutils.h>
@@ -35,7 +35,7 @@ typedef struct compositor_source {
     compositor_slot_t *slots;
     compositor_pixels_t input;
     struct SwsContext *scaler;
-    ring_spsc_t ready, free_slots;
+    spsc_ring ready, free_slots;
     uint8_t *ring_storage;
     uint32_t writing, held;
     int64_t last_pts_us;
@@ -270,17 +270,17 @@ done:
     return status;
 }
 
-static int push_index(ring_spsc_t *ring, uint32_t index) {
-    uint8_t *write = ring_spsc_write_acquire(ring, sizeof(index));
+static int push_index(spsc_ring *ring, uint32_t index) {
+    uint8_t *write = spsc_ring_write_acquire(ring, sizeof(index));
     if (!write) return 0;
     memcpy(write, &index, sizeof(index));
-    ring_spsc_write_release(ring, sizeof(index));
+    spsc_ring_write_release(ring, sizeof(index));
     return 1;
 }
 
-static uint32_t peek_index(ring_spsc_t *ring) {
+static uint32_t peek_index(spsc_ring *ring) {
     size_t bytes = 0;
-    uint8_t *read = ring_spsc_read_acquire(ring, &bytes);
+    uint8_t *read = spsc_ring_read_acquire(ring, &bytes);
     uint32_t index = UINT32_MAX;
     if (read && bytes >= sizeof(index)) memcpy(&index, read, sizeof(index));
     return index;
@@ -315,8 +315,8 @@ static turbo_pipeline_status_t prepare_source(turbo_pipeline_compositor_t *compo
     source->slots = allocate(compositor, config->slots, sizeof(*source->slots));
     source->ring_storage = allocate(compositor, 2, capacity);
     if (!source->slots || !source->ring_storage) return TURBO_PIPELINE_ENOMEM;
-    if (!ring_spsc_init(&source->free_slots, source->ring_storage, capacity) ||
-        !ring_spsc_init(&source->ready, source->ring_storage + capacity, capacity))
+    if (!spsc_ring_init(&source->free_slots, source->ring_storage, capacity) ||
+        !spsc_ring_init(&source->ready, source->ring_storage + capacity, capacity))
         return TURBO_PIPELINE_ECONFIG;
     if (config->width != rect->width || config->height != rect->height) {
         if (!allocate_pixels(compositor, &source->input, AV_PIX_FMT_YUV420P,
@@ -577,7 +577,7 @@ turbo_pipeline_status_t turbo_pipeline_compositor_submit(
             atomic_fetch_add_explicit(&source->full, 1, memory_order_relaxed);
             return TURBO_PIPELINE_EBACKPRESSURE;
         }
-        ring_spsc_read_release(&source->free_slots, sizeof(source->writing));
+        spsc_ring_read_release(&source->free_slots, sizeof(source->writing));
     }
     slot = &source->slots[source->writing];
     destination = source->scaler ? &source->input : &slot->pixels;
@@ -640,7 +640,7 @@ static int select_frame(compositor_source_t *source, int64_t now) {
         uint32_t next = peek_index(&source->ready);
         if (next == UINT32_MAX || source->slots[next].pts_us > now) break;
         if (!release_held(source)) return 0;
-        ring_spsc_read_release(&source->ready, sizeof(next));
+        spsc_ring_read_release(&source->ready, sizeof(next));
         source->held = next;
     }
     if (source->held != UINT32_MAX &&

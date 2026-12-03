@@ -6,7 +6,7 @@
       "target": {
         "kind": "executable",
         "private": {
-          "deps": ["tinytest", "turbo_media_player"],
+          "deps": ["tinytest", "turbo_media_player", "media", "salts"],
           "includeDirs": ["../../codec/include", "../../containers/demuxer/include", "../../containers/muxer/include"]
         },
         "test": {}

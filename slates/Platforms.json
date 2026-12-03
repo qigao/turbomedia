@@ -107,7 +107,7 @@
       "ld": "${envPath:LLVM_MINGW_ROOT}/bin/aarch64-w64-mingw32-clang++.exe"
     },
     "linux-clang": {"driver": "clang", "cc": "clang", "cxx": "clang++", "ar": "llvm-ar", "ld": "clang++", "hostOs": "linux"},
-    "apple-clang": {"driver": "clang", "cc": "clang", "cxx": "clang++", "ar": "ar", "ld": "clang++", "hostOs": "macos"},
+    "apple-clang": {"driver": "clang", "cc": "clang", "cxx": "clang++", "ar": "llvm-ar", "ld": "clang++", "hostOs": "macos"},
     "android-arm64-clang": {
       "driver": "clang",
       "cc": "${envPath:NDK_LLVM_ROOT}/bin/clang${host:exe}",

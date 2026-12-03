@@ -7,6 +7,16 @@
         "pc": "libavdevice",
         "static": true
       },
+      "variants": [
+        {
+          "when": {"os": "linux"},
+          "public": {
+            "linkFlags": [
+              "-Wl,--exclude-libs,libavcodec.a:libavdevice.a:libavfilter.a:libavformat.a:libavutil.a:libswresample.a:libswscale.a"
+            ]
+          }
+        }
+      ],
       "install": {}
     },
     "vcpkg_opus": {
@@ -36,6 +46,9 @@
         "root": "$vcpkg",
         "port": "x265"
       },
+      "variants": [
+        {"when": {"os": "linux"}, "public": {"linkFlags": ["-Wl,--exclude-libs,libx265.a"]}}
+      ],
       "install": {}
     },
     "vcpkg_de265": {
@@ -49,8 +62,20 @@
       "provider": {
         "root": "$vcpkg",
         "port": "libsrtp",
-        "pc": "libsrtp2"
+        "pc": "libsrtp2",
+        "static": true
       },
+      "variants": [
+        {"when": {"os": ["linux", "macos"]}, "public": {"deps": ["vcpkg_gmssl"]}}
+      ],
+      "install": {}
+    },
+    "vcpkg_gmssl": {
+      "when": {"os": ["linux", "macos"]},
+      "provider": {"root": "$vcpkg", "port": "gmssl"},
+      "variants": [
+        {"when": {"os": "macos"}, "public": {"linkFlags": ["-Wl,-framework,Security"]}}
+      ],
       "install": {}
     },
     "vcpkg_usrsctp": {
@@ -58,6 +83,9 @@
         "root": "$vcpkg",
         "port": "usrsctp"
       },
+      "variants": [
+        {"when": {"os": "windows"}, "public": {"libs": ["iphlpapi", "ws2_32"]}}
+      ],
       "install": {}
     },
     "vcpkg_roaring": {

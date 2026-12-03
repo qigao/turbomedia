@@ -24,9 +24,6 @@
 #endif
 #endif
 
-// Forward declare tlog helper if not in header
-// void tlog_set_level_str(const char *level);
-
 /* Global server instance for signal handling */
 static signaling_server_t *g_server = NULL;
 
@@ -322,8 +319,11 @@ int main(int argc, char **argv) {
         goto cleanup;
     }
     
-    /* Initialize logging */
-    tlog_set_level(tlog_get_default(), log_level_from_name(config.log_level));
+    if (tlog_set_level_ex(tlog_get_default(), log_level_from_name(config.log_level)) != 0) {
+        TLOG_ERROR("Failed to configure signaling log level");
+        ret = 1;
+        goto cleanup;
+    }
     
     /* Print startup banner */
     TLOG_INFO("=================================================");

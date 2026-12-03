@@ -25,6 +25,7 @@ runs:
           clang|gcc) ;;
           *) echo "Unsupported FFmpeg fixture compiler: $TM_FF_TEST_COMPILER" >&2; exit 2 ;;
         esac
+        sudo apt-get install -y --no-install-recommends clang llvm nasm
         source_dir="$RUNNER_TEMP/ffmpeg-exact-src"
         prefix="$RUNNER_TEMP/ffmpeg-instrumented"
         # Annotated tag n6.1.1 resolves to this immutable release commit.
@@ -49,8 +50,9 @@ runs:
         echo 'set(VCPKG_BUILD_TYPE release)' >> "$triplets/x64-linux.cmake"
         "$port_root/bootstrap-vcpkg.sh" -disableMetrics
         export VCPKG_INSTALLED_DIR="$port_root/installed"
-        (cd "$port_root" && ./vcpkg install 'ffmpeg[core,avcodec]:x64-linux' \
-          --classic --overlay-triplets="$triplets" --binarysource=clear)
+        mkdir -p "$RUNNER_TEMP/vcpkg-classic"
+        (cd "$RUNNER_TEMP/vcpkg-classic" && "$port_root/vcpkg" install 'ffmpeg[core,avcodec]:x64-linux' \
+          --overlay-triplets="$triplets" --binarysource=clear)
         slate install --root slates/qualification/ffmpeg-port --platform linux-x64 \
           --components runtime,dev --prefix "$prefix"
         test -s "$prefix/share/slate/vcpkg_ffmpeg/pkg.json"

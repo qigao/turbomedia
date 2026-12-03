@@ -17,7 +17,7 @@
           "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/src"
         ],
         "defines": {"SALTS_NATIVE_IO_KERNEL_TEST_HOOK": "1", "WIN32_LEAN_AND_MEAN": null, "_WIN32_WINNT": "0x0600"},
-        "deps": ["turbo_media_rtsp", "salts", "coroutine", "platform_threads"],
+        "deps": ["turbo_media_rtsp", "salts", "native_io", "platform_threads"],
         "flags": ["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-fvisibility=hidden"],
         "libs": ["ws2_32"]
       },
@@ -40,7 +40,7 @@
           "${envPath:TM_NATIVE_IO_KERNEL_SOURCE_ROOT}/native-io/src"
         ],
         "defines": {"SALTS_NATIVE_IO_KERNEL_TEST_HOOK": "1"},
-        "deps": ["turbo_media_rtsp", "salts", "coroutine", "platform_threads"],
+        "deps": ["turbo_media_rtsp", "salts", "native_io", "platform_threads"],
         "flags": ["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-fvisibility=hidden"]
       },
       "options": {"cStd": "c11"},

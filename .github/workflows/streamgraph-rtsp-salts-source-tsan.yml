@@ -125,35 +125,35 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: qigao/salts-base
-          ref: 8e390473602abcffb3d00e5a8b255be121799a84
+          ref: f5645fe2c062ca175c140d9e39bf1bb67059e4e0
           path: build/rtsp-tsan-source/salts-base
           persist-credentials: false
           submodules: recursive
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: qigao/salts-cnet
-          ref: 6a2cfac7aae58c8e13cb62edf395a475a30cb47d
+          ref: f34332efa29b43718167b0edea804378be5ff21f
           path: build/rtsp-tsan-source/salts-cnet
           persist-credentials: false
           submodules: recursive
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: qigao/cmeta
-          ref: cd8d0a17f0f7bdd760e42444e5fe68f0343656d8
+          ref: 62ded14114bee109b6235c902c482fb9a8d940ef
           path: build/rtsp-tsan-source/cmeta
           persist-credentials: false
           submodules: recursive
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: qigao/salts-utils
-          ref: afd023881504ec8b267d50d3dd4c789433b1977c
+          ref: 0294aedb31ab3f3e46a1e4411aba732ce5da636c
           path: build/rtsp-tsan-source/salts-utils
           persist-credentials: false
           submodules: recursive
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: qigao/chttp
-          ref: a2a3cf099a99e276230d958a1eda77d7ec57e679
+          ref: 1545e3cb326cd1439e3d2c164dfb528ca6d39519
           path: build/rtsp-tsan-source/chttp
           persist-credentials: false
           submodules: recursive
@@ -172,13 +172,21 @@ jobs:
       - name: Install host native build tools and system headers
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends ninja-build pkg-config make libpipewire-0.3-dev libx11-dev libxext-dev
+          sudo apt-get install -y --no-install-recommends clang-20 llvm-20 libclang-rt-20-dev ninja-build pkg-config make libpipewire-0.3-dev libx11-dev libxext-dev
+          # Keep the source-built SDKs, FFmpeg and the tests on the same compiler-rt.
+          test -x /usr/lib/llvm-20/bin/clang++
+          echo /usr/lib/llvm-20/bin >> "$GITHUB_PATH"
       - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-ccache
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: build/rtsp-source-tsan-ccache
           key: rtsp-source-tsan-${{ hashFiles('ci/sdk-lock.json') }}-${{ github.sha }}
           restore-keys: rtsp-source-tsan-${{ hashFiles('ci/sdk-lock.json') }}-
+      - uses: ./.github/actions/setup-slate
+        with:
+          version: '0.1.24'
+      - name: Select the Slate CLI used by SaltsBase 0.1.17
+        run: echo "TM_SALTS_BASE_SLATE=$(command -v slate)" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-slate
       - name: Build the pinned first-party split SDK source closure with TSan
         env:
@@ -196,7 +204,17 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           set -euo pipefail
-          export LD_LIBRARY_PATH="$TM_FF_INSTRUMENTED_PREFIX/lib:${LD_LIBRARY_PATH:-}"
+          # Give TSan's TLS interceptor an explicit reference to the ELF loader.
+          export LD_LIBRARY_PATH="$TM_FF_INSTRUMENTED_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export TM_TSAN_CXX="$(command -v clang++)"
+          linker="$RUNNER_TEMP/rtsp-tsan-linker"
+          mkdir -p "$linker"
+          cat > "$linker/clang++" <<'EOF'
+          #!/usr/bin/env bash
+          exec "$TM_TSAN_CXX" -Qunused-arguments "$@" -Wl,--push-state,--no-as-needed,-l:ld-linux-x86-64.so.2,--pop-state
+          EOF
+          chmod +x "$linker/clang++"
+          export PATH="$linker:$PATH"
           mkdir -p build/rtsp-native-source-tsan
           for run in {1..3}; do
             slate test --root slates/qualification --build-dir "$GITHUB_WORKSPACE/build/rtsp-native-source-tsan" --preset "instrumented-$MODE" --targets turbo_media_test_rtsp turbo_media_test_rtsp_lib turbo_media_test_server_runtime turbo_media_test_server_rtsp_adapter turbo_media_test_rtsp_deferred_check_cleanup streamgraph_rtsp_ace_delayed_component_plugin_test streamgraph_ace_component_plugin_test 2>&1 | tee -a build/rtsp-native-source-tsan/results.log

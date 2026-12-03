@@ -2130,7 +2130,7 @@ int main(int argc, char **argv) {
    * to this source-instrumented Peer test. Exclude routine handshake traffic
    * before starting workers; ERROR/FATAL diagnostics and every lifecycle
    * assertion remain enabled. This does not qualify the external logger. */
-  tlog_set_level(tlog_get_default(), SALTS_LOG_LEVEL_ERROR);
+  assert(tlog_set_level_ex(tlog_get_default(), SALTS_LOG_LEVEL_ERROR) == 0);
   if (argc == 2 && strcmp(argv[1], "dtls-udp") == 0) {
     test_direct_dtls(TURBO_DC_TRANSPORT_UDP);
     puts("Production DataChannel direct UDP DTLS PASS");
