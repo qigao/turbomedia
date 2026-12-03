@@ -7,6 +7,9 @@
         "pc": "libavdevice",
         "static": true
       },
+      "variants": [
+        {"when": {"os": "linux"}, "public": {"linkFlags": ["-Wl,--exclude-libs,libavcodec.a"]}}
+      ],
       "install": {}
     },
     "vcpkg_opus": {
@@ -36,6 +39,9 @@
         "root": "$vcpkg",
         "port": "x265"
       },
+      "variants": [
+        {"when": {"os": "linux"}, "public": {"linkFlags": ["-Wl,--exclude-libs,libx265.a"]}}
+      ],
       "install": {}
     },
     "vcpkg_de265": {

@@ -15,6 +15,7 @@
         "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter"]
       },
       "install": {
+        "packageDeps": true,
         "headers": [
           {
             "from": "include/turbo_rtp_ice.h",

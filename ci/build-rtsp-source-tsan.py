@@ -56,10 +56,11 @@ for name, targets in TARGETS.items():
         raise ValueError(f"Incorrect TSan source: {name}")
     binary = BUILD / name
     stage = BUILD / (name + "-sdk")
+    slate = ENV["TM_SALTS_BASE_SLATE"] if name == "salts-base" else "slate"
     if name == "salts-base":
         ENV["SALTS_UNICODE_DATA_DIR"] = str(BUILD / "unicode-data/17.0.0")
-        run("slate", "exec", "--root", src, "unicode-sync")
-    run("slate", "install", "--root", src, "--platform", "linux-x64", "--preset", "tsan",
+        run(slate, "exec", "--root", src, "unicode-sync")
+    run(slate, "install", "--root", src, "--platform", "linux-x64", "--preset", "tsan",
         "--build-dir", binary, "--components", "runtime,dev", "--prefix", stage, "--targets", *targets)
     for target in targets:
         pkg = json.loads((stage / "share/slate" / target / "pkg.json").read_text(encoding="utf-8"))

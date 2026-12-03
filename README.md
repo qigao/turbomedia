@@ -92,6 +92,7 @@ JWT 和 RTSP Digest 使用 `Salts::Crypto`。WebRTC 使用 `Salts::Crypto` 协�
 完整构建还需要 `SALTSNET_ROOT` 提供以同一拆分 SDK 构建的 ICE 目标。
 当前锁定 SaltsBase 0.1.17、CMeta 0.1.15、SaltsCNet 0.1.29、SaltsUtils 0.1.16、CHttp 0.2.2 和 SaltsNetUtils 0.1.8。媒体端口使用 vcpkg-cache 0.1.9。见 [发布锁](ci/sdk-lock.json)。
 SaltsICE 的发布包记录所需 SDK 的准确版本，Slate 从已加载的 SaltsCNet SDK 暂存共享运行时。升级时请一并切换六个 SDK 路径并生成新的构建目录。回滚时恢复先前的 TurboMedia 版本和对应的 SDK 路径。见 [SaltsNetUtils 0.1.8](https://github.com/qigao/salts-netutils/releases/tag/v0.1.8)。
+使用已安装的 `turbo_media_webrtc` 或 `turbo_media_rtp_ice` Slate 包时，按包内的 `dependencyVersions` 导入上游包。SaltsICE 自行提供 ICE 头文件和运行时。
 `CHTTP_ROOT` 指向带 generation-bound WebSocket abort 的正式 SDK。历史迁移与
 信令配额生命周期见 [SDK 迁移设计](docs/superpowers/specs/2026-09-05-salts-dependency-refactor-design.md#2026-11-21-拆分-sdk-与共享缓存)。
 IVR schema 由 `salts-idlc` 重新生成，当前协议要求 RoomService 与 worker 同步升级。
