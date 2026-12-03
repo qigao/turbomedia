@@ -243,6 +243,5 @@ int mkv_cluster_simple_block_write(struct mkv_t* mkv, struct mkv_sample_t* sampl
 int mkv_cue_add(struct mkv_t* mkv, int track, int64_t timestamp, uint64_t cluster, uint64_t relative);
 void mkv_write_cues(struct mkv_ioutil_t* io, struct mkv_t* mkv);
 
-void mkv_write_size(const struct mkv_ioutil_t* io, uint64_t offset, uint32_t size);
 
 #endif /* !_mkv_internal_h_ */

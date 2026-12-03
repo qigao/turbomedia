@@ -25,7 +25,7 @@
         "files": ["ffmpeg_probe.c"]
       },
       "private": {
-        "deps": ["turbo_media_player"],
+        "deps": ["turbo_media_player", "media", "salts"],
         "includeDirs": ["../media/codec/include", "../media/containers/demuxer/include", "../media/containers/muxer/include"]
       }
     },
@@ -36,7 +36,7 @@
         "files": ["pipeline_run.c"]
       },
       "private": {
-        "deps": ["turbo_media_pipeline", "salts"],
+        "deps": ["turbo_media_pipeline", "salts", "data_bind", "cyaml"],
         "includeDirs": ["../media/codec/include", "../streaming/pipeline/include"]
       }
     }

@@ -42,16 +42,6 @@ static void mkv_write_void(struct mkv_ioutil_t* io, uint32_t size)
     }
 }
 
-void mkv_write_size(const struct mkv_ioutil_t* io, uint64_t offset, uint32_t size)
-{
-    uint64_t offset2;
-    assert(size < 0x10000000);
-    offset2 = mkv_buffer_tell(io);
-    mkv_buffer_seek(io, offset);
-    mkv_buffer_w32(io, size | 0x10000000);
-    mkv_buffer_seek(io, offset2);
-}
-
 static void mkv_write_ebml_header(struct mkv_ioutil_t *io, const struct mkv_t* mkv)
 {
     uint64_t offset;

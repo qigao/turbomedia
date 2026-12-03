@@ -13,6 +13,8 @@ struct mkv_ioutil_t
 	int error;
 };
 
+void mkv_write_size(const struct mkv_ioutil_t* io, uint64_t offset, uint32_t size);
+
 static inline int mkv_buffer_error(const struct mkv_ioutil_t* io)
 {
 	return io->error;

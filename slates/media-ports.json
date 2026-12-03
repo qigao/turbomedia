@@ -62,7 +62,8 @@
       "provider": {
         "root": "$vcpkg",
         "port": "libsrtp",
-        "pc": "libsrtp2"
+        "pc": "libsrtp2",
+        "static": true
       },
       "install": {}
     },
