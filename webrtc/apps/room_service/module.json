@@ -13,6 +13,7 @@
           "turbo_media_transport",
           "chttp_client",
           "chttp_app",
+          "chttp_server",
           "turbo_media_auth",
           "turbo_media_revocation_https",
           "salts_crypto",

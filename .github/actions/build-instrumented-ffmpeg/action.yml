@@ -50,7 +50,7 @@ runs:
         "$port_root/bootstrap-vcpkg.sh" -disableMetrics
         export VCPKG_INSTALLED_DIR="$port_root/installed"
         (cd "$port_root" && ./vcpkg install 'ffmpeg[core,avcodec]:x64-linux' \
-          --classic --overlay-triplets="$triplets" --binarysource=clear)
+          --overlay-triplets="$triplets" --binarysource=clear)
         slate install --root slates/qualification/ffmpeg-port --platform linux-x64 \
           --components runtime,dev --prefix "$prefix"
         test -s "$prefix/share/slate/vcpkg_ffmpeg/pkg.json"

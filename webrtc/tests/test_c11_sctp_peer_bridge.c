@@ -551,7 +551,7 @@ int main(void) {
    * message buffer. Keep routine handshake DEBUG/INFO traffic out of this
    * lifecycle test; failures remain visible at ERROR level. Set this before
    * creating either Peer or its transport thread. */
-  tlog_set_level(tlog_get_default(), SALTS_LOG_LEVEL_ERROR);
+  assert(tlog_set_level_ex(tlog_get_default(), SALTS_LOG_LEVEL_ERROR) == 0);
   test_real_peer_dtls_c11_roundtrip();
   test_pending_deadline_cancel_drains_on_peer_owner();
   puts("Real TurboMedia Peer DTLS <-> private C11 SCTP bridge PASS");

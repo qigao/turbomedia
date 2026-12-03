@@ -15,13 +15,13 @@ BUILD = ROOT / "build/rtsp-tsan-upstream"
 EVIDENCE = ROOT / "build/rtsp-tsan-evidence"
 EVIDENCE.mkdir(parents=True, exist_ok=True)
 FOUNDATION = Path(os.environ["FOUNDATION_ROOT"])
-TRIPLET = os.environ["VCPKG_TARGET_TRIPLET"]
 ENV = os.environ.copy()
 ENV["VCPKG_CONFIGURATION_SUBDIR"] = ""
 ENV["VCPKG_INSTALLED_DIR"] = FOUNDATION.as_posix()
 ENV["VCPKG_CACHE_REPOSITORY_ROOT"] = (ROOT / "build/ci-infrastructure/vcpkg-cache").as_posix()
-ENV["LD_LIBRARY_PATH"] = str(FOUNDATION / TRIPLET / "lib")
 ENV["SALTS_BUILD_POSIX_VCPKG_INSTALLED_DIR"] = str(FOUNDATION)
+ENV["SALTS_BUILD_PIPEWIRE_INCLUDE_DIR"] = "/usr/include/pipewire-0.3"
+ENV["SALTS_BUILD_SPA_INCLUDE_DIR"] = "/usr/include/spa-0.2"
 ENV["SALTS_BUILD_RE2C_ROOT"] = ENV["RE2C_ROOT"]
 ENV["SALTS_BUILD_LEMON_ROOT"] = ENV["LEMON_ROOT"]
 # The utils producer addresses the complete tool package, including tools/<RID>.
@@ -72,7 +72,6 @@ for name, targets in TARGETS.items():
         raise ValueError(f"Incomplete source instrumentation: {name}")
     ENV[package["env"] + "_ROOT"] = str(stage)
     ENV[package["env"] + "_VERSION"] = version
-    ENV["LD_LIBRARY_PATH"] = str(stage / "lib") + os.pathsep + ENV["LD_LIBRARY_PATH"]
     receipts.append({"repository": "qigao/" + name, "source": source, "version": version,
                      "instrumented_units": len(native), "root": str(stage)})
     (EVIDENCE / "sources.json").write_text(json.dumps(receipts, indent=2) + "\n", encoding="utf-8")
@@ -83,5 +82,4 @@ with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as target:
         for suffix in ("_ROOT", "_VERSION"):
             key = LOCK[name]["env"] + suffix
             print(f"{key}={ENV[key]}", file=target)
-    print(f"LD_LIBRARY_PATH={ENV['LD_LIBRARY_PATH']}", file=target)
 print("Built all five exact first-party SDK sources with TSan.")

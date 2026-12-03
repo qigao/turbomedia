@@ -126,9 +126,6 @@ def main():
         with Path(os.environ["GITHUB_PATH"]).open("a", encoding="utf-8") as out:
             for root in roots:
                 print((root / "bin").as_posix(), file=out)
-    elif not args.profile.startswith("android-"):
-        key = "DYLD_LIBRARY_PATH" if args.profile.startswith("macos-") else "LD_LIBRARY_PATH"
-        env[key] = os.pathsep.join(str(root / "lib") for root in roots)
     with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as out:
         for key, value in env.items():
             print(f"{key}={value}", file=out)

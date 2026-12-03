@@ -93,7 +93,7 @@ if installed["asset"] != f"installed-{TRIPLET}.tar.xz" or installed["payload"] !
     raise ValueError("Unexpected installed media closure name")
 archive = download(installed["asset"], installed)
 destination = ROOT / "build/dependencies/media-cache"
-destination.mkdir()
+destination.mkdir(parents=True)
 with tarfile.open(archive, "r:xz") as payload:
     payload.extractall(destination, filter="data")
 root = destination / installed["payload"]
