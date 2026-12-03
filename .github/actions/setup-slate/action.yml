@@ -14,3 +14,14 @@ runs:
       with:
         version: ${{ inputs.version }}
         rid: ${{ steps.host.outputs.rid }}
+    - name: Expose LLVM's response-file archiver on macOS
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        set -euo pipefail
+        tools="$RUNNER_TEMP/slate-host-tools"
+        archiver="$(brew --prefix llvm@18)/bin/llvm-ar"
+        test -x "$archiver"
+        mkdir -p "$tools"
+        ln -sfn "$archiver" "$tools/llvm-ar"
+        echo "$tools" >> "$GITHUB_PATH"

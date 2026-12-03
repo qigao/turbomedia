@@ -35,7 +35,7 @@ TARGETS = {
                    "datetime_parser", "cserde", "json_parser", "json_cserde_adapter",
                    "query_vm", "toml_parser", "tinytest", "binary_parser", "cyaml",
                    "csv_parser", "cyaml_json_adapter", "salts_parser_regex",
-                   "xml_parser", "unicode", "media"),
+                   "xml_parser", "unicode", "media", "cmd_parser", "dotenv_parser"),
     "salts-cnet": ("salts_crypto", "cnet"),
     "cmeta": ("cmeta_cmeta", "cmeta_cstl", "cmeta_plugin_abi", "cmeta_provider",
               "cmeta_plugin", "cmeta_ace", "cmeta_cflow"),
