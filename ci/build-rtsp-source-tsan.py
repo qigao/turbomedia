@@ -33,10 +33,12 @@ ENV["SALTS_BASE_SOURCE_ROOT"] = str(SOURCE / "salts-base")
 TARGETS = {
     "salts-base": ("salts", "native_io", "asn1", "simd", "uri_parser",
                    "datetime_parser", "cserde", "json_parser", "json_cserde_adapter",
-                   "query_vm", "toml_parser", "tinytest"),
+                   "query_vm", "toml_parser", "tinytest", "binary_parser", "cyaml",
+                   "csv_parser", "cyaml_json_adapter", "salts_parser_regex",
+                   "xml_parser", "unicode", "media"),
+    "salts-cnet": ("salts_crypto", "cnet"),
     "cmeta": ("cmeta_cmeta", "cmeta_cstl", "cmeta_plugin_abi", "cmeta_provider",
               "cmeta_plugin", "cmeta_ace", "cmeta_cflow"),
-    "salts-cnet": ("salts_crypto", "cnet"),
     "salts-utils": ("data_bind", "data_bind_plugin", "jinja"),
     "chttp": ("chttp_server", "chttp_client", "chttp_app"),
 }
@@ -73,6 +75,8 @@ for name, targets in TARGETS.items():
         raise ValueError(f"Incomplete source instrumentation: {name}")
     ENV[package["env"] + "_ROOT"] = str(stage)
     ENV[package["env"] + "_VERSION"] = version
+    if name == "salts-cnet":
+        ENV["SALTSCORE_ROOT"] = str(stage)
     receipts.append({"repository": "qigao/" + name, "source": source, "version": version,
                      "instrumented_units": len(native), "root": str(stage)})
     (EVIDENCE / "sources.json").write_text(json.dumps(receipts, indent=2) + "\n", encoding="utf-8")

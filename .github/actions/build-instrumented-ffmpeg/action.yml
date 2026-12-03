@@ -25,6 +25,7 @@ runs:
           clang|gcc) ;;
           *) echo "Unsupported FFmpeg fixture compiler: $TM_FF_TEST_COMPILER" >&2; exit 2 ;;
         esac
+        sudo apt-get install -y --no-install-recommends nasm
         source_dir="$RUNNER_TEMP/ffmpeg-exact-src"
         prefix="$RUNNER_TEMP/ffmpeg-instrumented"
         # Annotated tag n6.1.1 resolves to this immutable release commit.
