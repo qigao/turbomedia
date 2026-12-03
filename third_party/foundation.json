@@ -1,7 +1,6 @@
 {
   "targets": {
     "salts": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/salts/pkg.json"}},
-    "coroutine": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/coroutine/pkg.json"}},
     "native_io": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/native_io/pkg.json"}},
     "simd": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/simd/pkg.json"}},
     "asn1": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/asn1/pkg.json"}},
@@ -13,7 +12,7 @@
     "datetime_parser": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/datetime_parser/pkg.json"}},
     "tinytest": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/tinytest/pkg.json"}},
     "uri_parser": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/uri_parser/pkg.json"}},
-    "ltv_parser": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/ltv_parser/pkg.json"}},
+    "ltv_parser": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/binary_parser/pkg.json"}},
     "media": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/media/pkg.json"}},
     "csv_parser": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/csv_parser/pkg.json"}},
     "cyaml_json_adapter": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/cyaml_json_adapter/pkg.json"}},

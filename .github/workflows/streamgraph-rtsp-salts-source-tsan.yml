@@ -125,35 +125,35 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: qigao/salts-base
-          ref: 8e390473602abcffb3d00e5a8b255be121799a84
+          ref: f5645fe2c062ca175c140d9e39bf1bb67059e4e0
           path: build/rtsp-tsan-source/salts-base
           persist-credentials: false
           submodules: recursive
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: qigao/salts-cnet
-          ref: 6a2cfac7aae58c8e13cb62edf395a475a30cb47d
+          ref: f34332efa29b43718167b0edea804378be5ff21f
           path: build/rtsp-tsan-source/salts-cnet
           persist-credentials: false
           submodules: recursive
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: qigao/cmeta
-          ref: cd8d0a17f0f7bdd760e42444e5fe68f0343656d8
+          ref: 62ded14114bee109b6235c902c482fb9a8d940ef
           path: build/rtsp-tsan-source/cmeta
           persist-credentials: false
           submodules: recursive
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: qigao/salts-utils
-          ref: afd023881504ec8b267d50d3dd4c789433b1977c
+          ref: 0294aedb31ab3f3e46a1e4411aba732ce5da636c
           path: build/rtsp-tsan-source/salts-utils
           persist-credentials: false
           submodules: recursive
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: qigao/chttp
-          ref: a2a3cf099a99e276230d958a1eda77d7ec57e679
+          ref: 1545e3cb326cd1439e3d2c164dfb528ca6d39519
           path: build/rtsp-tsan-source/chttp
           persist-credentials: false
           submodules: recursive

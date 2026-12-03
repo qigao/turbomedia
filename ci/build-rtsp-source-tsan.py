@@ -31,7 +31,7 @@ ENV["SALTS_BASE_SOURCE_ROOT"] = str(SOURCE / "salts-base")
 
 # Install the upstream SDK targets used by this RTSP source qualification.
 TARGETS = {
-    "salts-base": ("salts", "native_io", "coroutine", "asn1", "simd", "uri_parser",
+    "salts-base": ("salts", "native_io", "asn1", "simd", "uri_parser",
                    "datetime_parser", "cserde", "json_parser", "json_cserde_adapter",
                    "query_vm", "toml_parser", "tinytest"),
     "cmeta": ("cmeta_cmeta", "cmeta_cstl", "cmeta_plugin_abi", "cmeta_provider",

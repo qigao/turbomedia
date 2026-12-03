@@ -14,72 +14,72 @@
     "salts-base": {
       "env": "SALTS_BASE",
       "target": "salts",
-      "version": "0.1.16",
-      "source": "8e390473602abcffb3d00e5a8b255be121799a84",
-      "release_id": 466626900,
+      "version": "0.1.17",
+      "source": "f5645fe2c062ca175c140d9e39bf1bb67059e4e0",
+      "release_id": 467237632,
       "manifest": {
-        "name": "salts-base-0.1.16-manifest.json",
-        "sha256": "611bcd4c30497312fee7df7f413778c7d18ac98058494b6abc804734541a87ce",
-        "size": 8104
+        "name": "salts-base-0.1.17-manifest.json",
+        "sha256": "c2c47f24c5bc9d92d57d78b8ad03f3d63d1050f07ec1ef2c8e733a831466bc86",
+        "size": 7933
       }
     },
     "cmeta": {
       "env": "CMETA",
       "target": "cmeta_cmeta",
-      "version": "0.1.14",
-      "source": "cd8d0a17f0f7bdd760e42444e5fe68f0343656d8",
-      "release_id": 467047979,
+      "version": "0.1.15",
+      "source": "62ded14114bee109b6235c902c482fb9a8d940ef",
+      "release_id": 467690188,
       "manifest": {
-        "name": "cmeta-0.1.14-manifest.json",
-        "sha256": "159e637831c0e925b96171a2fb0f5fb599ff6af4560aa1d5f2158d115b40463a",
+        "name": "cmeta-0.1.15-manifest.json",
+        "sha256": "3aa31fae74a234c60df1454f1961eb6af5433ed26fba7018730d1191d21c43b0",
         "size": 14945
       }
     },
     "salts-cnet": {
       "env": "SALTS_CNET",
       "target": "cnet",
-      "version": "0.1.28",
-      "source": "6a2cfac7aae58c8e13cb62edf395a475a30cb47d",
-      "release_id": 467411175,
+      "version": "0.1.29",
+      "source": "f34332efa29b43718167b0edea804378be5ff21f",
+      "release_id": 467652818,
       "manifest": {
-        "name": "salts-cnet-0.1.28-manifest.json",
-        "sha256": "6a093c45748546cbc30515e7b71b1c21c95218628fd9d966aca7b3fb28bd7561",
+        "name": "salts-cnet-0.1.29-manifest.json",
+        "sha256": "2de09ac05331678d92af2f57dbeeff3f096c3b452386dea2bca701795cdd3be0",
         "size": 7304
       }
     },
     "salts-utils": {
       "env": "SALTS_UTILS",
       "target": "data_bind",
-      "version": "0.1.15",
-      "source": "afd023881504ec8b267d50d3dd4c789433b1977c",
-      "release_id": 467472585,
+      "version": "0.1.16",
+      "source": "0294aedb31ab3f3e46a1e4411aba732ce5da636c",
+      "release_id": 467711031,
       "manifest": {
-        "name": "salts-utils-0.1.15-manifest.json",
-        "sha256": "1f12078db5a4125974b2df16f1176c69e60d185b191b282f3637b861ffa4d626",
-        "size": 16840
+        "name": "salts-utils-0.1.16-manifest.json",
+        "sha256": "09ef077433d396ea1d9b723c2ca389b8c548b020f21fa4883f9a0fe2e225fcab",
+        "size": 17163
       }
     },
     "chttp": {
       "env": "CHTTP",
       "target": "chttp_app",
-      "version": "0.2.1",
-      "source": "a2a3cf099a99e276230d958a1eda77d7ec57e679",
-      "release_id": 467564560,
+      "version": "0.2.2",
+      "source": "1545e3cb326cd1439e3d2c164dfb528ca6d39519",
+      "release_id": 467744564,
       "manifest": {
-        "name": "chttp-0.2.1-manifest.json",
-        "sha256": "10c7e3339468e21d59d86b873efa11b9383fbfbd5242dcc209a93323d3b18495",
+        "name": "chttp-0.2.2-manifest.json",
+        "sha256": "47571dfdb2b878dc10993a1787d7078928cf10ec116e074748e71bd4a3386682",
         "size": 25571
       }
     },
     "salts-netutils": {
       "env": "SALTSNET",
       "target": "SaltsICE",
-      "version": "0.1.7",
-      "source": "29ab9955c8e997f84e208d0a38ac58f51d159751",
-      "release_id": 465473351,
+      "version": "0.1.8",
+      "source": "180e9d5d73fcb44a3d9898503dd7cf4f4229396c",
+      "release_id": 467840679,
       "manifest": {
-        "name": "salts-netutils-0.1.7-manifest.json",
-        "sha256": "01b93d48ff7b3995a4292c5d0c80a353f10dd3ac7ed6bf2a7ffc4a64784affdf",
+        "name": "salts-netutils-0.1.8-manifest.json",
+        "sha256": "9ec08c807bf722c69ab54f0d29abfdc9779553d8b0698e28c8c8d5e3f481e65e",
         "size": 14876
       }
     }
@@ -168,8 +168,8 @@
   },
   "rtsp_kernel_test": {
     "repo": "qigao/salts-base",
-    "source": "8e390473602abcffb3d00e5a8b255be121799a84",
-    "published_native_source": "8e390473602abcffb3d00e5a8b255be121799a84",
+    "source": "f5645fe2c062ca175c140d9e39bf1bb67059e4e0",
+    "published_native_source": "f5645fe2c062ca175c140d9e39bf1bb67059e4e0",
     "note": "Private test hook source only; production Base/CNet remain exact released SDKs."
   },
   "rtsp_source_tsan": {

@@ -58,6 +58,9 @@
         "root": "$vcpkg",
         "port": "usrsctp"
       },
+      "variants": [
+        {"when": {"os": "windows"}, "public": {"libs": ["iphlpapi", "ws2_32"]}}
+      ],
       "install": {}
     },
     "vcpkg_roaring": {

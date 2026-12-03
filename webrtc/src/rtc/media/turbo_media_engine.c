@@ -19,6 +19,7 @@
 #include <core/platform.h>
 #include <core/uuid.h>
 #include <core/error_codes.h>
+#include <threads/threads.h>
 #include <turbo_rtcp_cname.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -82,7 +82,7 @@ jobs:
           - {profile: windows-llvm-mingw-x64, runner: windows-2025, triplet: qigao-x64-windows-llvm-mingw, target: x64, mode: release}
           - {profile: windows-llvm-mingw-arm64, runner: windows-11-arm, triplet: qigao-arm64-windows-llvm-mingw, target: arm64, mode: release}
     env:
-      NATIVE_IO_TEST_SOURCE: '8e390473602abcffb3d00e5a8b255be121799a84'
+      NATIVE_IO_TEST_SOURCE: 'f5645fe2c062ca175c140d9e39bf1bb67059e4e0'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
