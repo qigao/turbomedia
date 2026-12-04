@@ -223,13 +223,21 @@ jobs:
         if: runner.os == 'macOS'
         run: command -v pkgconf || brew install pkgconf
       - uses: ./.github/actions/setup-native-generators
-      - name: Install media ports from the current shared overlays
+      - name: Set up the native media port toolchain
         uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-vcpkg-curl-cache
         with:
           triplet: ${{ matrix.triplet }}
           host-triplet: ${{ matrix.host }}
           restore-packages: 'false'
-          install: 'true'
+      - name: Install media ports from the current shared overlays
+        shell: pwsh
+        run: |
+          $install = [IO.Path]::GetFullPath('build/vcpkg-installed')
+          & vcpkg install "--x-manifest-root=$env:GITHUB_WORKSPACE" "--x-install-root=$install" `
+            "--triplet=$env:VCPKG_TARGET_TRIPLET" "--host-triplet=$env:CI_HOST_TRIPLET" `
+            "--overlay-ports=$env:VCPKG_OVERLAY_PORTS" "--overlay-triplets=$env:VCPKG_OVERLAY_TRIPLETS"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "VCPKG_INSTALLED_DIR=$($install.Replace('\', '/'))" >> $env:GITHUB_ENV
       - uses: ./.github/actions/setup-slate
       - name: Select target platform
         run: |
