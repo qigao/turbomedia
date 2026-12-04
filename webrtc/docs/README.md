@@ -49,6 +49,46 @@ release gates.
 | - | [IVR 生产化 TODO Checklist](./ivr-production-readiness-checklist-zh.md) |
 | - | [IVR 容量报告与告警 Runbook](./ivr-capacity-and-operations-zh.md) |
 
+## Build layers
+
+| Layer | Slate manifest | Responsibility |
+| --- | --- | --- |
+| RTC core | [common/module.json](../common/module.json) | PeerConnection, RTP/RTCP and SRTP, with separate DataChannel and ICE owner modules. |
+| RTC client | [client/module.json](../client/module.json) | WHIP publishing, WHEP subscription, capture, playback and the client HTTP transport. |
+| RTC server | [server/module.json](../server/module.json) | WHIP/WHEP sessions with MediaRuntime and the ICE integration API on Windows and Linux. |
+| Applications | [app/module.json](../app/module.json) | RoomService, SFU, signaling, IVR and shared control-plane authorization and quotas. |
+
+The client and server use the shared RTC core. Build or install the client
+with `--target turbo_media_rtc_client` and the server with
+`--target turbo_media_webrtc`. Applications select the libraries they need.
+RoomService links its room-state model directly. SFU links its forwarding and
+recording runtime, and the signaling application links the signaling SDK.
+`app/ivr/` provides reusable IVR targets. `app/ivr_worker/` builds the executable
+that uses those targets, and RoomService uses the IVR control protocol.
+
+The SIP trunk gateway lives in `app/sip_gateway/` and supports up to four
+concurrent calls on one SIP listener.
+[Gateway usage](../app/sip_gateway/README.md) · [Gateway design](../../docs/design/sip-rtc-gateway.md)
+
+The [DataChannel module](../common/datachannel/module.json) owns DCEP, SCTP and
+DTLS. Before cookie validation, the DataChannel owner can reassemble one DTLS
+ClientHello of up to 4096 bytes on an installed ICE transport. Reassembly
+expires after ten seconds and resets on transport rebind. The Salts DTLS
+provider validates the cookie and certificate fingerprint.
+The [ICE owner module](../common/ice/module.json) is shared by
+PeerConnection and the adapter's ICE integration API. The client keeps its
+HTTP transport in `client/http/`. A WebRTC session copies the backend
+operation table at construction. The backend still owns its peer and settles
+its callbacks before peer destruction returns.
+
+The published `turbo_media_rtc_apps` target retains its static archive for
+existing SDK consumers. In-tree applications and their tests use the narrower
+targets. The full SDK build compiles the room model and SFU sources for both
+the application targets and the compatibility archive so direct archive links
+remain valid. Public header names and installation paths stay stable. Recorder
+headers are installed by the application archive, and HTTP management headers
+are installed by the signaling SDK.
+
 ## Features
 
 ### ✅ Core Features

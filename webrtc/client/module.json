@@ -1,0 +1,76 @@
+{
+  "targets": {
+    "turbo_media_http_media_client": {
+      "kind": "static",
+      "sources": {
+        "files": ["http/turbo_http_media_client.c"]
+      },
+      "public": {
+        "includeDirs": ["http"]
+      },
+      "private": {
+        "deps": ["chttp_client", "cnet", "salts"]
+      },
+      "install": {
+        "headers": [
+          {
+            "from": "http/turbo_http_media_client.h",
+            "to": "include"
+          }
+        ]
+      }
+    },
+    "turbo_media_rtc_client": {
+      "kind": "shared",
+      "outputPrefix": "lib",
+      "sources": {
+        "files": [
+          "turbo_rtc_client.c",
+          "turbo_rtc_subscriber.c",
+          "turbo_rtc_playback_sink.c",
+          "turbo_rtc_capture_source.c"
+        ]
+      },
+      "public": {
+        "deps": ["media"],
+        "includeDirs": ["../../media/codec/include", "../include"]
+      },
+      "private": {
+        "deps": ["turbo_media_rtc", "turbo_media_http_media_client", "media", "salts"],
+        "includeDirs": [
+          "../../sip/sdp/include",
+          "../../sip/rtp/include",
+          "../../media/speech/include",
+          "../../media/recognition/include",
+          "../../media/containers/demuxer/include",
+          "../../media/containers/muxer/include"
+        ],
+        "defines": {
+          "SHARED_CXX": null,
+          "turbo_media_rtc_client_EXPORTS": null
+        },
+        "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter"]
+      },
+      "install": {
+        "headers": [
+          {
+            "from": "../include/turbo_rtc_client.h",
+            "to": "include"
+          },
+          {
+            "from": "../include/turbo_rtc_subscriber.h",
+            "to": "include"
+          },
+          {
+            "from": "../include/turbo_rtc_playback_sink.h",
+            "to": "include"
+          },
+          {
+            "from": "../include/turbo_rtc_capture_source.h",
+            "to": "include"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -6,7 +6,7 @@
 #include "tinytest.h"
 #include <crypto/sha256.h>
 
-#include "../src/signaling/webrtc_signaling.c"
+#include "../app/signaling_server/src/webrtc_signaling.c"
 
 static const char *const TEST_ACTIVE_KEY_ID = "signaling-peer-2026-07";
 static const char *const TEST_ACTIVE_SECRET =

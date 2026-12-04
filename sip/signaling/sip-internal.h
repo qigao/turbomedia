@@ -42,10 +42,12 @@ struct sip_agent_t
 	vec_t uac; // sip_uac_transaction_t pointers
 	vec_t uas; // sip_uas_transaction_t pointers
 	struct sip_uas_handler_t handler;
+	int (*send_stream_reply)(void* param, uint64_t route, const void* data, int bytes);
 };
 
 int sip_uac_input(struct sip_agent_t* sip, struct sip_message_t* reply);
-int sip_uas_input(struct sip_agent_t* sip, const struct sip_message_t* request, void* param);
+int sip_uas_input(struct sip_agent_t* sip, const struct sip_message_t* request, void* param,
+                  uint64_t reply_route);
 int sip_message_write_target(const struct sip_message_t* msg, char* p, const char* end);
 int sip_dialog_confirm_uac(struct sip_dialog_t* dialog, const struct sip_message_t* reply);
 struct sip_agent_t* sip_agent_create_owner(struct sip_uas_handler_t* handler);

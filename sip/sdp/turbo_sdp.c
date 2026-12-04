@@ -6,7 +6,7 @@
  * Parsing is handled by turbo_sdp_parser.re (re2c generated).
  */
 
-#include "turbo_sdp.h"
+#include "turbo_sdp_internal.h"
 #include "core/platform.h"
 #include <limits.h>
 #include <stdarg.h>
@@ -198,7 +198,8 @@ static int sdp_appendf(char *buffer, size_t size, size_t *written, const char *f
   return 0;
 }
 
-int sdp_generate(const sdp_session_t *sdp, char *buffer, size_t size) {
+int sdp_generate_attributes(const sdp_session_t *sdp, char *buffer, size_t size,
+                            sdp_write_attributes write, void *context) {
   size_t written = 0;
 
   if (!sdp || !buffer || size == 0)
@@ -250,6 +251,13 @@ int sdp_generate(const sdp_session_t *sdp, char *buffer, size_t size) {
     /* c= line */
     const char *address = media->connection_addr[0] ? media->connection_addr : "0.0.0.0";
     SDP_APPEND("c=IN %s %s\r\n", strchr(address, ':') ? "IP6" : "IP4", address);
+
+    if (write && media->port) {
+      int bytes = write(context, m, buffer + written, size - written);
+      if (bytes < 0 || (size_t)bytes >= size - written)
+        goto fail;
+      written += (size_t)bytes;
+    }
 
     /* ICE */
     if (media->ice_ufrag[0]) {
@@ -362,6 +370,10 @@ int sdp_generate(const sdp_session_t *sdp, char *buffer, size_t size) {
 fail:
   buffer[0] = '\0';
   return -1;
+}
+
+int sdp_generate(const sdp_session_t *sdp, char *buffer, size_t size) {
+  return sdp_generate_attributes(sdp, buffer, size, NULL, NULL);
 }
 
 int sdp_generate_offer(const sdp_session_t *sdp, char *buffer, size_t size) {

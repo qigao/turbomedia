@@ -4,17 +4,5 @@
   ],
   "overlay-triplets": [
     "./vcpkg-triplets"
-  ],
-  "registries": [
-    {
-      "kind": "git",
-      "repository": "https://github.com/qigao/vcpkg-cache",
-      "reference": "v0.1.9",
-      "baseline": "ec58174a83d92c8423feeb9d4aac05219bb03424",
-      "packages": [
-        "gmssl",
-        "zstd"
-      ]
-    }
   ]
 }

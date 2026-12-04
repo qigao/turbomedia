@@ -163,6 +163,11 @@ static int rtc_fake_pump(turbo_media_webrtc_backend_peer_t *peer) {
     return 0;
 }
 
+static int rtc_fake_reject_pump(turbo_media_webrtc_backend_peer_t *peer) {
+    (void)peer;
+    return -1;
+}
+
 static int rtc_fake_apply_ice_sdpfrag(turbo_media_webrtc_backend_peer_t *peer,
     const char *fragment, size_t fragment_len, char *answer, size_t answer_capacity) {
     (void)peer;
@@ -2180,6 +2185,31 @@ suite("turbo_media_webrtc") {
     }
 
     group("session bridge") {
+        it("retains a copy of the backend operations") {
+            turbo_media_server_runtime_t *runtime = rtc_test_runtime_create(2u, 2u);
+            turbo_media_webrtc_session_config_t config = {0};
+            turbo_media_webrtc_backend_ops_t ops = rtc_fake_ops;
+            turbo_media_webrtc_session_t *session = NULL;
+            char answer[64];
+            check_not_null(runtime);
+
+            config.runtime = runtime;
+            config.role = TURBO_MEDIA_WEBRTC_ROLE_PUBLISHER;
+            config.resource_path = "/live/cam";
+            config.remote_offer_sdp = RTC_TEST_OFFER;
+            const int create_status = turbo_media_webrtc_session_create_with_backend(
+                &config, &ops, answer, sizeof(answer), NULL, &session);
+            ops.pump = rtc_fake_reject_pump;
+            const int pump_status = turbo_media_webrtc_session_pump(session);
+            turbo_media_webrtc_session_destroy(session);
+            turbo_media_server_runtime_destroy(runtime);
+
+            check_equal(create_status, TURBO_MEDIA_OK);
+            check_equal(pump_status, TURBO_MEDIA_OK);
+            check_equal(rtc_fake.pump_count, 1);
+            check_equal(rtc_fake.destroy_count, 1);
+        }
+
         it("publishes remote WebRTC RTP and sender-clock metadata through ServerRuntime") {
             turbo_media_server_runtime_t *runtime;
             turbo_media_webrtc_session_config_t config;

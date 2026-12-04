@@ -63,7 +63,7 @@
       "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
-        "files": ["ice_datachannel.c", "../src/stb_sprintf.c"]
+        "files": ["ice_datachannel.c", "../common/datachannel/stb_sprintf.c"]
       },
       "private": {
         "deps": ["vcpkg_stb", "turbo_media_webrtc", "salts", "turbo_media_datachannel"],

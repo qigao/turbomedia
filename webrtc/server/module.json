@@ -1,0 +1,58 @@
+{
+  "targets": {
+    "turbo_media_webrtc": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "shared",
+      "outputPrefix": "lib",
+      "sources": {
+        "files": [
+          "webrtc_adapter.c",
+          "turbo_peer_backend.c",
+          "webrtc_session.c",
+          "ice_integration.c"
+        ]
+      },
+      "public": {
+        "deps": ["turbo_media_runtime", "turbo_media_datachannel", "SaltsICE"],
+        "includeDirs": ["../../media/codec/include", "../include"],
+        "defines": {
+          "TURBO_MEDIA_HAS_WEBRTC": null
+        }
+      },
+      "private": {
+        "deps": ["turbo_media_rtc_ice_owner", "turbo_media_rtc", "turbo_media_sdp", "salts"],
+        "defines": {
+          "SHARED_CXX": null,
+          "turbo_media_webrtc_EXPORTS": null
+        },
+        "includeDirs": [
+          "../../media/runtime/include",
+          "../../sip/sdp/include",
+          "../../sip/rtp/include",
+          "../../media/speech/include",
+          "../../media/recognition/include",
+          "../../media/containers/demuxer/include",
+          "../../media/containers/muxer/include"
+        ],
+        "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter"]
+      },
+      "install": {
+        "packageDeps": true,
+        "headers": [
+          {
+            "from": "../include/turbo_media_webrtc.h",
+            "to": "include"
+          },
+          {
+            "from": "../include/turbo_media_webrtc_backend.h",
+            "to": "include"
+          },
+          {
+            "from": "../include/ice_integration.h",
+            "to": "include"
+          }
+        ]
+      }
+    }
+  }
+}

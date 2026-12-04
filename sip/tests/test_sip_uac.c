@@ -271,6 +271,18 @@ spec("sip_uac") {
         check(sip_message_parse_datagram(invalid, sizeof(invalid) - 1) == NULL);
     };
 
+    it("finds a reliable-transport frame across a split header with another message after it") {
+        static const char header[] = "SIP/2.0 200 OK\r\nl:\r\n\t3\r\n\r\n";
+        static const char stream[] = "SIP/2.0 200 OK\r\nl:\r\n\t3\r\n\r\nX\0Y"
+                                     "SIP/2.0 100 Trying\r\nContent-Length: 0\r\n\r\n";
+        const int first_size = (int)sizeof(header) - 1 + 3;
+        check_equal(sip_message_stream_size(stream, sizeof(header) - 2), 0);
+        check_equal(sip_message_stream_size(stream, sizeof(header) - 1), first_size);
+        check_equal(sip_message_stream_size(stream, sizeof(stream) - 1), first_size);
+        check_equal(sip_message_stream_size(stream + first_size, sizeof(stream) - 1 - first_size),
+                    (int)sizeof(stream) - 1 - first_size);
+    };
+
     it("sends a UTF-8 MESSAGE and accepts only its matching response") {
         static const char body[] = "hello \xe4\xbd\xa0\xe5\xa5\xbd";
         static const char destination[] =

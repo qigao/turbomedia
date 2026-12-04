@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Bootstrap the locked shared vcpkg contract without its Mono/NuGet action."""
-import json
+"""Bootstrap the shared vcpkg contract from the selected infrastructure checkout."""
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 
-from github_packages import HERE, REPO, WINDOWS_MEDIA_PREFIX, export, run
+from github_packages import REPO, WINDOWS_MEDIA_PREFIX, export, run
 
 
 def output(args):
@@ -16,14 +15,8 @@ def output(args):
 
 def setup(infrastructure):
     infrastructure = Path(infrastructure).resolve()
-    lock = json.loads((HERE / "m16-sdk-lock.json").read_text())
-    expected = lock["actions"]["qigao/vcpkg-cache/.github/actions/setup-vcpkg-cache"]
-    if output(["git", "-C", infrastructure, "rev-parse", "HEAD"]) != expected:
-        raise ValueError("shared infrastructure source differs from the lock")
     scripts = (infrastructure / "vcpkg-scripts-revision.txt").read_text().strip()
     tool = (infrastructure / "vcpkg-tool-version.txt").read_text().strip()
-    if scripts != lock["vcpkg_scripts_revision"] or tool != lock["vcpkg_tool_version"]:
-        raise ValueError("shared vcpkg tool/scripts lock mismatch")
     temp = Path(os.environ["RUNNER_TEMP"])
     root = temp / f"qigao-vcpkg-{scripts}"
     # A fresh, full-history checkout retains historical versioned port trees.
@@ -58,8 +51,7 @@ def setup(infrastructure):
         raise ValueError("bootstrapped vcpkg executable differs from the lock")
     revision = output([sys.executable, infrastructure / "scripts/cache-contract-revision.py", infrastructure])
     version = (infrastructure / "cache-contract-version.txt").read_text().strip()
-    # Use the unchanged shared snapshot/hash AND the same absolute overlay paths.
-    # Editing the old action before hashing it would invalidate cached ABIs.
+    # Use the shared overlay content and paths for vcpkg ABI calculation.
     contract = temp / f"qigao-vcpkg-contract-v{version}-{revision}"
     shutil.rmtree(contract, ignore_errors=True)
     for directory in ("ports", "triplets"):
@@ -79,7 +71,7 @@ def setup(infrastructure):
             "QIGAO_VCPKG_TOOLCHAIN_FILE": toolchain, "VCPKG_BINARY_CACHE": cache,
             "X_VCPKG_NUGET_ID_PREFIX": WINDOWS_MEDIA_PREFIX if os.name == "nt" else "vcpkg-cache",
             "VCPKG_BINARY_SOURCES": f"clear;files,{cache},readwrite"})
-    print(f"Locked vcpkg contract v{version}: {revision}", flush=True)
+    print(f"Shared vcpkg contract v{version}: {revision}", flush=True)
 
 
 if __name__ == "__main__":

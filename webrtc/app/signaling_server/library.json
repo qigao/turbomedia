@@ -1,0 +1,51 @@
+{
+  "targets": {
+    "turbo_media_webrtc_signaling": {
+      "kind": "shared",
+      "outputPrefix": "lib",
+      "sources": {
+        "files": [
+          "src/webrtc_signaling.c",
+          "src/signaling_source_identity.c",
+          "src/http_api.c"
+        ]
+      },
+      "public": {
+        "deps": ["cnet", "chttp_server"],
+        "includeDirs": ["../../../media/codec/include", "../../include"],
+        "defines": {
+          "TURBO_MEDIA_HAS_WEBRTC_SIGNALING": null
+        }
+      },
+      "private": {
+        "deps": [
+          "turbo_media_auth",
+          "turbo_media_tenant_quota",
+          "turbo_media_tenant_quota_wire",
+          "chttp_app",
+          "json_parser",
+          "salts",
+          "cmeta_cstl"
+        ],
+        "includeDirs": ["../common/auth", "../common/security"],
+        "defines": {
+          "SHARED_CXX": null,
+          "turbo_media_webrtc_signaling_EXPORTS": null
+        },
+        "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter"]
+      },
+      "install": {
+        "headers": [
+          {
+            "from": "../../include/webrtc_signaling.h",
+            "to": "include"
+          },
+          {
+            "from": "../../include/http_api.h",
+            "to": "include"
+          }
+        ]
+      }
+    }
+  }
+}

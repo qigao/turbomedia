@@ -110,7 +110,7 @@ def main():
         parser.error("profile/triplet mismatch")
     INPUTS.mkdir(parents=True, exist_ok=True)
     DEPS.mkdir(parents=True, exist_ok=True)
-    env = {"VCPKG_CACHE_VERSION": LOCK["cache"], "VCPKG_TARGET_TRIPLET": args.triplet}
+    env = {"VCPKG_TARGET_TRIPLET": args.triplet}
     receipts = {}
     roots = []
     stop_after = ("cmeta" if args.foundation_only else "salts-cnet" if args.ace_codec_qualification

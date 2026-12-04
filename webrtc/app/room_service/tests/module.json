@@ -1,0 +1,201 @@
+{
+  "targets": {
+    "test_ivr_control_adapter": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "executable",
+      "sources": {
+        "files": ["test_ivr_control_adapter.c", "../src/ivr_control_adapter.c"]
+      },
+      "private": {
+        "deps": ["turbo_media_room_service", "turbo_media_ivr", "tinytest"],
+        "includeDirs": [
+          "../include",
+          "../src",
+          "../../ivr/src",
+          "../../ivr/include",
+          "../../../tests",
+          "../../../../media/codec/include",
+          "../../../include",
+          "../../../../sip/sdp/include",
+          "../../../../sip/rtp/include",
+          "../../../../media/speech/include",
+          "../../../../media/recognition/include",
+          "../../../../media/containers/demuxer/include",
+          "../../../../media/containers/muxer/include",
+          "$builddir/webrtc/app/ivr/generated"
+        ],
+        "defines": {
+          "TURBO_MEDIA_HAS_IVR_CONTROL": null
+        }
+      },
+      "test": {
+        "timeout": 60
+      }
+    },
+    "test_ivr_whip_transport": {
+      "runtimeDeps": ["sfu_node"],
+      "kind": "executable",
+      "sources": {"files": ["test_ivr_whip_transport.c"]},
+      "private": {
+        "deps": ["turbo_media_ivr_rtc", "tinytest", "turbo_media_rtp"],
+        "includeDirs": [
+          "../../ivr/src",
+          "../../ivr/include",
+          "../../../tests",
+          "../../../../media/codec/include",
+          "../../../../media/speech/include",
+          "$builddir/webrtc/app/ivr/generated",
+          "../../../include",
+          "../../../../sip/sdp/include",
+          "../../../../sip/rtp/include",
+          "../../../../media/recognition/include",
+          "../../../../media/containers/demuxer/include",
+          "../../../../media/containers/muxer/include"
+        ],
+        "defines": {"TEST_BIN_DIR": "\"$builddir/bin\"", "SFU_NODE_BIN": "\"sfu_node\""}
+      },
+      "test": {"timeout": 240},
+      "when": {"os": ["windows", "linux"]},
+      "variants": [{"when": {"os": "windows"}, "private": {"libs": ["ws2_32"]}}]
+    },
+    "test_room_service_app": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_room_service_app.c",
+          "../src/config.c",
+          "../src/http_api.c",
+          "../src/server.c",
+          "../src/ivr_control_adapter.c",
+          "../../sfu_node/src/config.c",
+          "../../sfu_node/src/http_api.c",
+          "../../sfu_node/src/server.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "turbo_media_room_service",
+          "turbo_media_sfu_runtime",
+          "turbo_media_rtc",
+          "turbo_media_transport",
+          "chttp_client",
+          "chttp_server",
+          "turbo_media_auth",
+          "turbo_media_revocation_https",
+          "turbo_media_tenant_quota",
+          "turbo_media_tenant_quota_wire",
+          "salts_crypto",
+          "salts",
+          "json_parser",
+          "toml_parser",
+          "cyaml",
+          "datetime_parser",
+          "tinytest",
+          "turbo_media_ivr",
+          "turbo_media_sdp",
+          "turbo_media_rtp"
+        ],
+        "includeDirs": [
+          "../include",
+          "../../sfu_node/include",
+          "../../../tests",
+          "../../ivr/src",
+          "../../ivr/include",
+          "../../../../media/codec/include",
+          "../../../include",
+          "../../../../sip/sdp/include",
+          "../../../../sip/rtp/include",
+          "../../../../media/speech/include",
+          "../../../../media/recognition/include",
+          "../../../../media/containers/demuxer/include",
+          "../../../../media/containers/muxer/include",
+          "../../../../streaming/transport/include",
+          "../../common/auth",
+          "../../common/security",
+          "$builddir/webrtc/app/ivr/generated"
+        ],
+        "defines": {
+          "TURBO_MEDIA_HAS_IVR_CONTROL": null,
+          "ROOM_SERVICE_ENABLE_TEST_HOOKS": "1",
+          "ROOM_SERVICE_TEST_TLS_CERT_PATH": "\"$root/webrtc/tests/fixtures/tls/localhost-cert.pem\"",
+          "ROOM_SERVICE_TEST_TLS_KEY_PATH": "\"$root/webrtc/tests/fixtures/tls/localhost-key.pem\""
+        },
+        "flags": ["-Wall", "-Wextra", "-Wpedantic"]
+      },
+      "test": {
+        "timeout": 120
+      }
+    },
+    "test_sfu_minimal_environment": {
+      "runtimeDeps": ["sfu_node"],
+      "kind": "executable",
+      "sources": {"files": ["test_sfu_minimal_environment.c"]},
+      "private": {
+        "deps": ["turbo_media_ivr", "tinytest"],
+        "includeDirs": [
+          "../../../tests",
+          "../../ivr/src",
+          "../../ivr/include",
+          "../../../../media/codec/include",
+          "../../../../media/speech/include",
+          "$builddir/webrtc/app/ivr/generated"
+        ],
+        "defines": {"TEST_BIN_DIR": "\"$builddir/bin\"", "SFU_NODE_BIN": "\"sfu_node\""}
+      },
+      "test": {"timeout": 60},
+      "when": {"os": ["windows", "linux"]},
+      "variants": [{"when": {"os": "windows"}, "private": {"libs": ["ws2_32"]}}]
+    },
+    "turbo_media_test_room_service_config": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "executable",
+      "sources": {
+        "files": ["test_room_service_config.c", "../src/config.c"]
+      },
+      "private": {
+        "deps": ["turbo_media_auth", "tinytest", "salts", "toml_parser"],
+        "includeDirs": ["../include", "../../common/auth"],
+        "defines": {
+          "ROOM_SERVICE_CONFIG_EXAMPLE_PATH": "\"$root/webrtc/app/room_service/config/room_service.toml.example\""
+        }
+      },
+      "test": {}
+    },
+    "turbo_media_test_room_service_dry_run": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "header_only",
+      "runtimeDeps": ["room_service"],
+      "test": {
+        "program": "${artifact:room_service}",
+        "timeout": 10,
+        "args": ["--config", "$root/webrtc/app/room_service/config/room_service.toml.example", "--dry-run"]
+      }
+    },
+    "turbo_media_test_room_service_log_redaction": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "header_only",
+      "runtimeDeps": ["room_service"],
+      "test": {
+        "timeout": 10,
+        "tool": "check-process",
+        "args": [
+          "--reject", "room-log-secret|room-url-secret|room-node-secret|room-auth-secret",
+          "--",
+          "${artifact:room_service}",
+          "--config",
+          "$root/webrtc/app/room_service/config/room_service.toml.example",
+          "--dry-run",
+          "--sfu-control-url",
+          "https://user:room-log-secret@example.invalid/control?token=room-url-secret",
+          "--sfu-nodes",
+          "node-a=https://user:room-node-secret@example.invalid",
+          "--auth-key-id",
+          "active",
+          "--auth-secret",
+          "room-auth-secret-0123456789abcdef0123456789abcdef"
+        ]
+      }
+    }
+  }
+}

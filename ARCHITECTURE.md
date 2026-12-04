@@ -362,17 +362,20 @@ vcpkg-overlays/x265
 vcpkg-overlays/libsrtp
 ```
 
-Persistent multi-platform binary-cache production belongs to
-`qigao/vcpkg-cache`. TurboMedia platform builds consume that L2 read-only.
+TurboMedia platform builds install the product manifest using shared overlays
+from the vcpkg-cache default branch. The local vcpkg cache reuses compatible
+ABI packages. Historical media supplements remain available to replay
+their original dependency graph.
 
 ```mermaid
 flowchart LR
   Recipe["TurboMedia media recipes"]
-  Producer["qigao/vcpkg-cache producer"]
-  L2["GitHub Packages L2"]
+  Shared["vcpkg-cache default branch"]
+  Install["vcpkg manifest install"]
   Build["TurboMedia platform build"]
 
-  Recipe --> Producer --> L2 --> Build
+  Recipe --> Install --> Build
+  Shared --> Install
 ```
 
 ## 11. Dependency direction

@@ -28,6 +28,11 @@ struct endpoint {
     unsigned message_results;
     unsigned media_closes;
     unsigned media_starts;
+    unsigned sdes_installs;
+    uint8_t local_key[TURBO_SIP_SDES_KEY_BYTES];
+    uint8_t remote_key[TURBO_SIP_SDES_KEY_BYTES];
+    uint64_t reply_route;
+    int stream_transport;
     uint16_t sip_port;
     uint16_t media_port;
     struct datagram outbound[TEST_PACKETS];
@@ -46,7 +51,7 @@ static int via(void* context, const char* destination, char protocol[16], char l
 {
     struct endpoint* endpoint = context;
     (void)destination;
-    strcpy(protocol, "UDP");
+    strcpy(protocol, endpoint->stream_transport ? "TLS" : "UDP");
     fmt(local, 128, "127.0.0.1:{}", (unsigned)endpoint->sip_port);
     strcpy(dns, local);
     return 0;
@@ -69,6 +74,13 @@ static int send_reply(void* context, const vstr* protocol, const vstr* sent_by,
 {
     (void)protocol; (void)sent_by; (void)received; (void)rport;
     return send_packet(context, data, (size_t)bytes);
+}
+
+static int send_stream_reply(void* context, uint64_t route, const void* data, size_t bytes)
+{
+    struct endpoint* endpoint = context;
+    endpoint->reply_route = route;
+    return send_packet(context, data, bytes);
 }
 
 static int prepare_media(void* context, turbo_sip_call_t* call, int offerer, sdp_media_t* local)
@@ -171,6 +183,37 @@ static void transfer(struct endpoint* source, struct endpoint* target)
     check_equal(turbo_sip_client_input(target->client, packet.data, packet.size, "127.0.0.1", source->sip_port), 0);
 }
 
+static int install_sdes(void* context, turbo_sip_call_t* call, sdp_media_type_t media,
+                        const uint8_t* local, const uint8_t* remote)
+{
+    struct endpoint* endpoint = context;
+    (void)call;
+    if (media != SDP_MEDIA_AUDIO) return -EINVAL;
+    memcpy(endpoint->local_key, local, sizeof(endpoint->local_key));
+    memcpy(endpoint->remote_key, remote, sizeof(endpoint->remote_key));
+    ++endpoint->sdes_installs;
+    return 0;
+}
+
+static void enable_sdes(struct endpoint* endpoint)
+{
+    endpoint->stream_transport = 1;
+    check_equal(turbo_sip_client_set_stream_reply(endpoint->client, send_stream_reply), 0);
+    check_equal(turbo_sip_client_require_sdes(endpoint->client, install_sdes), 0);
+}
+
+static void input_stream(struct endpoint* endpoint, const struct datagram* packet)
+{
+    check_equal(turbo_sip_client_input_stream(endpoint->client, packet->data, packet->size,
+                                             "127.0.0.1", UINT64_C(0x100000001)), 0);
+}
+
+static void transfer_stream(struct endpoint* source, struct endpoint* target)
+{
+    const struct datagram packet = pop_packet(source);
+    input_stream(target, &packet);
+}
+
 static struct sip_message_t* capture_sip_request(unsigned i)
 {
     captured[i] = pop_packet(&caller);
@@ -256,6 +299,105 @@ suite("installed SIP client API") {
         check_equal(caller.code, 200);
     }
 
+    it("keeps the INVITE response on its original reliable connection") {
+        static const char options[] =
+            "OPTIONS sips:bob@127.0.0.1:5072 SIP/2.0\r\n"
+            "Via: SIP/2.0/TLS 127.0.0.1:5071;branch=z9hG4bKoptions\r\n"
+            "From: <sips:alice@127.0.0.1>;tag=alice\r\n"
+            "To: <sips:bob@127.0.0.1>\r\nCall-ID: options@localhost\r\n"
+            "CSeq: 1 OPTIONS\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n";
+        const uint64_t invite_route = UINT64_C(0x100000001);
+        const uint64_t options_route = UINT64_C(0x100000002);
+        caller.stream_transport = 1;
+        check_equal(turbo_sip_client_set_stream_reply(peer.client, send_stream_reply), 0);
+        turbo_sip_call_t* call = NULL;
+        check_equal(turbo_sip_client_dial(caller.client, "sips:bob@127.0.0.1:5072", &call), 0);
+        struct datagram invite = pop_packet(&caller);
+        check_equal(turbo_sip_client_input_stream(peer.client, invite.data, invite.size,
+                                                 "127.0.0.1", invite_route), 0);
+        check_equal(peer.state, TURBO_SIP_CALL_INCOMING);
+        check_equal(peer.reply_route, invite_route);
+        check_equal(turbo_sip_client_input_stream(peer.client, options, sizeof(options) - 1,
+                                                 "127.0.0.1", options_route), 0);
+        check_equal(peer.reply_route, options_route);
+        check_equal(turbo_sip_call_answer(peer.call), 0);
+        check_equal(peer.reply_route, invite_route);
+    }
+
+    it("installs different SDES keys for both directions before media activation") {
+        enable_sdes(&caller);
+        enable_sdes(&peer);
+        turbo_sip_call_t* call = NULL;
+        check_equal(turbo_sip_client_dial(caller.client, "sips:bob@127.0.0.1:5072", &call), 0);
+        transfer_stream(&caller, &peer);
+        transfer_stream(&peer, &caller);
+        check_equal(turbo_sip_call_answer(peer.call), 0);
+        check_equal(peer.sdes_installs, 1u);
+        check_equal(peer.media_starts, 0u);
+        transfer_stream(&peer, &caller);
+        transfer_stream(&caller, &peer);
+        check_equal(caller.media_starts, 1u);
+        check_equal(peer.media_starts, 1u);
+        check_equal(caller.sdes_installs, 1u);
+        check(memcmp(caller.local_key, peer.remote_key, sizeof(caller.local_key)) == 0);
+        check(memcmp(peer.local_key, caller.remote_key, sizeof(peer.local_key)) == 0);
+        check(memcmp(caller.local_key, caller.remote_key, sizeof(caller.local_key)) != 0);
+    }
+
+    it("requires secure SDP even on the authenticated SIP transport") {
+        caller.stream_transport = 1;
+        check_equal(turbo_sip_client_set_stream_reply(caller.client, send_stream_reply), 0);
+        enable_sdes(&peer);
+        turbo_sip_call_t* call = NULL;
+        check_equal(turbo_sip_client_dial(caller.client, "sips:bob@127.0.0.1:5072", &call), 0);
+        const struct datagram invite = pop_packet(&caller);
+        check_equal(turbo_sip_client_input(peer.client, invite.data, invite.size,
+                                           "127.0.0.1", caller.sip_port), -EPROTO);
+        input_stream(&peer, &invite);
+        transfer_stream(&peer, &caller);
+        check_equal(caller.code, 488);
+        check_null(peer.call);
+        check_equal(peer.sdes_installs, 0u);
+    }
+
+    it("rejects an SDES answer with a different crypto tag") {
+        enable_sdes(&caller);
+        enable_sdes(&peer);
+        turbo_sip_call_t* call = NULL;
+        check_equal(turbo_sip_client_dial(caller.client, "sips:bob@127.0.0.1:5072", &call), 0);
+        transfer_stream(&caller, &peer);
+        transfer_stream(&peer, &caller);
+        check_equal(turbo_sip_call_answer(peer.call), 0);
+        struct datagram answer = pop_packet(&peer);
+        const vstr wire = vstr_from_buf((const char*)answer.data, answer.size);
+        const vstr attribute = vstr_from_cstr("a=crypto:1 ");
+        const size_t position = vstr_find(wire, attribute);
+        check(position < answer.size);
+        answer.data[position + sizeof("a=crypto:") - 1u] = '2';
+        input_stream(&caller, &answer);
+        check_equal(caller.sdes_installs, 0u);
+        check_equal(caller.media_starts, 0u);
+        check_equal(caller.state, TURBO_SIP_CALL_ENDING);
+    }
+
+    it("rejects an offer without a shared SDES suite") {
+        enable_sdes(&caller);
+        enable_sdes(&peer);
+        turbo_sip_call_t* call = NULL;
+        check_equal(turbo_sip_client_dial(caller.client, "sips:bob@127.0.0.1:5072", &call), 0);
+        struct datagram invite = pop_packet(&caller);
+        const vstr wire = vstr_from_buf((const char*)invite.data, invite.size);
+        const vstr suite = vstr_from_cstr("AES_CM_128_HMAC_SHA1_80");
+        const size_t position = vstr_find(wire, suite);
+        check(position < invite.size);
+        memcpy(invite.data + position + suite.len - 2u, "32", 2);
+        input_stream(&peer, &invite);
+        transfer_stream(&peer, &caller);
+        check_equal(caller.code, 488);
+        check_null(peer.call);
+        check_equal(peer.sdes_installs, 0u);
+    }
+
     it("dials, answers, transfers PCM and RTCP, and hangs up") {
         turbo_sip_call_t* call = NULL;
         check_equal(turbo_sip_client_dial(caller.client, "sip:bob@127.0.0.1:5072", &call), 0);
@@ -271,6 +413,10 @@ suite("installed SIP client API") {
         check_equal(peer.state, TURBO_SIP_CALL_ACTIVE);
         check_equal(peer.media_starts, 1u);
         check_equal(caller.media_starts, 1u);
+        check_equal(turbo_sip_call_send_dtmf(caller.call, '1'), -ENOTSUP);
+        turbo_sip_call_t* second = NULL;
+        check_equal(turbo_sip_client_dial(caller.client, "sip:bob@127.0.0.1:5072", &second), -EBUSY);
+        check_null(second);
 
         int16_t outgoing[TEST_AUDIO_SAMPLES], incoming[TEST_AUDIO_SAMPLES];
         for (size_t i = 0; i < TEST_AUDIO_SAMPLES; ++i) {

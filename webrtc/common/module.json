@@ -1,0 +1,95 @@
+{
+  "include": ["datachannel/module.json", "ice/module.json"],
+  "targets": {
+    "turbo_media_rtc": {
+      "kind": "shared",
+      "outputPrefix": "lib",
+      "sources": {
+        "files": [
+          "rtp/rtcp_packet.c",
+          "rtp/rtp_session.c",
+          "rtp/rtp_history.c",
+          "rtp/twcc.c",
+          "rtp/simulcast.c",
+          "rtp/nack.c",
+          "srtp/srtp_session.c",
+          "media/jitter_buffer.c",
+          "media/turbo_media_engine.c",
+          "media/turbo_peer_connection.c"
+        ]
+      },
+      "public": {
+        "deps": [
+          "turbo_media_datachannel",
+          "turbo_media_sdp",
+          "turbo_media_rtp",
+          "turbo_media_speech",
+          "turbo_media_recognition"
+        ],
+        "includeDirs": ["../../media/codec/include", "../include"],
+        "defines": {
+          "TURBO_MEDIA_HAS_RTC": null
+        }
+      },
+      "private": {
+        "deps": [
+          "turbo_media_codec",
+          "turbo_media_rtc_ice_owner",
+          "SaltsICE",
+          "cnet",
+          "salts",
+          "salts_crypto",
+          "cmeta_cstl",
+          "vcpkg_srtp2",
+          "media"
+        ],
+        "includeDirs": [
+          "media",
+          "../../sip/sdp/include",
+          "../../sip/rtp/include",
+          "../../media/speech/include",
+          "../../media/recognition/include",
+          "../../media/containers/demuxer/include",
+          "../../media/containers/muxer/include"
+        ],
+        "defines": {
+          "SHARED_CXX": null,
+          "turbo_media_rtc_EXPORTS": null
+        },
+        "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter", "-fms-extensions"]
+      },
+      "install": {
+        "headers": [
+          {
+            "from": "../include/turbo_media_engine.h",
+            "to": "include"
+          },
+          {
+            "from": "../include/turbo_nack.h",
+            "to": "include"
+          },
+          {
+            "from": "../include/turbo_peer_connection.h",
+            "to": "include"
+          },
+          {
+            "from": "../include/turbo_rtp.h",
+            "to": "include"
+          },
+          {
+            "from": "../include/turbo_simulcast.h",
+            "to": "include"
+          },
+          {
+            "from": "../include/turbo_srtp.h",
+            "to": "include"
+          },
+          {
+            "from": "../include/turbo_srtp_defs.h",
+            "to": "include"
+          }
+        ]
+      }
+    }
+  }
+}

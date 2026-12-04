@@ -67,7 +67,8 @@ typedef struct turbo_sip_signaling {
 
 typedef struct turbo_sip_media {
     /* Fill port, connection address and optional ICE attributes in the
-     * initialized local RTP/AVP media section. Preserve its codec list.
+     * initialized RTP/AVP or SDES RTP/SAVP section. Preserve its profile
+     * and codec list.
      * On error clean up allocations made during this callback. */
     int (*prepare)(void* context, turbo_sip_call_t* call, int offerer, sdp_media_t* local);
     /* Apply negotiated endpoints after SIP establishment. Copy fields
@@ -75,6 +76,7 @@ typedef struct turbo_sip_media {
      * while connectivity checks progress. */
     int (*start)(void* context, turbo_sip_call_t* call,
                  const sdp_media_t* local, const sdp_media_t* remote);
+    /* The transport receives plaintext RTP/RTCP and applies any protection. */
     int (*send)(void* context, turbo_sip_call_t* call, turbo_sip_packet_kind_t kind,
                 const void* packet, size_t bytes);
     /* Matches each successful prepare, including failed or rejected calls.
@@ -98,7 +100,8 @@ typedef struct turbo_sip_client_config {
     void* context;
 } turbo_sip_client_config_t;
 
-/* One client owns one account, one current call and bounded SIP transactions.
+/* One client owns one account and bounded SIP transactions. The default
+ * call capacity is one. A trunk host may opt in to multiple call handles.
  * All calls and callbacks run on a single application owner. Callbacks borrow
  * their inputs and must not reenter the client. Configuration strings are
  * copied. Callback contexts are borrowed through destroy. */
@@ -111,11 +114,62 @@ TURBO_SIP_CLIENT_API void turbo_sip_client_destroy(turbo_sip_client_t* client);
  * Poll at least once before starting work. Zero means success and negative
  * values describe local errors. SIP outcomes are delivered in events. */
 TURBO_SIP_CLIENT_API int turbo_sip_client_poll(turbo_sip_client_t* client, uint64_t now_ms);
+/* Optional policy for a trunk user agent. Set after the first poll with no
+ * live or unreleased calls. Accept an initial INVITE with 0 or reject it
+ * with a 4xx–6xx status. The borrowed user is the Request-URI username.
+ * The callback uses config.context and cannot reenter the client. */
+enum { TURBO_SIP_CLIENT_MAX_CALLS = 8 };
+typedef int (*turbo_sip_incoming_admit_t)(void* context, vstr user);
+TURBO_SIP_CLIENT_API int turbo_sip_client_set_call_policy(turbo_sip_client_t* client,
+    unsigned capacity, turbo_sip_incoming_admit_t admit_incoming);
+/* Opt in to RFC 4733 telephone-event/8000 on G.711 calls after the first poll
+ * and before a call exists. The callback uses config.context, borrows call,
+ * and cannot reenter the client. NULL disables DTMF on subsequent calls. */
+typedef void (*turbo_sip_dtmf_handler_t)(void* context, turbo_sip_call_t* call, char digit);
+TURBO_SIP_CLIENT_API int turbo_sip_client_set_dtmf_handler(turbo_sip_client_t* client,
+                                                          turbo_sip_dtmf_handler_t handler);
+/* Optional video SDP for an externally owned RTP/RTCP leg. Callbacks use
+ * config.context and borrow their arguments. Set after poll with no calls.
+ * prepare leaves local->port zero for an audio-only call. An incoming offer's
+ * video section is supplied if present. apply validates both sections before
+ * incoming 200 or outgoing activation. Audio media.close also closes video. */
+typedef struct turbo_sip_video {
+    int (*prepare)(void* context, turbo_sip_call_t* call, int offerer,
+                   const sdp_media_t* remote, sdp_media_t* local);
+    int (*apply)(void* context, turbo_sip_call_t* call,
+                 const sdp_media_t* local, const sdp_media_t* remote);
+} turbo_sip_video_t;
+TURBO_SIP_CLIENT_API int turbo_sip_client_set_video(turbo_sip_client_t* client,
+                                                    const turbo_sip_video_t* video);
+/* Require SDES AES_CM_128_HMAC_SHA1_80 for initial audio/video SDP. Set
+ * after stream reply setup with no calls. The application must authenticate
+ * its TLS peer and route all signaling through that connection. The install
+ * callback uses config.context and borrows each direction's 16-byte key
+ * and 14-byte salt packed in that order. Return zero after configuring SRTP/SRTCP, or a negative
+ * error. Installed media is released by the existing media.close callback. */
+enum { TURBO_SIP_SDES_KEY_BYTES = 30 };
+typedef int (*turbo_sip_sdes_install_t)(void* context, turbo_sip_call_t* call,
+    sdp_media_type_t media, const uint8_t local[TURBO_SIP_SDES_KEY_BYTES],
+    const uint8_t remote[TURBO_SIP_SDES_KEY_BYTES]);
+TURBO_SIP_CLIENT_API int turbo_sip_client_require_sdes(turbo_sip_client_t* client,
+                                                      turbo_sip_sdes_install_t install);
 /* Accept a complete UDP message from a peer admitted by the application.
  * For requests, peer_address/peer_port supply the observed Via mapping. */
 TURBO_SIP_CLIENT_API int turbo_sip_client_input(
     turbo_sip_client_t* client, const void* packet, size_t bytes,
     const char* peer_address, uint16_t peer_port);
+
+/* Establish reliable-transport response routing after the first poll and
+ * before any stream input. The callback borrows bytes through return and
+ * returns zero on admission or a negative transport error. */
+typedef int (*turbo_sip_stream_reply_t)(void* context, uint64_t route, const void* packet, size_t bytes);
+TURBO_SIP_CLIENT_API int turbo_sip_client_set_stream_reply(turbo_sip_client_t* client,
+    turbo_sip_stream_reply_t reply);
+/* Consume exactly one framed SIP message from an admitted reliable peer.
+ * A nonzero route identifies the connection for all replies to a new request.
+ * Keep each route unique across closed and replacement connections. */
+TURBO_SIP_CLIENT_API int turbo_sip_client_input_stream(turbo_sip_client_t* client,
+    const void* packet, size_t bytes, const char* peer_address, uint64_t route);
 
 TURBO_SIP_CLIENT_API int turbo_sip_client_register(turbo_sip_client_t* client);
 TURBO_SIP_CLIENT_API int turbo_sip_client_unregister(turbo_sip_client_t* client);
@@ -138,7 +192,13 @@ TURBO_SIP_CLIENT_API int turbo_sip_call_release(turbo_sip_call_t* call);
  * if transport admission fails. */
 TURBO_SIP_CLIENT_API int turbo_sip_call_send_pcm(
     turbo_sip_call_t* call, const int16_t* samples, size_t count);
-/* Deliver RTP or RTCP from the admitted media peer on the owner. */
+/* Admit one DTMF digit (0–9, *, #, A–D) on negotiated telephone-event.
+ * poll sends the event and its final repeats. During this event the client
+ * consumes submitted PCM without sending audio on the same RTP clock.
+ * Returns -EAGAIN while a previous digit or its inter-digit gap is active. */
+TURBO_SIP_CLIENT_API int turbo_sip_call_send_dtmf(turbo_sip_call_t* call, char digit);
+/* Deliver RTP or RTCP from the admitted media peer on the owner, after
+ * authenticating and decrypting it when SDES is enabled. */
 TURBO_SIP_CLIENT_API int turbo_sip_call_input_media(
     turbo_sip_call_t* call, turbo_sip_packet_kind_t kind, const void* packet, size_t bytes);
 

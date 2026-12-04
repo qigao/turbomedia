@@ -283,7 +283,8 @@ static int sip_uas_input_with_transaction(struct sip_agent_t* sip, const struct 
 	return r;
 }
 
-int sip_uas_input(struct sip_agent_t* sip, const struct sip_message_t* msg, void* param)
+int sip_uas_input(struct sip_agent_t* sip, const struct sip_message_t* msg, void* param,
+                  uint64_t reply_route)
 {
 	int r;
 	struct sip_uas_transaction_t* t;
@@ -313,6 +314,7 @@ int sip_uas_input(struct sip_agent_t* sip, const struct sip_message_t* msg, void
 			return -1;
 		}
 		assert(t->ref == 2); // owner of the receive and the agent list
+		t->reply_route = reply_route;
 	}
 	sync_mutex_unlock(&sip->locker);
 

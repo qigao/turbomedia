@@ -1,0 +1,56 @@
+{
+  "targets": {
+    "turbo_media_auth": {
+      "kind": "static",
+      "sources": {
+        "files": [
+          "auth/turbo_media_auth.c",
+          "auth/turbo_media_revocation.c",
+          "auth/turbo_media_revocation_projection.c",
+          "auth/turbo_media_revocation_wire.c",
+          "auth/turbo_media_revocation_fanout.c"
+        ]
+      },
+      "public": {
+        "includeDirs": ["auth"]
+      },
+      "private": {
+        "deps": ["json_parser", "salts_crypto", "salts"]
+      }
+    },
+    "turbo_media_revocation_https": {
+      "kind": "static",
+      "sources": {
+        "files": ["auth/turbo_media_revocation_https.c"]
+      },
+      "public": {
+        "includeDirs": ["auth"]
+      },
+      "private": {
+        "deps": ["turbo_media_auth", "turbo_media_transport", "json_parser"],
+        "includeDirs": ["../../../media/codec/include", "../../../streaming/transport/include"]
+      }
+    },
+    "turbo_media_tenant_quota": {
+      "kind": "static",
+      "sources": {
+        "files": ["security/turbo_media_tenant_quota.c", "security/turbo_media_tenant_quota_allocator.c"]
+      },
+      "public": {
+        "includeDirs": ["security"]
+      }
+    },
+    "turbo_media_tenant_quota_wire": {
+      "kind": "static",
+      "sources": {
+        "files": ["security/turbo_media_tenant_quota_wire.c"]
+      },
+      "public": {
+        "includeDirs": ["security"]
+      },
+      "private": {
+        "deps": ["turbo_media_tenant_quota", "json_parser"]
+      }
+    }
+  }
+}

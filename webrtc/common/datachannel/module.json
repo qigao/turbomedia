@@ -1,0 +1,67 @@
+{
+  "targets": {
+    "turbo_media_datachannel": {
+      "kind": "shared",
+      "outputPrefix": "lib",
+      "sources": {
+        "files": [
+          "turbo_datachannel.c",
+          "dc_certificate.c",
+          "turbo_datachannel_errors.c",
+          "turbo_dc_msg.c",
+          "dcep_protocol.c",
+          "dtls_session.c",
+          "sctp_session.c",
+          "stb_sprintf.c"
+        ]
+      },
+      "public": {
+        "deps": ["turbo_media_sdp", "ltv_parser"],
+        "includeDirs": ["../../../media/codec/include", "../../include"]
+      },
+      "private": {
+        "deps": [
+          "vcpkg_stb",
+          "turbo_media_cnet_adapter",
+          "cnet",
+          "SaltsICE",
+          "salts",
+          "cmeta_cstl",
+          "vcpkg_usrsctp",
+          "salts_crypto",
+          "vcpkg_roaring"
+        ],
+        "includeDirs": ["../../../sip/sdp/include", "../../../streaming/transport/internal"],
+        "defines": {
+          "SHARED_CXX": null,
+          "turbo_media_datachannel_EXPORTS": null
+        },
+        "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter"]
+      },
+      "install": {
+        "headers": [
+          {
+            "from": "../../include/turbo_datachannel.h",
+            "to": "include"
+          },
+          {
+            "from": "../../include/turbo_datachannel_errors.h",
+            "to": "include"
+          },
+          {
+            "from": "../../include/turbo_dc_msg.h",
+            "to": "include"
+          }
+        ]
+      },
+      "variants": [
+        {
+          "when": {"os": ["android", "ios", "macos"]},
+          "install": {
+            "headers": [{"from": "../../include/ice_integration.h", "to": "include"}]
+          }
+        }
+      ]
+    }
+  }
+}

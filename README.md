@@ -28,7 +28,7 @@ FFmpeg 图式流水线以及 WebRTC/RTC 媒体处理。项目默认 fail fast：
 | --- | --- |
 | [sip/](sip/module.json) | SIP 信令、客户端、SDP、RTP/RTCP、RTP ICE 和 SDK 消费示例 |
 | [streaming/](streaming/module.json) | RTSP、HLS、DASH、RTMP、HTTP-FLV 和 FFmpeg 流媒体管道 |
-| [webrtc/](webrtc/module.json) | WebRTC/RTC、DataChannel、信令和实时通信应用 |
+| [webrtc/](webrtc/docs/README.md#build-layers) | RTC 核心、独立的 RTC 客户端与服务端，以及上层通信应用 |
 | [streaming/transport/](streaming/transport/module.json) | 流媒体 CNet/HTTP 传输与 RTSP、DataChannel 共用的 CNet 发送适配 |
 | [media/](media/README.md) | 共享编解码、封装、播放、设备适配和媒体服务运行时 |
 
@@ -43,7 +43,7 @@ Windows LLVM-MinGW 使用 Slate 0.1.26 和 Ninja。将拆分 SDK、TurboMedia �
 进程输出断言和监控台端到端测试需要 Python 3。
 [Slate 配置](slate.json) · [环境变量示例](.env.example)
 
-先将 `VCPKG_INSTALLED_DIR` 和 `LLVM_MINGW_ROOT` 设置为当前 PowerShell 环境变量，并将 `pkgconf` 加入 PATH。下列命令让 Slate 从目标 triplet 的 port 清单和 pkg-config 元数据导出媒体 SDK。导出包沿用媒体发布合集的版本号，单个 port 的版本见同一发布包的 vcpkg 安装清单。可将输出路径保存为项目 `.env` 的 `MEDIA_SLATE_ROOT`。切换架构或使用 debug 端口时，请使用对应的 `--platform`、`--preset` 和独立安装目录。
+先将 `VCPKG_INSTALLED_DIR` 和 `LLVM_MINGW_ROOT` 设置为当前 PowerShell 环境变量，并将 `pkgconf` 加入 PATH。下列命令让 Slate 从目标 triplet 的 port 清单和 pkg-config 元数据导出媒体 SDK。单个 port 的版本见 vcpkg 安装清单。可将输出路径保存为项目 `.env` 的 `MEDIA_SLATE_ROOT`。切换架构或使用 debug 端口时，请使用对应的 `--platform`、`--preset` 和独立安装目录。
 
 ```powershell
 $env:MEDIA_SLATE_ROOT = Join-Path $PWD out/media-slate-sdk
@@ -90,7 +90,7 @@ JWT 和 RTSP Digest 使用 `Salts::Crypto`。WebRTC 使用 `Salts::Crypto` 协�
 拆分 SDK 从 `SALTS_BASE_ROOT`、`CMETA_ROOT`、`SALTS_CNET_ROOT`、
 `SALTS_UTILS_ROOT` 和 `CHTTP_ROOT` 加载，版本由 `.env` 选择。
 完整构建还需要 `SALTSNET_ROOT` 提供以同一拆分 SDK 构建的 ICE 目标。
-当前锁定 SaltsBase 0.1.17、CMeta 0.1.15、SaltsCNet 0.1.29、SaltsUtils 0.1.16、CHttp 0.2.2 和 SaltsNetUtils 0.1.8。媒体端口使用 vcpkg-cache 0.1.9。见 [发布锁](ci/sdk-lock.json)。
+拆分 SDK 的版本以[发布锁](ci/sdk-lock.json)为准。媒体端口使用 vcpkg-cache 默认分支上的共享 overlay。
 SaltsICE 的发布包记录所需 SDK 的准确版本，Slate 从已加载的 SaltsCNet SDK 暂存共享运行时。升级时请一并切换六个 SDK 路径并生成新的构建目录。回滚时恢复先前的 TurboMedia 版本和对应的 SDK 路径。见 [SaltsNetUtils 0.1.8](https://github.com/qigao/salts-netutils/releases/tag/v0.1.8)。
 使用已安装的 `turbo_media_webrtc` 或 `turbo_media_rtp_ice` Slate 包时，按包内的 `dependencyVersions` 导入上游包。SaltsICE 自行提供 ICE 头文件和运行时。
 `CHTTP_ROOT` 指向带 generation-bound WebSocket abort 的正式 SDK。历史迁移与
@@ -101,14 +101,20 @@ Windows 使用 `LLVM_MINGW_ROOT` 指定 LLVM-MinGW。
 ### Windows LLVM-MinGW 共享依赖
 
 将 [`.env.example`](.env.example) 中的设置及本机安装路径载入构建环境。
-`VCPKG_CACHE_REPOSITORY_ROOT` 指向所选发布版本的 checkout，
-`VCPKG_INSTALLED_DIR` 指向已恢复的 `vcpkg_installed` 目录。
+`VCPKG_CACHE_REPOSITORY_ROOT` 指向已更新的 vcpkg-cache 默认分支 checkout。
+配置好 LLVM-MinGW 的 vcpkg toolchain 后，从项目根目录安装媒体端口。
+
+```powershell
+$env:VCPKG_INSTALLED_DIR = Join-Path $PWD build/dependencies/vcpkg-installed
+vcpkg install "--x-install-root=$env:VCPKG_INSTALLED_DIR" `
+  "--triplet=$env:VCPKG_TARGET_TRIPLET" "--host-triplet=$env:VCPKG_TARGET_TRIPLET" `
+  "--overlay-ports=$env:VCPKG_CACHE_REPOSITORY_ROOT/ports" `
+  "--overlay-triplets=$env:VCPKG_CACHE_REPOSITORY_ROOT/triplets"
+```
 `RE2C_ROOT` 和 `LEMON_ROOT` 指向 vcpkg-cache 发布的共享宿主工具包，Slate 从 `RE2C_ROOT` 加载 re2c。Lemon 使用同一包中的程序和模板。
 `VCPKG_BINARY_SOURCES` 可供多个项目使用同一二进制缓存。
 
-共享发布归档提供通用依赖。完整构建还需要按本仓库的 `vcpkg.json` 安装媒体端口。
-将 `VCPKG_INSTALLED_DIR` 指向 TurboMedia manifest 的安装根，根下应包含目标 triplet。
-vcpkg 通过共享的 `VCPKG_BINARY_SOURCES` 恢复这一安装根所需的包。
+安装根包含目标 triplet。vcpkg 根据端口源码、补丁和目标工具链生成 ABI 缓存键。
 可用 `slate doctor --preset release` 核对实际选用的 SDK 路径。
 旧版 SDK 的回归需要使用相应的旧版 TurboMedia checkout 及其 SDK 配置。
 
@@ -144,7 +150,7 @@ api_version: turbo.media.pipeline/v1
 ## WebRTC 信令 TOML
 
 信令服务示例配置位于
-[signaling.toml.example](webrtc/apps/signaling_server/config/signaling.toml.example)。
+[signaling.toml.example](webrtc/app/signaling_server/config/signaling.toml.example)。
 配置优先级为：
 
 ```text
@@ -161,13 +167,13 @@ api_version: turbo.media.pipeline/v1
 - WebSocket 与管理 API 均可加载 PEM 证书/私钥并在进程内提供 WSS/HTTPS；
 - JWT 和 Redis 仍是保留配置，启用这些路径会明确失败。
 
-信令服务应用是根工程 `webrtc/apps` 下的构建目标；配置与 WSS/HTTPS
+信令服务应用是根工程 `webrtc/app` 下的构建目标；配置与 WSS/HTTPS
 生命周期分别由 `turbo_media_test_signaling_config` 和
 `turbo_media_test_signaling_lifecycle` 验证。
 
 ## RTC 服务进程
 
-`webrtc/apps` 属于 Linux/Windows desktop-service capability：
+`webrtc/app` 属于 Linux/Windows desktop-service capability：
 
 - `sfu_node`：WebRTC 会话、媒体发布/订阅、分层转发、录制和节点 drain；
 - `room_service`：房间事实源、SFU 节点路由、状态重放和会议策略。
@@ -187,8 +193,8 @@ slate build --preset release --targets sfu_node room_service
 
 示例配置：
 
-- [sfu_node.toml.example](webrtc/apps/sfu_node/config/sfu_node.toml.example)
-- [room_service.toml.example](webrtc/apps/room_service/config/room_service.toml.example)
+- [sfu_node.toml.example](webrtc/app/sfu_node/config/sfu_node.toml.example)
+- [room_service.toml.example](webrtc/app/room_service/config/room_service.toml.example)
 
 两个加载器均执行严格 section/key/type/语义校验，并以事务方式提交配置。
 运行时优先级为：

@@ -175,7 +175,6 @@ jobs:
       run:
         shell: bash
     env:
-      VCPKG_CACHE_VERSION: "0.1.9"
       VCPKG_TARGET_TRIPLET: ${{ matrix.triplet }}
       CI_PROFILE: ${{ matrix.profile }}
       CI_PLATFORM: ${{ matrix.target && format('windows-{0}', matrix.target) || matrix.profile }}
@@ -224,10 +223,13 @@ jobs:
         if: runner.os == 'macOS'
         run: command -v pkgconf || brew install pkgconf
       - uses: ./.github/actions/setup-native-generators
-      - name: Restore exact published media dependency closure
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python ci/restore-media-cache.py "$VCPKG_TARGET_TRIPLET" "$CI_HOST_TRIPLET"
+      - name: Install media ports from the current shared overlays
+        uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-vcpkg-curl-cache
+        with:
+          triplet: ${{ matrix.triplet }}
+          host-triplet: ${{ matrix.host }}
+          restore-packages: 'false'
+          install: 'true'
       - uses: ./.github/actions/setup-slate
       - name: Select target platform
         run: |

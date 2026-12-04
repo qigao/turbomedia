@@ -1,0 +1,14 @@
+{
+  "targets": {
+    "turbo_media_test_sip_gateway": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "executable",
+      "sources": {"files": ["test_sip_gateway.c"]},
+      "private": {
+        "deps": ["turbo_media_sip_gateway", "turbo_media_rtc", "turbo_media_rtp", "turbo_media_sdp", "cnet", "salts", "tinytest"],
+        "flags": ["-Wall", "-Wextra", "-Wpedantic"]
+      },
+      "test": {"timeout": 55}
+    }
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "include": ["library.json", "tests/module.json"],
+  "targets": {
+    "sfu_node": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "executable",
+      "sources": {
+        "files": ["src/main.c", "src/config.c", "src/http_api.c", "src/server.c"]
+      },
+      "private": {
+        "deps": [
+          "turbo_media_sfu_runtime",
+          "turbo_media_rtc",
+          "chttp_client",
+          "chttp_app",
+          "chttp_server",
+          "turbo_media_auth",
+          "turbo_media_tenant_quota",
+          "turbo_media_tenant_quota_wire",
+          "salts_crypto",
+          "salts",
+          "json_parser",
+          "toml_parser",
+          "turbo_media_sdp",
+          "turbo_media_rtp"
+        ],
+        "includeDirs": [
+          "include",
+          "../../../media/codec/include",
+          "../../include",
+          "../../../sip/sdp/include",
+          "../../../sip/rtp/include",
+          "../../../media/speech/include",
+          "../../../media/recognition/include",
+          "../../../media/containers/demuxer/include",
+          "../../../media/containers/muxer/include",
+          "../common/auth",
+          "../common/security"
+        ],
+        "flags": ["-Wall", "-Wextra", "-Wpedantic"]
+      },
+      "install": {
+        "assets": [
+          {
+            "from": "config/sfu_node.toml.example",
+            "to": "etc/turbomedia"
+          }
+        ]
+      }
+    }
+  }
+}

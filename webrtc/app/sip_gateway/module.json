@@ -1,0 +1,32 @@
+{
+  "include": ["tests/module.json"],
+  "targets": {
+    "sip_gateway": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "executable",
+      "sources": {"files": ["main.c", "browser.c"]},
+      "private": {
+        "deps": ["turbo_media_sip_gateway", "chttp_app", "chttp_server", "json_parser", "salts", "cmeta_cstl"],
+        "flags": ["-Wall", "-Wextra", "-Wpedantic"]
+      },
+      "variants": [
+        {"when": {"os": "linux"}, "private": {"deps": ["SaltsICE"]}}
+      ]
+    },
+    "turbo_media_sip_gateway": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "static",
+      "sources": {"files": ["gateway.c", "rtc_leg.c", "trunk_tls.c", "video_relay.c"]},
+      "public": {"includeDirs": ["."]},
+      "private": {
+        "deps": ["turbo_media_rtc", "turbo_media_rtp", "turbo_media_sdp", "turbo_media_sip", "cnet", "salts", "salts_crypto", "vcpkg_ffmpeg"],
+        "includeDirs": ["../../../sip/client/include"],
+        "flags": ["-Wall", "-Wextra"]
+      },
+      "variants": [
+        {"when": {"os": "windows"}, "private": {"deps": ["turbo_media_sip_client"]}},
+        {"when": {"os": "linux"}, "private": {"deps": ["turbo_media_sip_client_static"]}}
+      ]
+    }
+  }
+}

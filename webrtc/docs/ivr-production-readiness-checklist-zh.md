@@ -66,7 +66,7 @@
 - [x] `BASE-07` live worker 默认通过 CHTTP H1 WebSocket 发 mutation command；client callback 仅复制
   TIVR frame 到固定容量 reply mailbox，由 worker main loop 解码并推进 session；关闭时
   先停止 producer，再销毁 mailbox。
-  证据：`webrtc/apps/ivr_worker/main.c`、`test_ivr_dispatch_processes`。
+  证据：`webrtc/app/ivr_worker/main.c`、`test_ivr_dispatch_processes`。
 - [x] `BASE-08` CHTTP H1 WebSocket peer disconnect 会失效 server route；worker selection 只接受
   live route。无可用 worker 的 `conference.join` 返回 `IVR_ESTATE + retryable`，不提交
   Room mutation；dispatch/media 失败的新增 participant 会走有界补偿，sequence reservation
@@ -99,7 +99,7 @@
 
 ### IVR-P0-01：per-call speech runtime
 
-Owner：`webrtc/apps/ivr_worker`、`webrtc/ivr/src/ivr_openai_provider.*`
+Owner：`webrtc/app/ivr_worker`、`webrtc/app/ivr/src/ivr_openai_provider.*`
 
 - [x] `P0-01.1` 新增 app-internal `ivr_speech_session_factory_ops_t`，接口仅包含
   `create/destroy/probe`，记录 borrowed/owned 和线程契约。
@@ -139,7 +139,7 @@ ctest --preset win-dev-user -R test_ivr_openai_provider --output-on-failure
 
 ### IVR-P0-02：worker lease、容量与 dispatch ACK
 
-Owner：`webrtc/apps/room_service`、`webrtc/ivr/src/ivr_room_bridge.*`、IVR schema
+Owner：`webrtc/app/room_service`、`webrtc/app/ivr/src/ivr_room_bridge.*`、IVR schema
 
 - [x] `P0-02.1` 在 RoomService owner context 建立唯一 `ivr_worker_registry_t`；移除
   adapter 内永不失效的裸 worker ID 数组作为事实源。
@@ -213,7 +213,7 @@ ctest --preset win-dev-user -R \
 
 ### IVR-P0-03：readiness、配置与 admission
 
-Owner：`webrtc/apps/ivr_worker`
+Owner：`webrtc/app/ivr_worker`
 
 - [x] `P0-03.1` 定义线程安全 health snapshot：config/content/schema、authenticated
   command/event channel、sync、speech、SFU、draining、capacity。
@@ -254,7 +254,7 @@ worker negative case、`turbo_media_test_ivr_worker_dry_run`（Release）。
 `ivr_worker` 的 `--config`、`IVR_*` 环境变量、CLI 解析顺序实现为
 `CLI > env > TOML > default`；`WorkerSyncCommandV2`/`WorkerHeartbeatV1` 携带
 `health_generation`、`health_ready`、capacity 字段，旧 V1 type ID 未改变。
-非敏感 TOML 示例位于 `webrtc/apps/ivr_worker/config/ivr_worker.toml.example`；
+非敏感 TOML 示例位于 `webrtc/app/ivr_worker/config/ivr_worker.toml.example`；
 speech/SFU secret 仍只从环境变量读取。
 
 2026-08-24 Release 验证：`test_ivr_control_gateway`、`test_ivr_room_bridge`、
@@ -295,7 +295,7 @@ endpoint；两者在 create 时复制证书/密钥配置，并在 TLS/WSS CONNEC
 不得使用进程级 `TURBONET_TLS_*` 环境变量冒充多 endpoint 配置，也不得在 TLS 失败时
 自动回退 TCP/WS。
 
-P0-04.2/04.3/04.7 完成证据（事实，2026-08-10）：`webrtc/ivr/src/ivr_certificate_identity.*`
+P0-04.2/04.3/04.7 完成证据（事实，2026-08-10）：`webrtc/app/ivr/src/ivr_certificate_identity.*`
 提供有界的 `fingerprint -> worker_id` owner。输入要求 `sha256:<64 lowercase hex>`、非空
 worker ID、正 generation；同一 worker/fingerprint 的重复映射 fail fast。BIND callback
 只比较已由 CNet 验证的 fingerprint 与 claimed identity，不执行网络或 Room mutation。
@@ -321,7 +321,7 @@ SQLite ORM 测试另见 2026-08-24 验证记录。
 
 P0-04.4/04.5/04.6 完成证据（事实，2026-08-11）：
 
-- `P0-04.4`：新增 `webrtc/ivr/include/ivr/ivr_acl.h`（`ivr_acl_scope_allows` /
+- `P0-04.4`：新增 `webrtc/app/ivr/include/ivr/ivr_acl.h`（`ivr_acl_scope_allows` /
   `ivr_acl_tenant_allows`，tenant 采用 `<tenant>/` room_id 前缀约定）。RoomService
   `[fmq.workers]` 每项可配置 `tenant_id` / `room_scope` / `call_scope` /
   `content_capabilities`（`config.c`、`room_service.toml.example`），

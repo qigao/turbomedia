@@ -1,6 +1,5 @@
 {
   "schema": 2,
-  "cache": "0.1.9",
   "profiles": {
     "linux-clang-x64": "x64-linux",
     "linux-clang-arm64": "arm64-linux",
@@ -62,13 +61,13 @@
     "chttp": {
       "env": "CHTTP",
       "target": "chttp_app",
-      "version": "0.2.2",
-      "source": "1545e3cb326cd1439e3d2c164dfb528ca6d39519",
-      "release_id": 467744564,
+      "version": "0.2.4",
+      "source": "4d52b6f588c98ce34376c1970e05206679c7d2ad",
+      "release_id": 468702234,
       "manifest": {
-        "name": "chttp-0.2.2-manifest.json",
-        "sha256": "47571dfdb2b878dc10993a1787d7078928cf10ec116e074748e71bd4a3386682",
-        "size": 25571
+        "name": "chttp-0.2.4-manifest.json",
+        "sha256": "eab77c97698dca7eaf19286de18986e4a69481df0d6123ef14e36bc2398d670e",
+        "size": 24967
       }
     },
     "salts-netutils": {

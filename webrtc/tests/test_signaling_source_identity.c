@@ -1,5 +1,5 @@
 #include "tinytest.h"
-#include "signaling/signaling_source_identity.h"
+#include "signaling_source_identity.h"
 
 #include <string.h>
 

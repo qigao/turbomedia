@@ -114,6 +114,10 @@ struct sip_message_t* sip_message_create(int mode);
 /* Parse one complete UDP datagram. Returns an owned message on success.
  * Its payload borrows data until the message is destroyed. */
 struct sip_message_t* sip_message_parse_datagram(const void* data, size_t bytes);
+/* Size of the first message on a reliable transport, including its body.
+ * Returns zero for an incomplete header and -EINVAL for invalid framing.
+ * The caller waits for the returned number of bytes before parsing the message. */
+int sip_message_stream_size(const void* data, size_t bytes);
 int sip_message_destroy(struct sip_message_t* msg);
 int sip_message_clone(struct sip_message_t* msg, const struct sip_message_t* clone);
 int sip_message_init(struct sip_message_t* msg, const char* method, const char* uri, const char* from, const char* to);

@@ -1,5 +1,5 @@
 name: Set up native dependency transport
-description: Bootstrap the locked vcpkg contract and restore host code generators with curl.
+description: Bootstrap the current shared vcpkg contract and restore host code generators with curl.
 inputs:
   re2c:
     description: Restore the locked re2c and Lemon host tools
@@ -10,15 +10,14 @@ runs:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       with:
         repository: qigao/vcpkg-cache
-        ref: d4afc8cd2f5ed3585c1e26469e379a087ce9ecf3
         path: build/ci-vcpkg-infrastructure
         persist-credentials: false
-    - name: Bootstrap locked vcpkg without managed package clients
+    - name: Bootstrap vcpkg without managed package clients
       shell: bash
       run: |
         python -m unittest discover -s ci -p 'test_github_packages.py'
         python ci/setup_vcpkg.py build/ci-vcpkg-infrastructure
-    - uses: qigao/vcpkg-cache/.github/actions/setup-re2c-tools@1e3d7ce6a1a6b7c3257309ea8c2d2e99c23e0eec
+    - uses: ./build/ci-vcpkg-infrastructure/.github/actions/setup-re2c-tools
       if: inputs.re2c == 'true'
       with:
         version: '4.6.7'
@@ -34,7 +33,7 @@ runs:
           executable=lemon.exe
         fi
         printf 'payload=tools/%s\nexecutable=bin/%s\n' "$host" "$executable" >> "$GITHUB_OUTPUT"
-    - uses: qigao/vcpkg-cache/.github/actions/setup-native-dependency@46980b67893391cd4e43d193d00c14631adc7372
+    - uses: ./build/ci-vcpkg-infrastructure/.github/actions/setup-native-dependency
       if: inputs.re2c == 'true'
       with:
         package-id: Qigao.Lemon.Binary

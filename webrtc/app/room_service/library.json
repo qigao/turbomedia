@@ -1,0 +1,16 @@
+{
+  "targets": {
+    "turbo_media_room_service": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "static",
+      "sources": {"files": ["src/turbo_room_service.c"]},
+      "public": {
+        "includeDirs": ["../../include", "../../../media/codec/include"]
+      },
+      "private": {
+        "deps": ["salts"],
+        "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter"]
+      }
+    }
+  }
+}

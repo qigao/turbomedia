@@ -1,6 +1,7 @@
 #include "sip-uac-transaction.h"
 #include "sip-transport.h"
 #include "sip-internal.h"
+#include <crypto/symmetric.h>
 
 int sip_uac_link_transaction(struct sip_agent_t* sip, struct sip_uac_transaction_t* t);
 int sip_uac_unlink_transaction(struct sip_agent_t* sip, struct sip_uac_transaction_t* t);
@@ -56,6 +57,7 @@ int sip_uac_transaction_release(struct sip_uac_transaction_t* t)
 	sip_message_destroy(t->req);
 	sync_mutex_destroy(&t->locker);
 	sip_agent_destroy(t->agent);
+	salts_crypto_clear(t->data, sizeof(t->data));
 	free(t);
 	sip_atomic_decrement(&s_gc.uac);
 	return 0;

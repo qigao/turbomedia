@@ -1,0 +1,81 @@
+{
+  "targets": {
+    "test_sfu_node_app": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "executable",
+      "sources": {
+        "files": ["test_sfu_node_app.c", "../src/config.c", "../src/http_api.c", "../src/server.c"]
+      },
+      "private": {
+        "deps": [
+          "turbo_media_sfu_runtime",
+          "turbo_media_rtc",
+          "chttp_client",
+          "chttp_app",
+          "turbo_media_auth",
+          "turbo_media_tenant_quota",
+          "turbo_media_tenant_quota_wire",
+          "salts_crypto",
+          "salts",
+          "json_parser",
+          "toml_parser",
+          "turbo_media_demuxer",
+          "turbo_media_http_media_client",
+          "chttp_server",
+          "tinytest",
+          "turbo_media_sdp",
+          "turbo_media_rtp"
+        ],
+        "includeDirs": [
+          "../include",
+          "../src/recording",
+          "../../../tests",
+          "../../ivr/src",
+          "../../../../media/codec/include",
+          "../../../include",
+          "../../../../sip/sdp/include",
+          "../../../../sip/rtp/include",
+          "../../../../media/speech/include",
+          "../../../../media/recognition/include",
+          "../../../../media/containers/demuxer/include",
+          "../../../../media/containers/muxer/include",
+          "../../common/auth",
+          "../../common/security"
+        ],
+        "defines": {
+          "SFU_NODE_TEST_TLS_CERT_PATH": "\"$root/webrtc/tests/fixtures/tls/localhost-cert.pem\"",
+          "SFU_NODE_TEST_TLS_KEY_PATH": "\"$root/webrtc/tests/fixtures/tls/localhost-key.pem\""
+        },
+        "flags": ["-Wall", "-Wextra", "-Wpedantic"]
+      },
+      "test": {
+        "timeout": 120
+      }
+    },
+    "turbo_media_test_sfu_node_config": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "executable",
+      "sources": {
+        "files": ["test_sfu_node_config.c", "../src/config.c"]
+      },
+      "private": {
+        "deps": ["turbo_media_auth", "turbo_media_tenant_quota", "tinytest", "salts", "toml_parser"],
+        "includeDirs": ["../include", "../../common/auth", "../../common/security"],
+        "defines": {
+          "SFU_NODE_CONFIG_EXAMPLE_PATH": "\"$root/webrtc/app/sfu_node/config/sfu_node.toml.example\""
+        }
+      },
+      "test": {}
+    },
+    "turbo_media_test_sfu_node_dry_run": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "header_only",
+      "runtimeDeps": ["sfu_node"],
+      "test": {
+        "program": "${artifact:sfu_node}",
+        "timeout": 10,
+        "args": ["--config", "$root/webrtc/app/sfu_node/config/sfu_node.toml.example", "--dry-run"]
+      }
+    }
+  }
+}

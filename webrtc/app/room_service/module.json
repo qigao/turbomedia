@@ -1,0 +1,53 @@
+{
+  "include": ["library.json", "tests/module.json"],
+  "targets": {
+    "room_service": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "executable",
+      "sources": {
+        "files": ["src/main.c", "src/config.c", "src/http_api.c", "src/server.c", "src/ivr_control_adapter.c"]
+      },
+      "private": {
+        "deps": [
+          "turbo_media_room_service",
+          "turbo_media_transport",
+          "chttp_client",
+          "chttp_app",
+          "chttp_server",
+          "turbo_media_auth",
+          "turbo_media_revocation_https",
+          "salts_crypto",
+          "salts",
+          "json_parser",
+          "toml_parser",
+          "cyaml",
+          "datetime_parser",
+          "turbo_media_ivr"
+        ],
+        "includeDirs": [
+          "include",
+          "../ivr/src",
+          "../ivr/include",
+          "../../../media/codec/include",
+          "../../include",
+          "../../../media/speech/include",
+          "../../../streaming/transport/include",
+          "../common/auth",
+          "$builddir/webrtc/app/ivr/generated"
+        ],
+        "defines": {
+          "TURBO_MEDIA_HAS_IVR_CONTROL": null
+        },
+        "flags": ["-Wall", "-Wextra", "-Wpedantic"]
+      },
+      "install": {
+        "assets": [
+          {
+            "from": "config/room_service.toml.example",
+            "to": "etc/turbomedia"
+          }
+        ]
+      }
+    }
+  }
+}

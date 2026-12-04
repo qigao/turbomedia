@@ -46,7 +46,7 @@ int sip_agent_destroy(struct sip_agent_t* sip)
 
 int sip_agent_input(struct sip_agent_t* sip, struct sip_message_t* msg, void* param)
 {
-	return SIP_MESSAGE_REPLY == msg->mode ? sip_uac_input(sip, msg) : sip_uas_input(sip, msg, param);
+	return SIP_MESSAGE_REPLY == msg->mode ? sip_uac_input(sip, msg) : sip_uas_input(sip, msg, param, 0);
 }
 
 int sip_agent_input_reply_datagram(struct sip_agent_t* sip, const void* data, size_t bytes)

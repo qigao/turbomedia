@@ -104,7 +104,9 @@ void test_srtp_dtls_server_sender_to_client_receiver(void) {
   check_not_null(receiver);
 
   len = build_test_rtp_packet(packet, sizeof(packet), 654, 180000, 0x87654321u);
-  check_equal((int)(turbo_srtp_protect(sender, packet, &len, sizeof(packet))), (int)(0));
+  size_t protected_len = len + 10;
+  check_equal(turbo_srtp_protect(sender, packet, &len, protected_len), 0);
+  check_equal(len, protected_len);
   check_equal((int)(turbo_srtp_unprotect(receiver, packet, &len)), (int)(0));
   check_equal((size_t)(len), (size_t)(RTP_HEADER_SIZE + 6));
 
@@ -143,9 +145,19 @@ void test_srtp_aead_aes_128_gcm_round_trip(void) {
   check_not_null(receiver);
 
   len = build_test_rtp_packet(packet, sizeof(packet), 901, 270000, 0xABCDEF12u);
-  check_equal((int)(turbo_srtp_protect(sender, packet, &len, sizeof(packet))), (int)(0));
+  size_t protected_len = len + 16;
+  check_equal(turbo_srtp_protect(sender, packet, &len, protected_len), 0);
+  check_equal(len, protected_len);
   check_equal((int)(turbo_srtp_unprotect(receiver, packet, &len)), (int)(0));
   check_equal((size_t)(len), (size_t)(RTP_HEADER_SIZE + 6));
+
+  len = build_test_rtcp_packet(packet, sizeof(packet));
+  check_greater(len, 0);
+  protected_len = len + 16 + 4;
+  check_equal(turbo_srtcp_protect(sender, packet, &len, protected_len), 0);
+  check_equal(len, protected_len);
+  check_equal(turbo_srtcp_unprotect(receiver, packet, &len), 0);
+  check_equal(len, (size_t)12);
 
   srtp_session_destroy(receiver);
   srtp_session_destroy(sender);
@@ -298,7 +310,59 @@ void test_srtp_rejects_oversized_and_insufficient_buffers(void) {
   srtp_session_destroy(session);
 }
 
+static void test_keyed_srtp_and_srtcp(void) {
+  const uint16_t profile = SRTP_PROFILE_AES128_CM_SHA1_80;
+  const uint8_t left_key[30] = {1};
+  const uint8_t right_key[30] = {2};
+  check_null(srtp_session_create_keyed(profile, left_key, right_key, sizeof(left_key) - 1));
+  check_null(srtp_session_create_keyed(profile, left_key, left_key, sizeof(left_key)));
+  srtp_session_t *left = srtp_session_create_keyed(profile, left_key, right_key, sizeof(left_key));
+  srtp_session_t *right = srtp_session_create_keyed(profile, right_key, left_key, sizeof(right_key));
+  check_not_null(left);
+  check_not_null(right);
+
+  for (unsigned direction = 0; direction < 2; ++direction) {
+    srtp_session_t *sender = direction ? right : left;
+    srtp_session_t *receiver = direction ? left : right;
+    _Alignas(uint32_t) uint8_t packet[128], encrypted[128], plain[128];
+    size_t length = build_test_rtp_packet(packet, sizeof(packet), 321, 90000, 0x11223344u);
+    const size_t plain_size = length;
+    memcpy(plain, packet, length);
+    memcpy(encrypted, packet, length);
+    size_t plain_length = length;
+    check(turbo_srtp_unprotect(receiver, encrypted, &plain_length) != 0);
+    check_equal(turbo_srtp_protect(sender, packet, &length, sizeof(packet)), 0);
+    check_equal(length, plain_size + SRTP_AUTH_TAG_LEN);
+    memcpy(encrypted, packet, length);
+    packet[length - 1u] ^= 1;
+    check(turbo_srtp_unprotect(receiver, packet, &length) != 0);
+    memcpy(packet, encrypted, length);
+    check_equal(turbo_srtp_unprotect(receiver, packet, &length), 0);
+    check_equal(length, plain_size);
+    check(memcmp(packet, plain, plain_size) == 0);
+    length += SRTP_AUTH_TAG_LEN;
+    memcpy(packet, encrypted, length);
+    check(turbo_srtp_unprotect(receiver, packet, &length) != 0);
+
+    length = build_test_rtcp_packet(packet, sizeof(packet));
+    const size_t rtcp_size = length;
+    memcpy(plain, packet, length);
+    check_equal(turbo_srtcp_protect(sender, packet, &length, sizeof(packet)), 0);
+    check_equal(length, rtcp_size + SRTP_AUTH_TAG_LEN + 4u);
+    memcpy(encrypted, packet, length);
+    check_equal(turbo_srtcp_unprotect(receiver, packet, &length), 0);
+    check_equal(length, rtcp_size);
+    check(memcmp(packet, plain, rtcp_size) == 0);
+    length += SRTP_AUTH_TAG_LEN + 4u;
+    memcpy(packet, encrypted, length);
+    check(turbo_srtcp_unprotect(receiver, packet, &length) != 0);
+  }
+  srtp_session_destroy(right);
+  srtp_session_destroy(left);
+}
+
 spec("test_srtp") {
+  it("uses independent SDES keys for SRTP and SRTCP in both directions") { test_keyed_srtp_and_srtcp(); };
   it("test_srtp_dtls_client_sender_to_server_receiver") { test_srtp_dtls_client_sender_to_server_receiver(); };
   it("test_srtp_dtls_server_sender_to_client_receiver") { test_srtp_dtls_server_sender_to_client_receiver(); };
   it("test_srtp_aead_aes_128_gcm_round_trip") { test_srtp_aead_aes_128_gcm_round_trip(); };

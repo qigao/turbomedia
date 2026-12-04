@@ -15,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include "turbo_sdp.h"
+#include "turbo_sdp_internal.h"
 
 // Suppress MSVC warnings
 #ifdef _MSC_VER
@@ -177,7 +177,8 @@ int sdp_match_codec_name_re2c(const char *name, size_t len) {
 /**
  * @brief Parse SDP string into session structure
  */
-int sdp_parse(const char *sdp_str, size_t len, sdp_session_t *sdp) {
+int sdp_parse_attributes(const char *sdp_str, size_t len, sdp_session_t *sdp,
+                         sdp_read_attribute read, void *context) {
     if (!sdp_str || !sdp)
         return -1;
 
@@ -195,14 +196,8 @@ parse_loop:
     line_start = YYCURSOR;
 
     /* Debug: show what we're parsing */
-    if (*YYCURSOR == '\0') {
-        return 0;  /* Reached end */
-    }
-
-    /* Safety check: prevent infinite loop */
-    if (YYCURSOR >= sdp_str + len) {
-        return 0;  /* Past end of input */
-    }
+    if (YYCURSOR >= sdp_str + len || *YYCURSOR == '\0')
+        return 0;
 
     /*!re2c
         re2c:define:YYCTYPE = "char";
@@ -281,7 +276,7 @@ parse_loop:
         }
 
         // Bundle group: a=group:BUNDLE 0 1
-        "a=group:BUNDLE" [^\r\n]* EOL {
+        "a=group:BUNDLE" [^\r\n\x00]* EOL {
             const char *p = line_start + 14;
             int idx = 0;
             while (*p && *p != '\r' && *p != '\n' && idx < SDP_MAX_MEDIA_SECTIONS) {
@@ -334,6 +329,13 @@ parse_loop:
 
         // Attribute line: a=...
         "a=" LINE EOL {
+            if (read) {
+                const char *end = YYCURSOR - 1;
+                if (end[-1] == '\r') --end;
+                if (read(context, current_media ? sdp->media_count - 1 : -1,
+                         line_start + 2, (size_t)(end - (line_start + 2))) != 0)
+                    return -1;
+            }
             if (parse_attribute_line(current_media ? current_media : &session_attributes,
                                      line_start + 2) < 0)
                 return -1;
@@ -359,6 +361,10 @@ parse_loop:
             return -1;
         }
     */
+}
+
+int sdp_parse(const char *sdp_str, size_t len, sdp_session_t *sdp) {
+    return sdp_parse_attributes(sdp_str, len, sdp, NULL, NULL);
 }
 
 /* =============================================================================
