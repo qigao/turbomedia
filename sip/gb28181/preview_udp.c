@@ -62,6 +62,9 @@ static int recoverable_datagram_error(int status)
         status == -(int)ERROR_PORT_UNREACHABLE || status == -(int)WSAECONNRESET ||
         status == -(int)WSAECONNREFUSED)
         return 1;
+#else
+    /* NativeIO reports MSG_TRUNC as a negative errno on POSIX. */
+    if (status == -EMSGSIZE) return 1;
 #endif
     return 0;
 }
