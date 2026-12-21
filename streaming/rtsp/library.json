@@ -59,8 +59,7 @@
         ]
       },
       "variants": [
-        {"when": {"os": "windows"}, "private": {"libs": ["ws2_32"]}},
-        {"when": {"features": "orbit-sdk"}, "install": {"packageDeps": true}}
+        {"when": {"os": "windows"}, "private": {"libs": ["ws2_32"]}}
       ]
     },
     "turbo_media_server_rtsp": {
@@ -75,8 +74,7 @@
         "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter"],
         "deps": ["salts", "turbo_media_rtp"]
       },
-      "install": {},
-      "variants": [{"when": {"features": "orbit-sdk"}, "install": {"packageDeps": true}}]
+      "install": {}
     }
   }
 }

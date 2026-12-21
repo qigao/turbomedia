@@ -3,7 +3,6 @@ name: Native RTSP full-source TSan
 'on':
   pull_request:
     paths:
-      - ".github/actions/checkout-orbit/**"
       - ".github/actions/setup-native-deps/**"
       - "ci/setup_vcpkg.py"
       - "slates/qualification/**"
@@ -38,7 +37,6 @@ name: Native RTSP full-source TSan
   push:
     branches: [master]
     paths:
-      - ".github/actions/checkout-orbit/**"
       - ".github/actions/setup-native-deps/**"
       - "ci/setup_vcpkg.py"
       - "slates/qualification/**"
@@ -100,9 +98,6 @@ jobs:
         run: |
           packages="$(jq -ec '.packages' ci/sdk-lock.json)"
           echo "packages=$packages" >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/checkout-orbit
-        with:
-          token: ${{ secrets.ORBIT_READ_TOKEN || github.token }}
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: qigao/vcpkg-cache
@@ -154,7 +149,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang-20 llvm-20 libclang-rt-20-dev \
             ninja-build pkg-config make libpipewire-0.3-dev libx11-dev libxext-dev \
             autoconf automake libtool nasm bison flex libudev-dev curl zip unzip
-          # Keep the source-built SDKs, FFmpeg and the tests on the same compiler-rt.
+          # Keep the source-built SDKs and the tests on the same compiler-rt.
           test -x /usr/lib/llvm-20/bin/clang++
           echo /usr/lib/llvm-20/bin >> "$GITHUB_PATH"
       - uses: ./.github/actions/setup-native-deps
@@ -179,10 +174,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FOUNDATION_ROOT: ${{ env.VCPKG_INSTALLED_DIR }}
         run: python ci/build-rtsp-source-tsan.py
-      - uses: ./.github/actions/build-instrumented-ffmpeg
-        with:
-          compiler: clang
-      - name: Exercise native RTSP and in-decoder cancellation three times
+      - name: Exercise native RTSP and runtime cancellation three times
         shell: bash
         env:
           MODE: tsan
@@ -192,7 +184,6 @@ jobs:
         run: |
           set -euo pipefail
           # Give TSan's TLS interceptor an explicit reference to the ELF loader.
-          export LD_LIBRARY_PATH="$TM_FF_INSTRUMENTED_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           export TM_TSAN_CXX="$(command -v clang++)"
           linker="$RUNNER_TEMP/rtsp-tsan-linker"
           mkdir -p "$linker"
@@ -204,7 +195,7 @@ jobs:
           export PATH="$linker:$PATH"
           mkdir -p build/rtsp-native-source-tsan
           for run in {1..3}; do
-            slate test --root slates/qualification --build-dir "$GITHUB_WORKSPACE/build/rtsp-native-source-tsan" --preset "instrumented-$MODE" --targets turbo_media_test_rtsp turbo_media_test_rtsp_lib turbo_media_test_server_runtime turbo_media_test_server_rtsp_adapter turbo_media_test_rtsp_deferred_check_cleanup streamgraph_rtsp_ace_delayed_component_plugin_test streamgraph_ace_component_plugin_test 2>&1 | tee -a build/rtsp-native-source-tsan/results.log
+            slate test --root slates/qualification --build-dir "$GITHUB_WORKSPACE/build/rtsp-native-source-tsan" --preset "$MODE" --targets turbo_media_test_rtsp turbo_media_test_rtsp_lib turbo_media_test_server_runtime turbo_media_test_server_rtsp_adapter turbo_media_test_rtsp_deferred_check_cleanup 2>&1 | tee -a build/rtsp-native-source-tsan/results.log
           done
       - name: Preserve source and runtime evidence
         if: always()

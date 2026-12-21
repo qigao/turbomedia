@@ -3,7 +3,6 @@ name: Native platform build
 'on':
   pull_request:
     paths:
-      - ".github/actions/checkout-orbit/**"
       - ".github/actions/setup-native-deps/**"
       - 'slate.json'
       - 'slates/**'
@@ -47,7 +46,6 @@ name: Native platform build
       - 'streaming/rtsp/parser/**/*.re'
       - 'streaming/rtsp/parser/**/*.y'
       - 'device_io/**'
-      - 'streaming/streamgraph_media/**'
       - 'media/codec/include/turbo_export.h'
       - 'streaming/monitor/windows.rc'
       - 'streaming/monitor/windows.manifest'
@@ -62,7 +60,6 @@ name: Native platform build
   push:
     branches: [master]
     paths:
-      - ".github/actions/checkout-orbit/**"
       - ".github/actions/setup-native-deps/**"
       - 'slate.json'
       - 'slates/**'
@@ -106,7 +103,6 @@ name: Native platform build
       - 'streaming/rtsp/parser/**/*.re'
       - 'streaming/rtsp/parser/**/*.y'
       - 'device_io/**'
-      - 'streaming/streamgraph_media/**'
       - 'media/codec/include/turbo_export.h'
       - 'streaming/monitor/windows.rc'
       - 'streaming/monitor/windows.manifest'
@@ -156,10 +152,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/checkout-orbit
-        if: startsWith(matrix.profile, 'windows-') || startsWith(matrix.profile, 'linux-')
-        with:
-          token: ${{ secrets.ORBIT_READ_TOKEN || github.token }}
       - uses: ./.github/actions/restore-native-sdks
         with:
           profile: ${{ matrix.profile }}
@@ -222,13 +214,6 @@ jobs:
           prefix="$GITHUB_WORKSPACE/build/media-slate-sdk"
           slate install --root slates --preset release --platform "$SLATE_PLATFORM" --components runtime,dev --prefix "$prefix"
           echo "MEDIA_SLATE_ROOT=$prefix" >> "$GITHUB_ENV"
-      - name: Export Orbit SDK
-        if: startsWith(matrix.profile, 'windows-') || startsWith(matrix.profile, 'linux-')
-        shell: bash
-        run: |
-          prefix="$GITHUB_WORKSPACE/build/orbit-sdk"
-          slate install --root "$ORBIT_SOURCE_ROOT" --preset media-sdk --platform "$SLATE_PLATFORM" --components runtime,dev --prefix "$prefix"
-          echo "ORBIT_ROOT=$prefix" >> "$GITHUB_ENV"
       - name: Build production graph
         run: slate build --preset release --platform "$SLATE_PLATFORM"
       - name: Run native product tests
@@ -267,17 +252,13 @@ jobs:
           if-no-files-found: error
       - name: Stage the SDK
         run: slate install --preset release --platform "$SLATE_PLATFORM" --components runtime,dev --prefix "$GITHUB_WORKSPACE/build/stage"
-      - name: Test installed voice, codec and StreamGraph SDKs
+      - name: Test installed voice and codec SDKs
         if: matrix.tests
         env:
           TURBOMEDIA_ROOT: ${{ github.workspace }}/build/stage
         run: |
           slate test --root sip/tests/installed_voice_consumer
           slate test --root media/codec/tests/codec_package_consumer
-          if [[ -n "${ORBIT_ROOT:-}" ]]; then
-            slate test --root "$ORBIT_SOURCE_ROOT/streamgraph/tests/install_consumer"
-            slate test --root "$ORBIT_SOURCE_ROOT/streamgraph/tests/installed_salts"
-          fi
       - uses: actions/upload-artifact@v4
         with:
           name: turbomedia-sdk-${{ matrix.profile }}-${{ github.sha }}

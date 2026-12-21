@@ -1,8 +1,0 @@
-{
-  "targets": {
-    "vcpkg_ffmpeg": {
-      "provider": {"root": "$vcpkg", "port": "ffmpeg", "pc": "libavcodec", "static": true},
-      "install": {}
-    }
-  }
-}

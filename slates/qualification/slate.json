@@ -2,7 +2,6 @@
   "version": "0.1.0",
   "env": [
     "LLVM_MINGW_ROOT",
-    "ORBIT_SOURCE_ROOT",
     "TURBOMEDIA_QUALIFICATION",
     "SALTS_BASE_ROOT",
     "CMETA_ROOT",
@@ -11,7 +10,6 @@
     "SALTS_UTILS_ROOT",
     "RE2C_ROOT",
     "LEMON_ROOT",
-    "TM_FF_INSTRUMENTED_PREFIX",
     "TM_NATIVE_IO_KERNEL_SOURCE_ROOT"
   ],
   "defaultPreset": "release",
@@ -40,11 +38,7 @@
       "inherits": "debug",
       "flags": ["-fno-omit-frame-pointer"],
       "options": {"optimization": "speed", "sanitizers": "thread"}
-    },
-    "instrumented-release": {"inherits": "release", "config": "instrumented"},
-    "instrumented-tsan": {"inherits": "tsan", "config": "instrumented"},
-    "instrumented-asan-ubsan": {"inherits": "asan-ubsan", "config": "instrumented"},
-    "instrumented-debug": {"inherits": "debug", "config": "instrumented"}
+    }
   },
   "platforms": {
     "windows-x64": {"os": "windows", "arch": "x64", "toolchains": [{"id": "llvm-mingw-x64"}]},
@@ -89,7 +83,6 @@
   },
   "libraries": [
     "../platform-threads.json",
-    "${envPath:ORBIT_SOURCE_ROOT}/streamgraph/module.json",
     "${envPath:TURBOMEDIA_QUALIFICATION}"
   ],
   "tools": {

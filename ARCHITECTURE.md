@@ -47,7 +47,7 @@ ClientProcessing · Player · RTCClient
 TurboMedia Capture/Playback"]
 
   Desktop["Linux/Windows capability
-Server · Streamer · StreamGraph Media · ServerRTSP
+Server · Streamer · ServerRTSP
 WebRTC facade · Room/SFU/IVR apps"]
 
   Mobile["Android/iOS capability
@@ -99,8 +99,7 @@ The shared layer is always built.
 - FFmpeg types do not enter the public media ABI.
 
 `media/containers/common/codec_helpers` remains internal to the classic
-muxer/demuxer/streamer path. StreamGraph keeps native FFmpeg packet/frame timing
-inside its own graph.
+muxer/demuxer/streamer path.
 
 ## 4. Device and local media path
 
@@ -230,7 +229,7 @@ flowchart LR
 The Linux/Windows WebRTC facade additionally integrates desktop
 `ServerRuntime`. Android/macOS/iOS do not create that target.
 
-RTC, SIP media, StreamGraph, and the recorder use the packet ABI from
+RTC, SIP media, and the recorder use the packet ABI from
 `turbo_media_rtp`. Keeping both serializers would require callers to choose
 between incompatible packet layouts with the same symbol. The common packet type
 keeps opaque extension bytes and exposes decoded one-byte extensions for RTC.
@@ -248,7 +247,7 @@ its callers together. The wire packet format and stored media require no migrati
 On desktop platforms its server adapter connects RTSP sessions to the source
 runtime in `media/runtime`.
 
-RTSP, WebRTC, and StreamGraph share runtime handles and call the same media-source
+RTSP and WebRTC share runtime handles and call the same media-source
 and server APIs. Two shared libraries gave the server runtime a separate binary
 dependency on the source registry. A single `turbo_media_runtime` library
 provides both APIs to these callers and removes one desktop shared library.
@@ -263,7 +262,6 @@ SDK and its callers together. Existing media and configuration remain valid.
 Linux and Windows additionally build:
 
 - `turbo_media_streamer`
-- `turbo_media_streamgraph_media`
 - `turbo_media_server_rtsp`
 - `turbo_media_webrtc`
 - RoomService / SFU / IVR / signaling applications
@@ -274,37 +272,6 @@ RulesForge is required only for this desktop capability.
 
 `turbo_media_streamer` provides HLS, DASH, RTMP, and HTTP-FLV on top of the
 shared codec/container/transport graph.
-
-### StreamGraph Media
-
-`turbo_media_streamgraph_media` lowers v2 YAML to an immutable StreamGraph
-program. The adapter executes the program on the owning thread through CFlow.
-It binds each track to ordered sink edges. FFmpeg or Runtime/RTP owns media
-buffers, format negotiation, and drain.
-
-The [monitoring console design](docs/design/monitoring-console-zh.md) describes
-an application that uses StreamGraph for program video and manages source health,
-operator alerts, and recording independently.
-
-```mermaid
-flowchart TB
-  YAML["StreamGraph v2 YAML"]
-  Program["Immutable StreamGraph program"]
-  CFlow["CFlow execution"]
-
-  FFIn["FFmpeg input"]
-  Graph["decode → filter → encode"]
-  Output["mux / output"]
-
-  Runtime["runtime/RTP input"]
-  Relay["relay / transcode"]
-
-  YAML --> Program --> CFlow
-  CFlow --> FFIn --> Graph --> Output
-  CFlow --> Runtime --> Relay
-```
-
-The application owns scheduling between graphs and manages failure recovery.
 
 ## 7. Mobile adapters
 
@@ -372,7 +339,7 @@ vcpkg-overlays/libsrtp
 
 TurboMedia platform builds install the product manifest using shared overlays
 from [vcpkg-cache master](https://github.com/qigao/vcpkg-cache/tree/master).
-The platform and FFmpeg workflows use the product manifest. Full-source RTSP
+The platform workflow uses the product manifest. Full-source RTSP
 TSan uses the shared foundation manifest. Each job restores and saves a files
 cache scoped by manifest and target/host triplets. vcpkg checks the exact ABI
 of each package. The cache revision is a content key, never a checkout ref.
@@ -435,6 +402,5 @@ Tracked external evidence includes:
 
 ## 14. Related documents
 
-- [Orbit StreamGraph media adapter](https://github.com/qigao/Orbit/tree/master/streamgraph/media)
 - `webrtc/docs/README.md`
 - `README.md`

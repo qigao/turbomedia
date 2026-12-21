@@ -1,6 +1,0 @@
-{
-  "include": [
-    "../../third_party/foundation.json",
-    "orbit-ace.json"
-  ]
-}

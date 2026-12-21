@@ -64,7 +64,6 @@
     },
     "rtc-xml": {"inherits": "release", "features": ["rtc-xml"]},
     "rtc-xml-linnet": {"inherits": "release", "features": ["rtc-xml", "linnet-tts"]},
-    "orbit-sdk": {"inherits": "release", "features": ["orbit-sdk"]},
     "sctp": {"inherits": "debug", "config": "sctp", "tests": true}
   },
   "moduleFiles": [

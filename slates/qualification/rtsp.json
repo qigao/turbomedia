@@ -7,9 +7,7 @@
     "../../streaming/transport/module.json",
     "../../media/runtime/library.json",
     "../../streaming/rtsp/library.json",
-    "instrumented-ffmpeg.json",
     "../../media/runtime/tests/module.json",
-    "../../streaming/rtsp/tests/module.json",
-    "rtsp-codec.json"
+    "../../streaming/rtsp/tests/module.json"
   ]
 }

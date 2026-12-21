@@ -1,11 +1,11 @@
 # TurboMedia
 
 TurboMedia 是一个 C11 多媒体框架，覆盖 SIP 语音、编解码、封装/解封装、流媒体协议、
-FFmpeg 图式流水线以及 WebRTC/RTC 媒体处理。项目默认 fail fast：必需依赖、
+FFmpeg 编解码以及 WebRTC/RTC 媒体处理。项目默认 fail fast：必需依赖、
 非法配置和不受支持的执行路径都会明确失败，不做静默降级。
 
-桌面和 Android 软电话、会议客户端、客服 Web 工作台已迁到 `C:\projects\cpp\remote` 下的
-`sip-client`、`meeting`、`call-center`。客户端构建和浏览器回归入口见 `remote/README.md`。
+桌面和 Android 软电话、会议客户端、客服 Web 工作台已迁到 独立的 `remote` 目录 下的
+`sip-client`、`meeting`、`call-center`。这些产品不随本仓库发布。
 本仓库继续维护 SIP、RTC、设备库、会议信令、客服服务和 SIP 网关。
 
 ## 当前能力
@@ -18,22 +18,19 @@ FFmpeg 图式流水线以及 WebRTC/RTC 媒体处理。项目默认 fail fast：
 | Media Runtime | 媒体源、轨道、订阅和桌面服务器运行时 | `turbo_media_runtime` |
 | RTSP | 协议解析、客户端和服务端会话 | `turbo_media_rtsp`、`turbo_media_server_rtsp` |
 | Streamer | HLS、DASH、RTMP、HTTP-FLV | `turbo_media_streamer` |
-| StreamGraph 媒体适配器 | YAML 图编译、FFmpeg 文件/HLS/RTSP 输入、转封装与转码、Runtime/RTP 中继与转码 | `turbo_media_streamgraph_media` |
 | Capture/Playback | 本地设备采集和 PCM 播放 | `turbo_media_capture_playback` |
 | Player | 文件、网络媒体解复用和解码 | `turbo_media_player` |
 | Mobile | Android、iOS 原生适配和 SDK 打包 | `turbo_media_android`、`turbo_media_ios` |
 | WebRTC/RTC | SDP、DataChannel、ICE、信令、RTP/RTCP、SRTP、jitter、NACK、TWCC、simulcast | `turbo_media_webrtc`、`turbo_media_rtc` |
 
-`media/containers/common/codec_helpers` 继续服务原有 muxer、demuxer 和 streamer 的码流转换；
-一般文件或网络源之间的格式、编解码与传输转换由 `turbo_media_streamgraph_media`
-通过 FFmpeg 图执行，两套状态不会混在同一处理分支。
+`media/containers/common/codec_helpers` 负责 muxer、demuxer 和 streamer 的码流转换。
 
 源码按协议和共享能力组织：
 
 | 目录 | 职责 |
 | --- | --- |
 | [sip/](sip/module.json) | SIP 信令、客户端、SDP、RTP/RTCP、RTP ICE 和 SDK 消费示例 |
-| [streaming/](streaming/module.json) | RTSP、HLS、DASH、RTMP、HTTP-FLV 和 FFmpeg 流媒体管道 |
+| [streaming/](streaming/module.json) | RTSP、HLS、DASH、RTMP 和 HTTP-FLV |
 | [webrtc/](webrtc/docs/README.md#build-layers) | RTC 核心、独立的 RTC 客户端与服务端，以及上层通信应用 |
 | [streaming/transport/](streaming/transport/module.json) | 流媒体 CNet/HTTP 传输与 RTSP、DataChannel 共用的 CNet 发送适配 |
 | [media/](media/README.md) | 共享编解码、封装、播放、设备适配和媒体服务运行时 |
@@ -68,16 +65,15 @@ slate run --preset release --target codec_g711_smoke
 slate install --preset release --components runtime,dev --prefix out/slate-stage
 ```
 
-Slate 可构建 StreamGraph、媒体、SIP、流媒体、WebRTC 和桌面应用。普通测试使用
+Slate 可构建 媒体、SIP、流媒体和 WebRTC 服务。普通测试使用
 `release` 或 `debug`（配合 `slate test` 或 `slate build --tests`），性能测试使用 `benchmark`。Slate 安装目录包含本机产物、
-运行时依赖、公开头文件和服务配置示例。下游通过 `share/slate/<target>/pkg.json` 导入 SDK。StreamGraph FFmpeg 适配器由 Orbit 的 `media-sdk` preset 导出。Windows 的 SIP 客户端包名为 `turbo_media_sip_client`，其他平台的静态包名为 `turbo_media_sip_client_static`。
+运行时依赖、公开头文件和服务配置示例。下游通过 `share/slate/<target>/pkg.json` 导入 SDK。Windows 的 SIP 客户端包名为 `turbo_media_sip_client`，其他平台的静态包名为 `turbo_media_sip_client_static`。
 
 Slate IDE 扩展按各自的 `slate.json` 加载子项目，CLI 读取对应项目根目录的 `.env`。单独打开或生成子项目时，可以在其 `.env` 配置下列变量，也可以从启动 IDE 或 CLI 的进程传入。Windows 子项目都需要 `LLVM_MINGW_ROOT`。
 
 | 子项目 | 所需配置 |
 | --- | --- |
-| `slates`、`slates/qualification/ffmpeg-port` | `VCPKG_INSTALLED_DIR` 指向包含目标 triplet 的 vcpkg 安装根。 |
-| `streamgraph` 的 FFmpeg preset | `MEDIA_SLATE_ROOT` 指向 `slate install --root slates` 导出的媒体依赖 SDK。 |
+| `slates` | `VCPKG_INSTALLED_DIR` 指向包含目标 triplet 的 vcpkg 安装根。 |
 | 已安装 SDK 消费者 | `TURBOMEDIA_ROOT` 指向包含被测 TurboMedia `pkg.json` 的安装目录。按各自的 `slate.json` 同时填写所需的 Salts SDK 路径。 |
 | `slates/qualification` | `TURBOMEDIA_QUALIFICATION` 指向要验证的清单，例如该目录的 `ace.json`，并按该清单配置 Salts SDK。 |
 
@@ -89,7 +85,7 @@ TurboMedia 只有一套构建图，不要求调用方选择产品 profile。平�
 
 | 平台 | 正常构建能力 |
 | --- | --- |
-| Linux / Windows | MediaRuntime（含服务器）、设备 I/O、RTC/WebRTC、Player、Streamer、StreamGraph 媒体适配器、桌面 RTC 应用 |
+| Linux / Windows | MediaRuntime（含服务器）、设备 I/O、RTC/WebRTC、Player、Streamer |
 | Android | MediaRuntime（媒体源）、设备 I/O、RTC/RTCClient、Player、mobile adapter |
 | macOS | MediaRuntime（媒体源）、设备 I/O、RTC/RTCClient、Player |
 | iOS | MediaRuntime（媒体源）、设备 I/O、RTC/RTCClient、Player、mobile adapter |
@@ -158,14 +154,6 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 构建 Linux 桌面采集需要 `pkg-config`、
 `libpipewire-0.3-dev`、`libx11-dev` 和 `libxext-dev`。
-
-## StreamGraph 媒体图
-
-Orbit 维护 StreamGraph、CFlow 桥接、FFmpeg 和 Runtime/RTP 媒体适配器，以及
-`turbo_streamgraph_run`。TurboMedia 的 `orbit-sdk` 预设为这些应用导出依赖库。
-SDK 构建、v2 YAML、CLI 和示例见 [Orbit 媒体适配器指南](https://github.com/qigao/Orbit/tree/master/streamgraph/media)。
-TurboMedia 的 RTSP 和插桩测试使用 `ORBIT_SOURCE_ROOT` 指向 Orbit checkout。
-CI 默认检出同组织的 Orbit 仓库。可用 `ORBIT_REPOSITORY` 和 `ORBIT_REF` 指定仓库与版本。
 
 ## WebRTC 信令 TOML
 
@@ -267,8 +255,6 @@ Windows 构建可将 SFU 媒体节点安装到独立前缀。安装内容包含�
 slate install --preset release --target sfu_node --components runtime --prefix out/sfu
 ```
 
-转码工具 `turbo_streamgraph_run` 通过 [Orbit 媒体适配器](https://github.com/qigao/Orbit/tree/master/streamgraph/media) 安装。
-
 需要嵌入音视频编解码的
 应用可分别安装 [`AudioCodec` 和 `VideoCodec`](media/codec/README.md#嵌入式-sdk)。
 
@@ -354,7 +340,6 @@ TCP/TLS 信令、SRTP、早期媒体和 DTMF 仍需相应的部署支持及互�
 - [快速入门](QUICKSTART.md)
 - [架构设计](ARCHITECTURE.md)
 - [媒体组件源码](media/README.md)
-- [StreamGraph 媒体适配器](https://github.com/qigao/Orbit/tree/master/streamgraph/media)
 - [Codec](media/codec/README.md)
 - [WebRTC 文档索引](webrtc/docs/README.md)
 - [可编译示例](examples/)

@@ -1,9 +1,0 @@
-{
-  "include": [
-    "../../third_party/foundation.json",
-    "../../third_party/cnet.json",
-    "instrumented-ffmpeg.json",
-    "orbit-codec.json",
-    "cmeta-plugin.json"
-  ]
-}

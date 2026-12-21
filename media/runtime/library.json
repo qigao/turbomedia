@@ -23,8 +23,7 @@
         ]
       },
       "variants": [
-        {"when": {"os": ["windows", "linux"]}, "sources": {"files": ["server_runtime.c"]}},
-        {"when": {"features": "orbit-sdk"}, "install": {"packageDeps": true}}
+        {"when": {"os": ["windows", "linux"]}, "sources": {"files": ["server_runtime.c"]}}
       ]
     }
   }
