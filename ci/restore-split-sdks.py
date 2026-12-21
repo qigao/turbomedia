@@ -135,6 +135,13 @@ def main():
         with Path(os.environ["GITHUB_PATH"]).open("a", encoding="utf-8") as out:
             for root in roots:
                 print((root / "bin").as_posix(), file=out)
+    elif args.profile.startswith("linux-"):
+        # Native ld must resolve indirect dependencies of the RTC and
+        # signaling shared libraries before Slate stages the runtime files.
+        paths = [(root / "lib").as_posix() for root in roots]
+        if os.environ.get("LD_LIBRARY_PATH"):
+            paths.append(os.environ["LD_LIBRARY_PATH"])
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(paths)
     with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as out:
         for key, value in env.items():
             print(f"{key}={value}", file=out)

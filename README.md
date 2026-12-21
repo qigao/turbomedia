@@ -113,6 +113,12 @@ JWT 和 RTSP Digest 使用 `Salts::Crypto`。WebRTC 使用 `Salts::Crypto` 协�
 包括 SaltsBase 0.1.17（发布编号 `484809237`）、CMeta 0.1.19、SaltsCNet 0.1.32 和 SaltsUtils 0.1.20。
 SaltsBase 存在同名但内容不同的旧包。`ci/restore-split-sdks.py` 按发布编号隔离归档和安装目录，核对上游提交及摘要。
 Slate 从已加载的 SaltsCNet SDK 暂存共享运行时。升级时一并切换六个 SDK 路径，使用新构建目录。
+在 Linux 本机编译时，让链接器能找到信令和 RTC 共享库间接引用的 CHttp 与 ICE 运行库。
+
+```sh
+export LD_LIBRARY_PATH="$SALTS_BASE_ROOT/lib:$CMETA_ROOT/lib:$SALTS_CNET_ROOT/lib:$SALTS_UTILS_ROOT/lib:$CHTTP_ROOT/lib:$SALTSNET_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+```
+
 `rtc-xml` 使用 [TurboSCXML 0.2.0](https://github.com/qigao/turbo-scxml/releases/tag/v0.2.0)
 及相同的基础依赖。部署前请阅读 [IVR 构建与迁移说明](webrtc/docs/ivr-worker-architecture-zh.md)。
 回滚时恢复先前的 TurboMedia 版本和整套 SDK 路径。
