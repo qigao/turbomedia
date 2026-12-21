@@ -1,5 +1,9 @@
 {
   "targets": {
+    "salts_quickjs_binding": {
+      "when": {"os": ["windows", "linux"], "features": "rtc-xml"},
+      "provider": {"path": "${envPath:SALTS_UTILS_ROOT}/share/slate/salts_quickjs_binding/pkg.json"}
+    },
     "data_bind": {"provider": {"path": "${envPath:SALTS_UTILS_ROOT}/share/slate/data_bind/pkg.json"}},
     "data_bind_plugin": {"provider": {"path": "${envPath:SALTS_UTILS_ROOT}/share/slate/data_bind_plugin/pkg.json"}},
     "jinja": {"provider": {"path": "${envPath:SALTS_UTILS_ROOT}/share/slate/jinja/pkg.json"}},
