@@ -121,13 +121,13 @@ Metrics collected per graph, branch and provider: frame count, frame loss reason
 
 ## 6. Unresolved design decisions: required before freeze
 
-- [ ] Decide exact C11 status/error namespace, struct size/version and public FrameRef representation; component names in architecture are proposed.
+- [ ] Decide exact C11 status/error namespaces and struct size/version for additive interfaces. Preserve the installed `tm_fs_frame_ref_v1` identity and `display_generation`. Carry timing separately and verify any new representation against an existing SDK consumer.
 - [ ] Decide single-process FrameStore broker identity and wrap/recycle policies; one Store per Graph or shared across Graph generations.
-- [ ] Define CPU pool alignment/planes and GPU device/fence capability interface without leaking `AVFrame*`.
+- [ ] Define CPU pool alignment/planes and GPU device/fence capabilities. A proposed direct decoder allocator needs measured benefit, explicit layout and threading limits, and exactly-once release for each reservation and each decoder retain, including buffers that never produce output.
 - [ ] Prove ownership of async provider completions, wake sequencing and DSO generation lease through cancel/close.
 - [ ] Qualify explicit connection/RTC Source adapter ownership; do not add a second CNet poller or hidden event loop.
-- [ ] Define Port caps/timebase/clock negotiation when RTP/RTC/capture clocks differ; show deterministic examples.
-- [ ] Define time-bound v1 parser retirement and `TurboMedia::Pipeline` public target migration; no permanent dual scheduler.
+- [ ] Define Port caps/timebase/clock negotiation when RTP/RTC/capture clocks differ. Compile for declared capabilities, Prepare with owned configuration for discovered tracks, and order configuration changes before data admission on each affected edge.
+- Cover the desktop media cutover with FFmpeg copy, transcode, local HLS/RTSP, ordered fan-out, Runtime/RTP relay and transcode, source retirement, and stop tests. The finite remux fixture checks output bytes against the desktop media profile. [Cutover and rollback](https://github.com/qigao/Orbit/blob/master/streamgraph/media/README.md#执行边界与迁移)
 - [ ] Resolve `TurboMedia::StreamGraph` packaging and shared component dependency graph on Android/iOS/Linux/Windows/macOS.
 
 ### Cross-repository traceability

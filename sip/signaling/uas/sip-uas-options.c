@@ -1,4 +1,5 @@
 #include "sip-uas-transaction.h"
+#include <core/tstr.h>
 
 /*
 OPTIONS sip:carol@chicago.com SIP/2.0
@@ -33,18 +34,21 @@ int sip_uas_onoptions(struct sip_uas_transaction_t* t, const struct sip_message_
 	static const char* headers[] = { "Accept", "Accept-Encoding", "Accept-Language" };
 
 	int i;
-	struct sip_param_t param;
 	const vstr* header;
 	
-	for (i = 0; i < sizeof(headers) / sizeof(headers[0]); i++)
+	for (i = 0; i < (int)(sizeof(headers) / sizeof(headers[0])); i++)
 	{
+		tstr value;
+		int r;
 		header = sip_message_get_header_by_name(req, headers[i]);
 		if (!header) continue;
-		param.name.data = headers[i];
-		param.name.len = strlen(headers[i]);
-		param.value.data = header->data;
-		param.value.len = header->len;
-		sip_params_push(&t->reply->headers, &param);
+		value = tstr_from_v(*header);
+		if (!value)
+			return sip_uas_transaction_noninvite_reply(t, 500, NULL, 0, p);
+		r = sip_uas_add_header(t, headers[i], value);
+		tstr_free(value);
+		if (0 != r)
+			return sip_uas_transaction_noninvite_reply(t, 500, NULL, 0, p);
 	}
 
 	// Alternatively, a server receiving an OPTIONS request with a Max-Forwards header 

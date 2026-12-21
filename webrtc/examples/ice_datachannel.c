@@ -17,7 +17,6 @@
 #include "core/tlog.h"
 #include "turbo_datachannel.h"
 #include <threads/threads.h>
-#include <stb_sprintf.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,8 +68,8 @@ static void on_dc_message(turbo_dc_channel_t *channel, const void *data, size_t 
   (void)is_binary;
 
   char msg_buf[512];
-  int pr_len = (int)len > 511 ? 511 : (int)len;
-  stbsp_snprintf(msg_buf, sizeof(msg_buf), "%.*s", pr_len, (const char *)data);
+  int pr_len = len > sizeof(msg_buf) - 1 ? (int)(sizeof(msg_buf) - 1) : (int)len;
+  snprintf(msg_buf, sizeof(msg_buf), "%.*s", pr_len, (const char *)data);
   TLOG_INFOF("Received: {}", msg_buf);
 
   /* Don't echo messages that are already echoes (prevent infinite loop) */
@@ -80,7 +79,7 @@ static void on_dc_message(turbo_dc_channel_t *channel, const void *data, size_t 
 
   /* Echo back with prefix */
   char echo[512];
-  int echo_len = stbsp_snprintf(echo, sizeof(echo), "ECHO: %.*s", (int)len, (const char *)data);
+  int echo_len = snprintf(echo, sizeof(echo), "ECHO: %.*s", pr_len, (const char *)data);
   if (echo_len > 0 && echo_len < (int)sizeof(echo)) {
     turbo_dc_channel_send(channel, echo, (size_t)echo_len, 0);
     TLOG_INFOF("Sent echo: {}", echo);

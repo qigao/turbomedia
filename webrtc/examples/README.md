@@ -2,6 +2,52 @@
 
 This directory contains examples for WebRTC DataChannel, signaling, and browser interop flows.
 
+## Browser Mesh conference
+
+Open `browser_mesh.html` on each participant's browser and join the same
+signaling room. Each participant publishes microphone audio and, optionally,
+camera video over one WebRTC connection per other member. The page shows
+whether each established connection is direct or uses TURN.
+
+For a loopback session, build the existing signaling server and start it with
+the four-participant room limit. The browser page and signaling server use
+separate ports.
+
+```sh
+slate build --preset release --build-dir out/mesh-example --targets signaling_server
+./out/mesh-example/bin/signaling_server --host 127.0.0.1 --port 8080 --max-peers 4 --no-http
+python -m http.server 8090 --bind 127.0.0.1 --directory webrtc/examples
+```
+
+Use `signaling_server.exe` on Windows. Open `http://127.0.0.1:8090/browser_mesh.html`
+and use `ws://127.0.0.1:8080/`.
+Leave the peer ID and token blank for unsigned loopback signaling. For remote
+use, serve the page over HTTPS and enable WSS and signed admission in
+`signaling.toml`. Set `[limits].max_peers = 4` and keep
+`peer_timeout_ms` above the client's 15-second membership refresh interval.
+Issue a fresh peer ID and token per admission, with audience
+`turbomedia-signaling-peer`, scope `signaling.peer.join` and the exact room and
+peer IDs as `room_id` and `participant_id` claims.
+
+STUN and TURN are optional and configured in the page. Direct peers use the
+signaling server for membership and SDP messages. A selected TURN relay carries
+the corresponding media through the relay's network interface. Each endpoint's
+upload grows with the number of receiving peers.
+
+Run the Chrome smoke test with Node.js 22 or later and the compiled signaling
+server. Pass the browser executable as a second argument if needed.
+
+```sh
+node webrtc/examples/browser_mesh_smoke.js path/to/signaling_server
+```
+
+## Browser IVR
+
+The customer, agent and supervisor web application, its Node server, tests and
+support menu now live in the separate `remote/call-center` directory. See
+`remote/call-center/README.md` for deployment and the [IVR architecture guide](../docs/ivr-worker-architecture-zh.md)
+for the service contracts.
+
 ## Examples
 
 ### 1. Simple Echo (`simple_echo`)
@@ -98,11 +144,11 @@ Average RTT: 0.523 ms
 
 A CLIENT-only desktop example for the production WHIP/WHEP path:
 
-- `publish`: Salts Capture → bounded RTCClient queue → Opus → ICE/DTLS-SRTP → WHIP/SFU.
-- `subscribe`: WHEP/SFU → ICE/DTLS-SRTP → Opus decode → bounded subscriber queue → Salts Playback.
+- `publish`: TurboMedia Capture → bounded RTCClient queue → Opus → ICE/DTLS-SRTP → WHIP/SFU.
+- `subscribe`: WHEP/SFU → ICE/DTLS-SRTP → Opus decode → bounded subscriber queue → TurboMedia Playback.
 - The application thread owns all RTC session transitions and polling.
 - Capture/playback callbacks never mutate the RTC session.
-- Transport failures use in-place ICE restart on the existing WHIP/WHEP resource; the example does not recreate sessions or fall back to another transport.
+- Transport failures use in-place ICE restart on the existing WHIP/WHEP resource. The publisher stops capture and clears queued PCM before the restart, then resumes capture when the transport reconnects.
 - Shutdown follows device quiescence order before destroying session/device handles.
 
 List devices:
@@ -162,6 +208,7 @@ Room-based WebRTC example demonstrating:
 
 **Notes:**
 - Requires an external signaling server that speaks this repo's JSON room protocol.
+- Each run binds to one remote peer. It accepts SDP and ICE from that peer and stops when that peer leaves.
 - Works with `ws://` by default; add `--secure` for `wss://`.
 - When signaling peer admission is enabled, set
   `TURBO_SIGNALING_PEER_TOKEN` and pass `--peer-id alice` (or set
@@ -185,8 +232,9 @@ Browser-facing answerer example demonstrating:
 Then open `webrtc/examples/browser_interop.html` and paste the SDP offer/answer, or run:
 
 ```bash
-node webrtc/examples/browser_interop_smoke.js --native build/Msvc-Release/bin/browser_interop.exe
+node webrtc/examples/browser_interop_smoke.js --native build/bin/browser_interop
 ```
+(Use `build/bin/browser_interop.exe` on Windows.)
 
 ---
 
@@ -208,11 +256,12 @@ Browser-facing native audio/video sender and receiver demonstrating:
 Then open `webrtc/examples/browser_media_interop.html` and paste the SDP offer/answer, or run:
 
 ```bash
-node webrtc/examples/browser_media_interop_smoke.js --matrix --native build/Msvc-Release/bin/browser_media_interop.exe
-node webrtc/examples/browser_media_interop_smoke.js --native build/Msvc-Release/bin/browser_media_interop.exe
-node webrtc/examples/browser_media_interop_smoke.js --codec vp9 --native build/Msvc-Release/bin/browser_media_interop.exe
-node webrtc/examples/browser_media_interop_smoke.js --browser-send --codec vp9 --native build/Msvc-Release/bin/browser_media_interop.exe
+node webrtc/examples/browser_media_interop_smoke.js --matrix --native build/bin/browser_media_interop
+node webrtc/examples/browser_media_interop_smoke.js --native build/bin/browser_media_interop
+node webrtc/examples/browser_media_interop_smoke.js --codec vp9 --native build/bin/browser_media_interop
+node webrtc/examples/browser_media_interop_smoke.js --browser-send --codec vp9 --native build/bin/browser_media_interop
 ```
+(Use `build/bin/browser_media_interop.exe` on Windows.)
 
 Manual browser-send notes:
 - `Send Source = Real Devices if Available` will try microphone/camera first and fall back to synthetic A/V.
@@ -265,7 +314,7 @@ turbo_dc_peer_connect(peer);
 
 /* 5. Keep the process alive while the internal CNet runtime drives I/O */
 while (running) {
-    salts_sleep_ms(100);
+    sleep_ms(100);
 }
 ```
 

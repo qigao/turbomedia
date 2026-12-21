@@ -6,7 +6,7 @@ Implemented client-core architecture for issue #50. Platform bindings may add
 native lifecycle translation, but the ClientProcessing product/ownership
 boundary is established in TurboMedia 2.0.
 
-This decision keeps the existing `TurboMedia::Pipeline` contract server-only and
+This decision keeps the existing `turbo_media_streamgraph_media` contract server-only and
 introduces a separate client media-processing product boundary. The client
 processing core must build on Windows, Linux, macOS, Android, and iOS without
 depending on ServerRuntime, Streamer, TurboDB, RulesForge, or server
@@ -17,14 +17,14 @@ applications.
 `TurboMedia::ClientProcessing` is an installed CLIENT-only component.
 
 It is not an alias, subset build, or compatibility mode of
-`TurboMedia::Pipeline`. The two products may reuse lower-level TurboMedia
+`turbo_media_streamgraph_media`. The two products may reuse lower-level TurboMedia
 Codec/Demuxer/Muxer contracts and third-party codec implementations, but they
 do not share runtime ownership, graph configuration, or server-only adapters.
 
 The dependency direction is:
 
 ```text
-Salts::Capture / Salts::Playback
+TurboMedia Capture/Playback
               |
               v
 client adapters
@@ -37,7 +37,7 @@ TurboMedia::ClientProcessing
       \        |        /
        format-neutral frame/packet contract
 
-TurboMedia::Pipeline
+turbo_media_streamgraph_media
       |
       +--> ServerRuntime / RTP / Streamer
 ```
@@ -45,7 +45,7 @@ TurboMedia::Pipeline
 There is no dependency from ClientProcessing to Pipeline and no dependency
 from Pipeline to ClientProcessing.
 
-## Why not reuse TurboMedia::Pipeline
+## Why not reuse turbo_media_streamgraph_media
 
 The current Pipeline contract is intentionally server-oriented:
 
@@ -132,10 +132,10 @@ Initial endpoint classes:
 | --- | --- | --- |
 | file input | yes | ClientProcessing |
 | memory input | after file slice | caller supplies copied/retained bytes |
-| Salts Capture input | after core slice | Salts owns device; adapter owns bounded copied frames |
+| TurboMedia Capture input | after core slice | Capture/Playback owns the device; adapter owns bounded copied frames |
 | file output | yes | ClientProcessing |
 | preview callback | after core slice | callback receives borrowed frame view |
-| Salts Playback output | after core slice | Salts owns device; adapter submits bounded PCM |
+| TurboMedia Playback output | after core slice | Capture/Playback owns the device; adapter submits bounded PCM |
 | memory output | later | caller-owned bounded sink |
 
 Initial transforms:
@@ -186,7 +186,7 @@ a second device identity or lifecycle model.
 
 ### Capture
 
-`Salts::Capture` owns:
+TurboMedia Capture owns:
 
 - device enumeration and identity;
 - permission/platform setup;
@@ -203,7 +203,7 @@ The ClientProcessing capture adapter:
 
 ### Playback / preview
 
-`Salts::Playback` owns audio output. ClientProcessing submits decoded PCM and
+TurboMedia Playback owns audio output. ClientProcessing submits decoded PCM and
 treats short writes/backpressure as an explicit processing event.
 
 Video preview is a separate adapter. The core publishes a borrowed frame view
@@ -298,11 +298,10 @@ Rules:
 
 - built only for `TURBO_MEDIA_PRODUCT=CLIENT`;
 - available on Windows, Linux, macOS, Android, and iOS;
-- must not link `TurboMedia::MediaRuntime`, `TurboMedia::Pipeline`,
+- must not link `TurboMedia::MediaRuntime`, `turbo_media_streamgraph_media`,
   `TurboMedia::Streamer`, TurboDB, RulesForge, or server applications;
 - may link shared TurboMedia Codec/Demuxer/Muxer targets;
-- Capture/Playback adapter targets may link `Salts::Capture` and
-  `Salts::Playback`;
+- device adapters may link `turbo_media_capture_playback`;
 - the target must not resolve any SERVER-only dependency.
 
 TurboMedia does not maintain an extra installed/package-consumer qualification
@@ -318,8 +317,8 @@ The initial target matrix is conservative:
 | core create/prepare/run/drain | yes | yes | yes | yes | yes |
 | local file input/output | yes | yes | yes | yes | yes |
 | software decode/encode | explicit codec matrix | explicit codec matrix | explicit codec matrix | explicit codec matrix | explicit codec matrix |
-| Salts Capture adapter | yes | yes | yes | yes | yes |
-| Salts Playback adapter | yes | yes | yes | yes | yes |
+| TurboMedia Capture adapter | yes | yes | yes | yes | yes |
+| TurboMedia Playback adapter | yes | yes | yes | yes | yes |
 | preview adapter | desktop callback | desktop callback | native surface adapter | native surface adapter | native surface adapter |
 | hardware codec | not v1 default | not v1 default | not v1 default | not v1 default | not v1 default |
 
@@ -387,4 +386,4 @@ until a caller explicitly links the new component.
 
 Rollback is therefore removal of the new target and its adapters; it requires
 no stored-data migration and does not require a compatibility alias to
-`TurboMedia::Pipeline`.
+`turbo_media_streamgraph_media`.

@@ -143,12 +143,10 @@ static int sip_subscribe_match(const struct sip_subscribe_t* subscribe, const vs
 struct sip_subscribe_t* sip_subscribe_internal_create(struct sip_agent_t* sip, const struct sip_message_t* msg, const struct sip_event_t* event, int uac)
 {
 	struct sip_subscribe_t* subscribe;
+	(void)sip;
 	subscribe = sip_subscribe_create(event);
 	if (!subscribe)
-	{
-		sync_mutex_unlock(&sip->locker);
-		return NULL; // exist
-	}
+		return NULL;
 
 	subscribe->dialog = sip_dialog_create();
 	if (!subscribe->dialog || 0 != (uac ? sip_dialog_init_uac(subscribe->dialog, msg) : sip_dialog_init_uas(subscribe->dialog, msg)))

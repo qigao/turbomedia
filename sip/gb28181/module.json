@@ -1,0 +1,38 @@
+{
+  "include": ["tests/module.json"],
+  "targets": {
+    "turbo_media_gb28181_runtime": {
+      "kind": "static",
+      "when": {"os": ["windows", "linux"]},
+      "sources": {"files": ["preview_runtime.c"]},
+      "public": {"deps": ["turbo_media_gb28181_udp", "turbo_media_runtime"]},
+      "private": {"deps": ["turbo_media_rtp"], "flags": ["-Wall", "-Wextra"]},
+      "install": {"packageDeps": true}
+    },
+    "turbo_media_gb28181_udp": {
+      "kind": "static",
+      "sources": {"files": ["preview_udp.c"]},
+      "public": {"deps": ["turbo_media_gb28181_media", "cnet"]},
+      "private": {"deps": ["turbo_media_rtp", "salts"], "flags": ["-Wall", "-Wextra"]}
+    },
+    "turbo_media_gb28181_media": {
+      "kind": "static",
+      "sources": {"files": ["preview_media.c"]},
+      "public": {"deps": ["turbo_media_gb28181"]},
+      "private": {"deps": ["turbo_media_ps_live", "turbo_media_rtp"], "flags": ["-Wall", "-Wextra"]}
+    },
+    "turbo_media_gb28181": {
+      "kind": "static",
+      "sources": {"files": ["manscdp.c", "live_sdp.c", "signaling.c", "registry.c", "device.c", "registrar.c"]},
+      "public": {"deps": ["turbo_media_sip"], "includeDirs": ["."]},
+      "private": {"deps": ["vcpkg_libxml2", "salts_crypto"], "flags": ["-Wall", "-Wextra"]},
+      "install": {"headers": [
+        {"from": "gb28181.h", "to": "include/turbo_media/gb28181"},
+        {"from": "device.h", "to": "include/turbo_media/gb28181"},
+        {"from": "registrar.h", "to": "include/turbo_media/gb28181"},
+        {"from": "registry.h", "to": "include/turbo_media/gb28181"},
+        {"from": "preview_*.h", "to": "include/turbo_media/gb28181"}
+      ]}
+    }
+  }
+}

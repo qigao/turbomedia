@@ -43,6 +43,10 @@ typedef struct sip_registration_status {
  * and deliver replies to the agent. Transport callbacks must not reenter the agent. */
 sip_registration_t* sip_registration_create(const sip_registration_config_t* config);
 
+/* Like sip_registration_create, with the configured registrar URI user
+ * retained in the REGISTER request line and Digest URI when present. */
+sip_registration_t* sip_registration_create_named(const sip_registration_config_t* config);
+
 /* Drive initial registration, challenge retries and refresh from one owner.
  * now_ms comes from a nondecreasing monotonic clock. Returns 0 on a valid
  * call with the current status, or -EINVAL for invalid arguments/time.

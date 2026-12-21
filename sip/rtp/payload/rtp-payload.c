@@ -243,6 +243,10 @@ static int rtp_payload_find(int payload, const char* encoding, struct rtp_payloa
 				return -1;
 			}
 		}
+		else
+		{
+			return -1;
+		}
 	}
 
 	return 0;

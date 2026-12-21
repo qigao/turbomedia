@@ -57,8 +57,7 @@ int sip_uas_transaction_noninvite_input(struct sip_uas_transaction_t* t, const s
 		if (0 != r && SIP_UAS_TRANSACTION_TRYING == t->status)
 		{
 			// user ignore/discard
-			t->status = SIP_UAS_TRANSACTION_TERMINATED;
-			sip_uas_transaction_timewait(t, TIMER_H);
+			sip_uas_transaction_terminated(t);
 		}
 		return r;
 
@@ -107,8 +106,8 @@ int sip_uas_transaction_noninvite_reply(struct sip_uas_transaction_t* t, int cod
 	t->reply->payload = data;
 	t->reply->size = bytes;
 	t->size = sip_message_write(t->reply, t->data, sizeof(t->data));
-	if (t->size < 1)
-		return -1;
+	if (t->size < 1 || (size_t)t->size >= sizeof(t->data))
+		return -E2BIG;
 
 	if (100 <= code && code < 200)
 	{

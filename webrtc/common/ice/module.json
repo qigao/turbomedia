@@ -1,0 +1,16 @@
+{
+  "targets": {
+    "turbo_media_rtc_ice_owner": {
+      "kind": "static",
+      "sources": {"files": ["salts_ice_owner.c"]},
+      "public": {
+        "deps": ["SaltsICE"],
+        "includeDirs": ["."]
+      },
+      "private": {
+        "deps": ["salts"],
+        "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter"]
+      }
+    }
+  }
+}

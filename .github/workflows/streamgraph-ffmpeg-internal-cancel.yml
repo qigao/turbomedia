@@ -3,39 +3,17 @@ name: StreamGraph instrumented FFmpeg in-send cancellation
 'on':
   pull_request:
     paths:
-      - 'streamgraph/src/**/*.[ch]'
-      - 'streamgraph/include/**/*.[ch]'
-      - 'media/codec/include/turbo_export.h'
-      - 'streamgraph/adapters/ffmpeg/src/**/*.[ch]'
-      - 'streamgraph/adapters/ffmpeg/include/**/*.[ch]'
-      - 'streamgraph/tests/cmeta_plugin/**/*.[ch]'
-      - 'streamgraph/tests/installed_salts/real_component_provider.c'
-      - 'streamgraph/tests/installed_salts/provider_contract.h'
-      - 'streamgraph/tests/installed_salts/delayed_component_provider.inc'
-      - 'streamgraph/tests/installed_salts/delayed_flush_gate_test.inc'
-      - 'streamgraph/tests/installed_salts/test_component_plugin.c'
-      - 'streamgraph/tests/installed_salts/test_delayed_component_plugin.c'
-      - 'streamgraph/adapters/ffmpeg/tests/instrumented/**/*.[ch]'
-      - 'streamgraph/adapters/ffmpeg/tests/instrumented/**/*.inc'
-      - 'streamgraph/adapters/ffmpeg/tests/instrumented/**/*.py'
+      - ".github/actions/checkout-orbit/**"
+      - 'slates/qualification/**'
+      - '.github/actions/build-instrumented-ffmpeg/**'
+      - '.github/workflows/streamgraph-ffmpeg-internal-cancel.yml'
   push:
     branches: [master]
     paths:
-      - 'streamgraph/src/**/*.[ch]'
-      - 'streamgraph/include/**/*.[ch]'
-      - 'media/codec/include/turbo_export.h'
-      - 'streamgraph/adapters/ffmpeg/src/**/*.[ch]'
-      - 'streamgraph/adapters/ffmpeg/include/**/*.[ch]'
-      - 'streamgraph/tests/cmeta_plugin/**/*.[ch]'
-      - 'streamgraph/tests/installed_salts/real_component_provider.c'
-      - 'streamgraph/tests/installed_salts/provider_contract.h'
-      - 'streamgraph/tests/installed_salts/delayed_component_provider.inc'
-      - 'streamgraph/tests/installed_salts/delayed_flush_gate_test.inc'
-      - 'streamgraph/tests/installed_salts/test_component_plugin.c'
-      - 'streamgraph/tests/installed_salts/test_delayed_component_plugin.c'
-      - 'streamgraph/adapters/ffmpeg/tests/instrumented/**/*.[ch]'
-      - 'streamgraph/adapters/ffmpeg/tests/instrumented/**/*.inc'
-      - 'streamgraph/adapters/ffmpeg/tests/instrumented/**/*.py'
+      - ".github/actions/checkout-orbit/**"
+      - 'slates/qualification/**'
+      - '.github/actions/build-instrumented-ffmpeg/**'
+      - '.github/workflows/streamgraph-ffmpeg-internal-cancel.yml'
   workflow_dispatch:
 
 permissions:
@@ -54,6 +32,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: ./.github/actions/checkout-orbit
+        with:
+          token: ${{ secrets.ORBIT_READ_TOKEN || github.token }}
       - name: Install minimal native build tools (no prebuilt Codec SDK)
         shell: bash
         run: |
@@ -62,7 +43,7 @@ jobs:
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ~/.cache/ccache
-          key: linux-ffmpeg-6.1.1-insend-${{ hashFiles('streamgraph/adapters/ffmpeg/tests/instrumented/patch_ffmpeg_send.py') }}
+          key: linux-ffmpeg-6.1.1-insend-${{ hashFiles('build/dependencies/orbit-source/streamgraph/adapters/ffmpeg/tests/instrumented/patch_ffmpeg_send.py') }}
       - uses: ./.github/actions/build-instrumented-ffmpeg
         with:
           compiler: gcc

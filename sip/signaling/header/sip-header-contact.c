@@ -214,10 +214,12 @@ int sip_contact_write(const struct sip_contact_t* c, char* data, const char* end
 	const char* quote;
 
 	p = data;
-	if (sip_sv_valid(&c->nickname) && p < end)
+	if (!data || p >= end)
+		return 0;
+	if (sip_sv_valid(&c->nickname))
 	{
 		quote = sip_nickname_check(&c->nickname) ? "" : "\"";
-		n = snprintf(p, end - p, "%s%.*s%s ", quote, (int)c->nickname.len, c->nickname.data, quote);
+		n = snprintf(p, (size_t)(end - p), "%s%.*s%s ", quote, (int)c->nickname.len, c->nickname.data, quote);
 		if (n < 0) return n;
 		if (n >= end - p) return (int)(end - data);
 		p += n;
@@ -225,20 +227,24 @@ int sip_contact_write(const struct sip_contact_t* c, char* data, const char* end
 
 	if (0 == sip_sv_compare_cstr(&c->uri.host, "*"))
 	{
-		if (p < end) *p++ = '*';
+		if (p >= end) return (int)(end - data);
+		*p++ = '*';
 	}
 	else
 	{
-		if (p < end) *p++ = '<';
+		if (p >= end) return (int)(end - data);
+		*p++ = '<';
 		n = sip_uri_write(&c->uri, p, end);
 		if (n < 0) return n;
 		p += n;
-		if (p < end) *p++ = '>';
+		if (p >= end) return (int)(end - data);
+		*p++ = '>';
 	}
 
 	if (sip_params_count(&c->params) > 0)
 	{
-		if (p < end) *p++ = ';';
+		if (p >= end) return (int)(end - data);
+		*p++ = ';';
 		n = sip_params_write(&c->params, p, end, ';');
 		if (n < 0) return n;
 		p += n;

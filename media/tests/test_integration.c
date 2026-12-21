@@ -1,5 +1,5 @@
-#include "capture.h"
-#include "playback.h"
+#include <turbomedia/capture.h>
+#include <turbomedia/playback.h>
 #include "turbo_codec.h"
 #include <tinytest.h>
 #include <stdint.h>

@@ -28,45 +28,79 @@ void sip_via_free(struct sip_via_t* via)
 	sip_params_free(&via->params);
 }
 
+static const char* sip_via_skip_ws(const char* p, const char* end)
+{
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
+		++p;
+	return p;
+}
+
+static const char* sip_via_scan_token(const char* p, const char* end, vstr* out, const char* stop)
+{
+	const char* start = p;
+	while (p < end && !strchr(stop, *p))
+		++p;
+	out->data = start;
+	out->len = (size_t)(p - start);
+	return p;
+}
+
 int sip_header_via(const char* s, const char* end, struct sip_via_t* via)
 {
-	int i, j, k, r;
+	int i, r;
 	const char* p;
 	const struct sip_param_t* param;
+	if (!via)
+		return -EINVAL;
 	memset(via, 0, sizeof(*via));
 	via->rport = -1;
-	sip_params_init(&via->params);
 
-	// SIP/2.0/UDP erlang.bell-telephone.com:5060;branch=z9hG4bK87asdks7
-	if (!s || s >= end || 0 > sscanf(s, " %n%*[^/ \t]%n / %n%*[^/ \t]%n / %n%*[^/ \t]%n %n%*[^; \t\r\n]%n ", &i, (int*)&via->protocol.len, &j, (int*)&via->version.len, &k, (int*)&via->transport.len, &r, (int*)&via->host.len)
-		|| 0 == via->host.len || s + via->host.len > end)
+	if (!s || s >= end)
 		return -EINVAL;
 
-	// protocol-name
-	via->protocol.data = s + i;
-	via->protocol.len -= i;
+	// SIP/2.0/UDP erlang.bell-telephone.com:5060;branch=z9hG4bK87asdks7
+	p = sip_via_skip_ws(s, end);
+	p = sip_via_scan_token(p, end, &via->protocol, "/,; \t\r\n");
+	if (0 == via->protocol.len)
+		return -EINVAL;
 
-	// protocol-version
-	via->version.data = s + j;
-	via->version.len -= j;
-	
-	// transport
-	via->transport.data = s + k;
-	via->transport.len -= k;
+	p = sip_via_skip_ws(p, end);
+	if (p >= end || '/' != *p)
+		return -EINVAL;
+	p = sip_via_skip_ws(p + 1, end);
+	p = sip_via_scan_token(p, end, &via->version, "/,; \t\r\n");
+	if (0 == via->version.len)
+		return -EINVAL;
 
-	// sent-by
-	via->host.data = s + r;
-	via->host.len -= r;
+	p = sip_via_skip_ws(p, end);
+	if (p >= end || '/' != *p)
+		return -EINVAL;
+	p = sip_via_skip_ws(p + 1, end);
+	p = sip_via_scan_token(p, end, &via->transport, "/,; \t\r\n");
+	if (0 == via->transport.len)
+		return -EINVAL;
 
-	// via-params
-	p = strchr(via->host.data + via->host.len, ';');
-	if (!p || p > end)
-		p = end;
+	if (p >= end || (*p != ' ' && *p != '\t' && *p != '\r' && *p != '\n'))
+		return -EINVAL;
+	p = sip_via_skip_ws(p, end);
+	p = sip_via_scan_token(p, end, &via->host, ";, \t\r\n");
+	if (0 == via->host.len)
+		return -EINVAL;
 
+	p = sip_via_skip_ws(p, end);
+	if (p < end && ';' != *p)
+		return -EINVAL;
+
+	sip_params_init(&via->params);
 	r = 0;
-	if (p && p < end && ';' == *p)
+	if (p < end && ';' == *p)
 	{
 		r = sip_header_params(';', p + 1, end, &via->params);
+		if (0 != r)
+		{
+			sip_via_free(via);
+			return r;
+		}
 
 		for (i = 0; i < sip_params_count(&via->params); i++)
 		{
@@ -139,15 +173,16 @@ int sip_via_write(const struct sip_via_t* via, char* data, const char* end)
 		return -1;
 
 	p = data;
-	if (p == end) return 0;
-	n = snprintf(p, end - p, "%.*s/%.*s/%.*s %.*s", (int)via->protocol.len, via->protocol.data, (int)via->version.len, via->version.data, (int)via->transport.len, via->transport.data, (int)via->host.len, via->host.data);
+	if (!data || p >= end) return 0;
+	n = snprintf(p, (size_t)(end - p), "%.*s/%.*s/%.*s %.*s", (int)via->protocol.len, via->protocol.data, (int)via->version.len, via->version.data, (int)via->transport.len, via->transport.data, (int)via->host.len, via->host.data);
 	if (n < 0) return n;
 	if (n >= end - p) return (int)(end - data);
 	p += n;
 
 	if (sip_params_count(&via->params) > 0)
 	{
-		if (p < end) *p++ = ';';
+		if (p >= end) return (int)(end - data);
+		*p++ = ';';
 		n = sip_params_write(&via->params, p, end, ';');
 		if (n < 0) return n;
 		p += n;

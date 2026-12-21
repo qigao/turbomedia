@@ -72,8 +72,11 @@ struct sip_uac_transaction_t* sip_uac_subscribe(struct sip_agent_t* sip, const c
 	struct sip_message_t* req;
 	struct sip_uac_transaction_t* t;
 
+	if (!sip)
+		return NULL;
+
 	req = sip_message_create(SIP_MESSAGE_REQUEST);
-	if (0 != sip_message_init(req, SIP_METHOD_SUBSCRIBE, to, from, to)
+	if (!req || 0 != sip_message_init(req, SIP_METHOD_SUBSCRIBE, to, from, to)
 		|| 0 != sip_message_add_header(req, SIP_HEADER_EVENT, event)
 		|| 0 != sip_message_add_header_int(req, "Expires", expires))
 	{
@@ -82,6 +85,11 @@ struct sip_uac_transaction_t* sip_uac_subscribe(struct sip_agent_t* sip, const c
 	}
 
 	t = sip_uac_transaction_create(sip, req);
+	if (!t)
+	{
+		sip_message_destroy(req);
+		return NULL;
+	}
 	t->onsubscribe = onsubscribe;
 	t->param = param;
 	return t;
@@ -90,23 +98,34 @@ struct sip_uac_transaction_t* sip_uac_subscribe(struct sip_agent_t* sip, const c
 struct sip_uac_transaction_t* sip_uac_resubscribe(struct sip_agent_t* sip, struct sip_subscribe_t* subscribe, int expires, sip_uac_onsubscribe onsubscribe, void* param)
 {
 	char event[128];
+	int event_len;
 	struct sip_message_t* req;
 	struct sip_uac_transaction_t* t;
 
-	if (!sip || !subscribe || !subscribe->dialog || sip_event_write(&subscribe->event, event, event+sizeof(event)) <= 0)
+	if (!sip || !subscribe || !subscribe->dialog)
+		return NULL;
+	event_len = sip_event_write(&subscribe->event, event, event + sizeof(event));
+	if (event_len <= 0 || (size_t)event_len >= sizeof(event))
 		return NULL;
 
 	++subscribe->dialog->local.id;
 	req = sip_message_create(SIP_MESSAGE_REQUEST);
-	if (0 != sip_message_init2(req, SIP_METHOD_SUBSCRIBE, subscribe->dialog)
+	if (!req || 0 != sip_message_init2(req, SIP_METHOD_SUBSCRIBE, subscribe->dialog)
 		|| 0 != sip_message_add_header(req, SIP_HEADER_EVENT, event)
 		|| 0 != sip_message_add_header_int(req, "Expires", expires))
 	{
+		--subscribe->dialog->local.id;
 		sip_message_destroy(req);
 		return NULL;
 	}
 
 	t = sip_uac_transaction_create(sip, req);
+	if (!t)
+	{
+		--subscribe->dialog->local.id;
+		sip_message_destroy(req);
+		return NULL;
+	}
 	t->onsubscribe = onsubscribe;
 	t->param = param;
 	return t;
@@ -115,15 +134,19 @@ struct sip_uac_transaction_t* sip_uac_resubscribe(struct sip_agent_t* sip, struc
 struct sip_uac_transaction_t* sip_uac_notify(struct sip_agent_t* sip, struct sip_subscribe_t* subscribe, const char* state, sip_uac_onreply onnotify, void* param)
 {
 	char event[128];
+	int event_len;
 	struct sip_message_t* req;
 	struct sip_uac_transaction_t* t;
 
-	if (!subscribe || !subscribe->dialog || sip_event_write(&subscribe->event, event, event + sizeof(event)) <= 0)
+	if (!sip || !subscribe || !subscribe->dialog)
+		return NULL;
+	event_len = sip_event_write(&subscribe->event, event, event + sizeof(event));
+	if (event_len <= 0 || (size_t)event_len >= sizeof(event))
 		return NULL;
 
 	++subscribe->dialog->local.id;
 	req = sip_message_create(SIP_MESSAGE_REQUEST);
-	if(0 != sip_message_init2(req, SIP_METHOD_NOTIFY, subscribe->dialog)
+	if (!req || 0 != sip_message_init2(req, SIP_METHOD_NOTIFY, subscribe->dialog)
 		|| 0 != sip_message_add_header(req, SIP_HEADER_EVENT, event)
 		|| 0 != sip_message_add_header(req, SIP_HEADER_SUBSCRIBE_STATE, state))
 	{
@@ -134,6 +157,12 @@ struct sip_uac_transaction_t* sip_uac_notify(struct sip_agent_t* sip, struct sip
 
 	// NOTICE: ignore notify before subscribe created
 	t = sip_uac_transaction_create(sip, req);
+	if (!t)
+	{
+		--subscribe->dialog->local.id;
+		sip_message_destroy(req);
+		return NULL;
+	}
 	t->onreply = onnotify;
 	t->param = param;
 	return t;
@@ -144,8 +173,11 @@ struct sip_uac_transaction_t* sip_uac_publish(struct sip_agent_t* sip, const cha
 	struct sip_message_t* req;
 	struct sip_uac_transaction_t* t;
 
+	if (!sip)
+		return NULL;
+
 	req = sip_message_create(SIP_MESSAGE_REQUEST);
-	if (0 != sip_message_init(req, SIP_METHOD_PUBLISH, to, from, to)
+	if (!req || 0 != sip_message_init(req, SIP_METHOD_PUBLISH, to, from, to)
 		|| 0 != sip_message_add_header(req, SIP_HEADER_EVENT, event))
 	{
 		sip_message_destroy(req);
@@ -153,6 +185,11 @@ struct sip_uac_transaction_t* sip_uac_publish(struct sip_agent_t* sip, const cha
 	}
 
 	t = sip_uac_transaction_create(sip, req);
+	if (!t)
+	{
+		sip_message_destroy(req);
+		return NULL;
+	}
 	t->onreply = onreply;
 	t->param = param;
 	return t;

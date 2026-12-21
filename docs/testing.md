@@ -24,15 +24,15 @@ KeyUsage、serverAuth 与仅含 localhost 的 SAN，有效期为 2026-03-01 至
 在仓库根目录执行：
 
 ```powershell
-slate build --preset tests
-slate test --preset tests
+slate build --preset release --tests
+slate test --preset release
 ```
 
-IVR 协议专项可用 `slate test --preset tests --filter test_ivr_`，
+IVR 协议专项可用 `slate test --preset release --filter test_ivr_`，
 覆盖新 envelope/二进制字节、旧主版本拒绝和 generated/dynamic 互通。
 Iris/ORM 模块及对应 PostgreSQL live gate 已随主线退役，不属于当前测试图。
 
-在 Linux 上，`asan-ubsan` 和 `tsan` preset 分别启用地址/未定义行为和线程检查。要验证 Salts 私有 C11 SCTP 原型，将 `SALTS_SCTP_SOURCE_DIR` 指向含 `src/`、`include/` 和 `tests/assoc_data_test.c` 的 SCTP 源码目录，再运行 `slate test --preset sctp --filter c11_sctp`。Linux 专项检测使用 `sctp-tsan`。
+在 Linux 上，`asan-ubsan` 和 `tsan` preset 分别启用地址/未定义行为和线程检查。要验证 Salts 私有 C11 SCTP 原型，将 `SALTS_SCTP_SOURCE_DIR` 指向含 `src/`、`include/` 和 `tests/assoc_data_test.c` 的 SCTP 源码目录，再运行 `slate test --preset sctp --filter c11_sctp`。
 
 ## 测试文件概览
 
@@ -41,8 +41,9 @@ Iris/ORM 模块及对应 PostgreSQL live gate 已随主线退役，不属于当�
 | 路径 | 覆盖范围 |
 |------|---------|
 | `sip/tests/`、`sip/sdp/tests/` | SIP 客户端、RTP/RTCP 通话链路、SDP |
-| `media/tests/`、`media/<模块>/tests/` | 采集、编解码、播放、容器、服务运行时，以及跨媒体模块集成和基准 |
-| `media/mobile/android/tests/` | Android 采集、移动优化和屏幕采集夹具 |
+| `media/tests/`、`media/<模块>/tests/` | 编解码、播放器、容器、服务运行时，以及跨模块集成和基准 |
+| `device_io/capture_playback/tests/` | 设备采集、PCM 播放和设备生命周期 |
+| `device_io/mobile/android/tests/` | Android 采集、移动优化和屏幕采集夹具 |
 | `streaming/{rtsp,streamer,pipeline}/tests/` | RTSP、HLS、DASH、HTTP-FLV、RTMP 和流媒体管线 |
 | `webrtc/tests/` | WebRTC、RTC 客户端与音视频适配 |
 | `streaming/transport/tests/` | HTTP 传输和 URL |
@@ -53,7 +54,7 @@ Iris/ORM 模块及对应 PostgreSQL live gate 已随主线退役，不属于当�
 |---------|---------|---------|------|
 | `test_codec.c` | 单元测试 | 编解码器 | 音频/视频编解码器注册、配置、编解码操作、生命周期管理 |
 | `test_capture.c` | BDD测试 | 捕获设备 | 音频/视频/屏幕捕获设备枚举、配置、回调、生命周期 |
-| `test_player_audio.c` | 集成测试 | 音频播放 | 播放完成、主动停止和 Salts 播放配置校验 |
+| `test_player_audio.c` | 集成测试 | 音频播放 | 播放完成、主动停止和 PCM 播放配置校验 |
 | `test_rtsp.c` | 集成测试 | RTSP协议 | RTSP 服务器/客户端功能（需 RTSP 模块） |
 | `test_rtsp_lib.c` | 单元测试 | RTSP库 | RTSP 消息解析、SDP 处理（需 RTSP 模块） |
 
@@ -77,14 +78,14 @@ Iris/ORM 模块及对应 PostgreSQL live gate 已随主线退役，不属于当�
 在仓库根目录执行：
 
 ```powershell
-slate build --preset tests
+slate build --preset release --tests
 ```
 
 ### 运行测试
 
 ```powershell
-slate test --preset tests
-slate test --preset tests --filter turbo_media_test_transport_http
+slate test --preset release
+slate test --preset release --filter turbo_media_test_transport_http
 ```
 
 平台构建和测试矩阵见 [Platform Build](../.github/workflows/platform-build.yml)。
@@ -94,7 +95,7 @@ slate test --preset tests --filter turbo_media_test_transport_http
 1. 在所属模块的 `tests/` 创建 `test_<name>.c`。
 2. 在模块的 `module.json` 中沿用现有注册方式，列出源码和所需的库。
 3. 若需要共用的媒体测试辅助函数，链接 `turbo_media_test_helpers` 并包含 `helpers.h`。
-4. 重新配置和构建后，通过 `slate test --preset tests --filter <测试名>` 运行。
+4. 重新配置和构建后，通过 `slate test --preset release --filter <测试名>` 运行。
 
 ```c
 #include "helpers.h"
@@ -426,10 +427,10 @@ it("操作应在合理时间内完成") {
 set -e
 
 echo "构建测试..."
-slate build --preset tests
+slate build --preset release --tests
 
 echo "运行测试..."
-slate test --preset tests
+slate test --preset release
 
 echo "所有测试通过！"
 ```
@@ -442,7 +443,7 @@ CI 的平台、依赖恢复步骤、测试命令和 JUnit 输出见 [Platform Bu
 
 1. **查看详细输出**：
    ```bash
-   slate test --preset tests --filter turbo_media_test_codec
+   slate test --preset release --filter turbo_media_test_codec
    ```
 
 2. **直接运行测试可执行文件**：

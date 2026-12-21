@@ -3,12 +3,12 @@ name: Native RTSP real kernel completion and cancellation
 'on':
   pull_request:
     paths:
+      - ".github/actions/checkout-orbit/**"
       - "slates/qualification/**"
       - "ci/sdk-lock.json"
       - ".github/actions/restore-native-sdks/**"
       - "third_party/*.json"
       - "**/module.json"
-      - "streamgraph/tests/installed_salts/*.json"
       - "streaming/rtsp/tests/*.json"
       - "streaming/rtsp/library.json"
       - "media/runtime/library.json"
@@ -31,12 +31,12 @@ name: Native RTSP real kernel completion and cancellation
   push:
     branches: [master]
     paths:
+      - ".github/actions/checkout-orbit/**"
       - "slates/qualification/**"
       - "ci/sdk-lock.json"
       - ".github/actions/restore-native-sdks/**"
       - "third_party/*.json"
       - "**/module.json"
-      - "streamgraph/tests/installed_salts/*.json"
       - "streaming/rtsp/tests/*.json"
       - "streaming/rtsp/library.json"
       - "media/runtime/library.json"
@@ -87,6 +87,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: ./.github/actions/checkout-orbit
+        with:
+          token: ${{ secrets.ORBIT_READ_TOKEN || github.token }}
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: qigao/salts-base

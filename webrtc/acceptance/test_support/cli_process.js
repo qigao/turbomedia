@@ -11,6 +11,21 @@ function trace(value) {
   if (tracePath) fs.appendFileSync(tracePath, value + '\n', 'utf8');
 }
 
+function dispatchSignal(signal) {
+  trace(JSON.stringify({
+    event: 'signal_dispatch', mode, signal,
+    sigint_handlers: process.listenerCount('SIGINT'),
+    sigterm_handlers: process.listenerCount('SIGTERM'),
+  }));
+  // Windows process.kill terminates the fixture before Node can run a handler.
+  // Exercise the registered CLI listeners there and retain OS delivery on POSIX.
+  if (process.platform === 'win32') {
+    if (!process.emit(signal, signal)) throw new Error('Missing CLI signal handler');
+  } else {
+    process.kill(process.pid, signal);
+  }
+}
+
 async function executeRun(options) {
   trace(JSON.stringify({
     event: 'started',
@@ -24,20 +39,9 @@ async function executeRun(options) {
   }
 
   if (mode === 'signal' || mode === 'double_signal') {
-    // A pending Promise alone does not keep Node's event loop alive. Real
-    // acceptance runs own HTTP/Grid/process timers, so this interval models an
-    // active run and lets the OS signal callback be delivered deterministically.
+    // Keep the run alive while waiting for signal delivery and drain.
     const keepAlive = setInterval(() => {}, 1_000);
-    setTimeout(() => {
-      trace(JSON.stringify({
-        event: 'signal_dispatch',
-        mode,
-        signal: mode === 'signal' ? 'SIGTERM' : 'SIGINT',
-        sigint_handlers: process.listenerCount('SIGINT'),
-        sigterm_handlers: process.listenerCount('SIGTERM'),
-      }));
-      process.kill(process.pid, mode === 'signal' ? 'SIGTERM' : 'SIGINT');
-    }, 25);
+    setTimeout(() => dispatchSignal(mode === 'signal' ? 'SIGTERM' : 'SIGINT'), 25);
     return new Promise((resolve) => {
       const onAbort = () => {
         trace(JSON.stringify({ event: 'drain' }));
@@ -47,13 +51,7 @@ async function executeRun(options) {
             resolve({ outcome: 'ERROR', run_id: 'run-signal' });
           }, 20);
         } else {
-          setTimeout(() => {
-            trace(JSON.stringify({ event: 'signal_dispatch', mode, signal: 'SIGTERM' }));
-            // Keep the fixture active until the second-signal CLI handler calls
-            // process.exit(ERROR); otherwise Node may naturally exit before the
-            // queued OS signal callback is delivered.
-            process.kill(process.pid, 'SIGTERM');
-          }, 25);
+          setTimeout(() => dispatchSignal('SIGTERM'), 25);
         }
       };
       if (options.signal.aborted) onAbort();

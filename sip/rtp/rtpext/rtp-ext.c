@@ -77,10 +77,12 @@ const struct rtp_ext_uri_t* rtp_ext_list()
 
 const struct rtp_ext_uri_t* rtp_ext_find_uri(const char* uri)
 {
-	int i;
+	size_t i;
+	if (!uri)
+		return NULL;
 	for (i = 0; i < sizeof(sc_rtpexts) / sizeof(sc_rtpexts[0]); i++)
 	{
-		if (0 == strcmp(sc_rtpexts[i].uri, uri))
+		if (sc_rtpexts[i].uri && 0 == strcmp(sc_rtpexts[i].uri, uri))
 			return &sc_rtpexts[i];
 	}
 	return NULL;
@@ -92,18 +94,24 @@ static int rtp_ext_read_one_byte(const uint8_t* data, int bytes, struct rtp_ext_
 	uint8_t id;
 	uint8_t len;
 
+	if (bytes < 0 || bytes > 0xFFFF)
+		return -1;
+
 	for (off = 0; off < bytes; off += len + 1)
 	{
 		id = data[off] >> 4;
 		len = (data[off] & 0x0f) + 1;
 
-		if (bytes > 0xFFFF || off + len > bytes || (RTP_HDREXT_PADDING == id && 1 != len))
-			return -1; // invalid
-
 		if (RTP_HDREXT_PADDING == data[off])
+		{
+			len = 0;
 			continue;
+		}
 		else if (id == RTP_HDREXT_ONE_BYTE_RESERVED)
-			break; // one-byte header extension reserver id
+			break; // one-byte header extension reserved id
+
+		if (RTP_HDREXT_PADDING == id || off + 1 + len > bytes)
+			return -1; // invalid
 
 		exts[id].id = id;
 		exts[id].len = len;
@@ -116,27 +124,28 @@ static int rtp_ext_read_one_byte(const uint8_t* data, int bytes, struct rtp_ext_
 static int rtp_ext_write_one_byte(const uint8_t* extension, const struct rtp_ext_data_t* exts, int count, uint8_t* data, int bytes)
 {
 	int i, off;
-	for (i = off = 0; i < count && off < bytes; off += exts[i++].len)
+	for (i = off = 0; i < count && off < bytes; i++)
 	{
 		if (RTP_HDREXT_PADDING == exts[i].id)
 		{
-			assert(exts[i].len == 0);
+			if (exts[i].len != 0)
+				return -EINVAL;
 			continue;
 		}
 
-		// 15: one-byte header extension reserver id
+		// 15: one-byte header extension reserved id
 		if (exts[i].id >= RTP_HDREXT_ONE_BYTE_RESERVED 
-			|| exts[i].len < 1 || exts[i].len > 16 || (int)exts[i].len + off >= bytes)
+			|| exts[i].len < 1 || exts[i].len > 16 || off + 1 + (int)exts[i].len > bytes)
 		{
-			assert(0);
 			return -EINVAL;
 		}
 
 		data[off] = ((uint8_t)exts[i].id << 4) | ((uint8_t)exts[i].len - 1);
 		memcpy(data + off + 1, extension + exts[i].off, exts[i].len);
+		off += (int)exts[i].len + 1;
 	}
 
-	if (i < count || ( (off % 4 != 0) && (off + 3)/4*4 >= bytes) )
+	if (i < count || ( (off % 4 != 0) && (off + 3)/4*4 > bytes) )
 		return -E2BIG;
 
 	while(off % 4 != 0)

@@ -1,11 +1,9 @@
 'use strict';
 
 const fs = require('node:fs');
-const path = require('node:path');
-const { LIMITS, createContractValidator, validateContract } = require('./contracts');
+const { LIMITS, validateContract } = require('./contracts');
 const { canonicalStringify, hashCanonical } = require('./canonical_json');
 
-const SCHEMA_DIRECTORY = path.join(__dirname, '..', 'schemas');
 const runtimeOverrideNames = new Set(['outputDirectory', 'runLabel']);
 
 function loadManifest(filePath, runtimeOverrides = {}) {
@@ -20,8 +18,7 @@ function loadManifest(filePath, runtimeOverrides = {}) {
     throw new Error(`unable to load manifest ${filePath}: ${error.message}`, { cause: error });
   }
 
-  const validator = createContractValidator(SCHEMA_DIRECTORY);
-  const validation = validateContract(validator, 'manifest', parsed);
+  const validation = validateContract(require('./bundled_contracts'), 'manifest', parsed);
   if (!validation.valid) {
     const details = validation.errors.map((error) => `${error.instancePath || '/'} ${error.message}`).join('; ');
     throw new Error(`manifest validation failed: ${details}`);

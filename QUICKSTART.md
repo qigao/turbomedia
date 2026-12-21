@@ -22,7 +22,7 @@ TurboMedia 是一个模块化的多媒体处理框架，提供：
 slate doctor --preset release
 slate build --preset release
 slate run --preset release --target codec_g711_smoke
-slate test --preset tests
+slate test --preset release
 ```
 
 ## 基础用法

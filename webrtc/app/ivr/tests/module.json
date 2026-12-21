@@ -1,0 +1,77 @@
+{
+  "targets": {
+    "test_ivr_control_ws": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_ivr_control_ws.c",
+          "../src/ivr_control_ws.c",
+          "../src/ivr_certificate_identity.c",
+          "../src/ivr_thread.c"
+        ]
+      },
+      "private": {
+        "defines": {
+          "IVR_TEST_CERT_DIR": "\"$root/webrtc/tests/fixtures/tls\""
+        },
+        "deps": ["chttp_server", "cmeta_cmeta", "chttp_client", "chttp_app", "cnet", "salts", "tinytest", "platform_threads"],
+        "includeDirs": ["../src", "../include"]
+      },
+      "test": {},
+      "when": {"os": ["windows", "linux"]},
+      "variants": [{"when": {"os": "windows"}, "private": {"libs": ["ws2_32"]}}]
+    },
+    "test_ivr_media_supervisor": {
+      "kind": "executable",
+      "sources": {"files": ["test_ivr_media_supervisor.c"]},
+      "private": {
+        "deps": ["turbo_media_ivr_rtc", "turbo_media_ivr", "turbo_media_rtc", "turbo_media_rtp", "tinytest"],
+        "includeDirs": [
+          "../src",
+          "../include",
+          "../../../tests",
+          "../../../../media/codec/include",
+          "$builddir/webrtc/app/ivr/generated"
+        ]
+      },
+      "test": {},
+      "when": {"os": ["windows", "linux"]},
+      "variants": [{"when": {"os": "windows"}, "private": {"libs": ["ws2_32"]}}]
+    }
+  },
+  "forEach": [
+    {
+      "files": [
+        "test_ivr_acl.c",
+        "test_ivr_certificate_identity.c",
+        "test_ivr_control_gateway.c",
+        "test_ivr_dtmf_rtp.c",
+        "test_ivr_frame.c",
+        "test_ivr_media_reconnect.c",
+        "test_ivr_protocol.c",
+        "test_ivr_room_bridge.c",
+        "test_ivr_room_bridge_dedup.c",
+        "test_ivr_schema.c",
+        "test_ivr_schema_typed.c",
+        "test_ivr_worker.c"
+      ],
+      "target": {
+        "kind": "executable",
+        "private": {
+          "defines": {"IVR_TEST_SCHEMA_PATH": "\"$root/webrtc/app/ivr/schema/turbomedia_ivr_v2.schema\""},
+          "deps": ["turbo_media_ivr", "tinytest"],
+          "includeDirs": [
+            "../src",
+            "../include",
+            "../../../tests",
+            "../../../../media/codec/include",
+            "$builddir/webrtc/app/ivr/generated"
+          ]
+        },
+        "test": {},
+        "when": {"os": ["windows", "linux"]},
+        "variants": [{"when": {"os": "windows"}, "private": {"libs": ["ws2_32"]}}]
+      }
+    }
+  ]
+}

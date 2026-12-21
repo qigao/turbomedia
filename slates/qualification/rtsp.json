@@ -1,7 +1,6 @@
 {
   "include": [
     "../../third_party/foundation.json",
-    "../../streamgraph/module.json",
     "../../third_party/cnet.json",
     "../../third_party/services.json",
     "../../sip/rtp/module.json",

@@ -1,0 +1,23 @@
+{
+  "targets": {
+    "turbo_media_test_gb28181_preview": {
+      "kind": "executable",
+      "sources": {"files": ["test_preview_media.c"]},
+      "private": {"deps": ["tinytest", "turbo_media_gb28181_udp", "turbo_media_rtp", "vcpkg_ffmpeg"]},
+      "test": {"timeout": 10},
+      "variants": [{
+        "when": {"os": ["windows", "linux"]},
+        "private": {
+          "deps": ["turbo_media_gb28181_runtime"],
+          "defines": {"TURBO_MEDIA_GB_RUNTIME_TEST": null}
+        }
+      }]
+    },
+    "turbo_media_test_gb28181": {
+      "kind": "executable",
+      "sources": {"files": ["test_gb28181.c"]},
+      "private": {"deps": ["tinytest", "turbo_media_gb28181_udp", "salts_crypto"]},
+      "test": {"timeout": 10}
+    }
+  }
+}

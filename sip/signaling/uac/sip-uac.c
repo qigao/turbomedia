@@ -217,8 +217,8 @@ int sip_uac_input(struct sip_agent_t* sip, struct sip_message_t* reply)
 int sip_uac_send(struct sip_uac_transaction_t* t, const void* sdp, int bytes, struct sip_transport_t* transport, void* param)
 {
 	int r;
-	char via[1024];
-	char contact[1024];
+	char via[1024] = {0};
+	char contact[1024] = {0};
 	
 	if (!t || !transport || !transport->via || !transport->send || bytes < 0 || (bytes > 0 && !sdp))
 		return -EINVAL;
@@ -247,7 +247,7 @@ int sip_uac_send(struct sip_uac_transaction_t* t, const void* sdp, int bytes, st
 	}
 	
 	// Contact: <sip:bob@192.0.2.4>
-	if (0 == sip_contacts_count(&t->req->contacts) && 
+	if (0 == sip_contacts_count(&t->req->contacts) && contact[0] != '\0' &&
 		(sip_message_isinvite(t->req) || sip_message_isregister(t->req) || sip_message_isrefer(t->req) || sip_message_issubscribe(t->req)))
 	{
 		// 12.1.2 UAC Behavior (p71)
@@ -282,7 +282,7 @@ int sip_uac_send(struct sip_uac_transaction_t* t, const void* sdp, int bytes, st
 	// message
 	t->req->payload = sdp;
 	t->req->size = bytes;
-	t->size = sip_message_write(t->req, t->data, sizeof(t->data));
+	t->size = sip_message_write_policy(t->req, t->data, sizeof(t->data), t->named_register);
 	if (t->size < 0 || (size_t)t->size >= sizeof(t->data))
 		return -E2BIG; // payload too long
 
@@ -311,9 +311,9 @@ int sip_uac_transaction_via(struct sip_uac_transaction_t* t, const char* next_ho
 {
 	int r;
 	uint64_t branch_id;
-	char dns[128];
-	char local[128];
-	char protocol[16];
+	char dns[128] = {0};
+	char local[128] = {0};
+	char protocol[16] = {0};
 	vstr user;
 	const struct sip_uri_t* uri = sip_message_get_next_hop(t->req);
 
@@ -323,10 +323,12 @@ int sip_uac_transaction_via(struct sip_uac_transaction_t* t, const char* next_ho
 	// to INVITE MUST be sent to the same host.
 	// Furthermore, a CANCEL for a particular SIP request MUST be sent to the same 
 	// SIP server that the SIP request was delivered to.
-	protocol[0] = local[0] = dns[0] = 0;
 	r = t->transport.via(t->transportptr, next_hop, protocol, local, dns);
 	if (0 != r)
 		return r;
+	protocol[sizeof(protocol) - 1] = '\0';
+	local[sizeof(local) - 1] = '\0';
+	dns[sizeof(dns) - 1] = '\0';
 
 	if (NULL == strchr(dns, '.'))
 		snprintf(dns, sizeof(dns), "%s", local); // don't have valid dns
@@ -336,9 +338,11 @@ int sip_uac_transaction_via(struct sip_uac_transaction_t* t, const char* next_ho
 	// Via: SIP/2.0/UDP first.example.com:4000;ttl=16;maddr=224.2.0.1;branch=z9hG4bKa7c6a8dlze.1
 	if (0 != sip_random_u64(&branch_id))
 		return -1;
+	const int observe_source = sip_message_isregister(t->req) &&
+		vstr_ieq(vstr_from_cstr(protocol), vstr_from_cstr("TLS"));
 	r = snprintf(via, nvia, "SIP/2.0/%s %s;branch=%s%016llx%s", protocol, dns,
 		SIP_BRANCH_PREFIX, (unsigned long long)branch_id,
-		sip_transport_isreliable2(protocol)?"":";rport");
+		!sip_transport_isreliable2(protocol) || observe_source ? ";rport" : "");
 	if (r < 0 || r >= nvia)
 		return -1; // ENOMEM
 
@@ -346,10 +350,19 @@ int sip_uac_transaction_via(struct sip_uac_transaction_t* t, const char* next_ho
 	// usually composed of a username at a fully qualified domain name(FQDN)
 	// If the Request-URI or top Route header field value contains a SIPS
 	// URI, the Contact header field MUST contain a SIPS URI as well.
+	if (contact && ncontact > 0)
+		contact[0] = '\0';
+	const char* scheme = (uri && uri->scheme.len > 0) ? uri->scheme.data : "sip";
+	int scheme_len = (uri && uri->scheme.len > 0) ? (int)uri->scheme.len : 3;
 	if (0 == sip_uri_username(&t->req->from.uri, &user))
 	{
-		assert(user.len > 0);
-		r = snprintf(contact, ncontact, "<%.*s:%.*s@%s>", (uri && uri->scheme.len > 0) ? (int)uri->scheme.len : 3, (uri && uri->scheme.len > 0) ? uri->scheme.data : "sip", (int)user.len, user.data, local);
+		r = snprintf(contact, ncontact, "<%.*s:%.*s@%s>", scheme_len, scheme, (int)user.len, user.data, local);
+		if (r < 0 || r >= ncontact)
+			return -1; // ENOMEM
+	}
+	else if (local[0] != '\0')
+	{
+		r = snprintf(contact, ncontact, "<%.*s:%s>", scheme_len, scheme, local);
 		if (r < 0 || r >= ncontact)
 			return -1; // ENOMEM
 	}

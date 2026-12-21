@@ -8,24 +8,17 @@ void rtcp_bye_unpack(struct rtp_context *ctx, const rtcp_header_t *header, const
 	uint32_t i;
 	struct rtcp_msg_t msg;
 
-	assert(bytes >= header->rc * 4);
-	if(header->rc < 1 || header->rc * 4 > bytes)
+	if (header->rc < 1 || (size_t)header->rc * 4 > bytes)
 		return; // A count value of zero is valid, but useless (p43)
 
-	msg.ssrc = nbo_r32(ptr);
 	msg.type = RTCP_BYE;
-
-	rtp_member_list_delete(ctx->members, msg.ssrc);
-	rtp_member_list_delete(ctx->senders, msg.ssrc);
-
-	if(bytes > header->rc * 4 + 1)
+	if (bytes > (size_t)header->rc * 4 + 1)
 	{
 		msg.u.bye.bytes = ptr[header->rc * 4];
 		msg.u.bye.reason = ptr + header->rc * 4 + 1;
 
-		if (1 + msg.u.bye.bytes + header->rc * 4 > bytes)
+		if (1 + (size_t)msg.u.bye.bytes + (size_t)header->rc * 4 > bytes)
 		{
-			assert(0);
 			msg.u.bye.bytes = 0;
 			msg.u.bye.reason = NULL;
 		}
@@ -36,12 +29,9 @@ void rtcp_bye_unpack(struct rtp_context *ctx, const rtcp_header_t *header, const
 		msg.u.bye.reason = NULL;
 	}
 
-	ctx->handler.on_rtcp(ctx->cbparam, &msg);
-
-	// other SSRC/CSRC
 	for (i = 0; i < header->rc /*source count*/; i++)
 	{
-		msg.ssrc = nbo_r32(ptr + 4 + i * 4);
+		msg.ssrc = nbo_r32(ptr + i * 4);
 		rtp_member_list_delete(ctx->members, msg.ssrc);
 		rtp_member_list_delete(ctx->senders, msg.ssrc);
 		ctx->handler.on_rtcp(ctx->cbparam, &msg);

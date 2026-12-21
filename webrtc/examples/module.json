@@ -31,8 +31,6 @@
           "../include",
           "../../sip/sdp/include",
           "../../sip/rtp/include",
-          "../../media/speech/include",
-          "../../media/recognition/include",
           "../../media/containers/demuxer/include",
           "../../media/containers/muxer/include",
           "../../media/runtime/include"
@@ -63,10 +61,10 @@
       "when": {"os": ["windows", "linux"]},
       "kind": "executable",
       "sources": {
-        "files": ["ice_datachannel.c", "../src/stb_sprintf.c"]
+        "files": ["ice_datachannel.c"]
       },
       "private": {
-        "deps": ["vcpkg_stb", "turbo_media_webrtc", "salts", "turbo_media_datachannel"],
+        "deps": ["turbo_media_webrtc", "salts", "turbo_media_datachannel"],
         "includeDirs": [
           "../../media/codec/include",
           "../include",
@@ -92,7 +90,7 @@
         "files": ["rtc_live_audio.c"]
       },
       "private": {
-        "deps": ["turbo_media_rtc_client", "media", "salts"],
+        "deps": ["turbo_media_rtc_client", "turbo_media_capture_playback", "salts"],
         "includeDirs": ["../../media/codec/include", "../include"]
       }
     },

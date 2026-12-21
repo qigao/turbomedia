@@ -1,13 +1,12 @@
 'use strict';
 
-const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { performance } = require('node:perf_hooks');
 const { createHttpClient, httpError, positiveLimit } = require('./http_client');
 const { hashCanonical } = require('./canonical_json');
-const { createContractValidator, validateContract, LIMITS } = require('./contracts');
+const { validateContract, LIMITS } = require('./contracts');
+const validator = require('./bundled_contracts');
 
-const validator = createContractValidator(path.join(__dirname, '..', 'schemas'));
 const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
 const DEFAULT_POLL_INTERVAL_MS = 100;
 const MAX_PARTICIPANTS = 2;

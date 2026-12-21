@@ -127,7 +127,8 @@ static int rtcp_parse(struct rtp_context *ctx, const unsigned char* data, size_t
 	uint32_t rtcphd;
 	rtcp_header_t header;
 
-	assert(bytes >= sizeof(rtcphd));
+	if (bytes < sizeof(rtcphd))
+		return -1;
 	rtcphd = nbo_r32(data);
 
 	header.v = RTCP_V(rtcphd);
@@ -139,10 +140,10 @@ static int rtcp_parse(struct rtp_context *ctx, const unsigned char* data, size_t
 
 	// 1. RTP version field must equal 2 (p69)
 	// 2. The payload type filed of the first RTCP packet in a compound packet must be SR or RR (p69)
-	// 3. padding only valid at the last packet
-	if (n > bytes || 2 != header.v || (header.p && (header.length < 1 || header.length * 4 < data[n - 1])))
+	// 3. padding only valid at the last packet; padding count must be >= 1 and <= length * 4
+	if ((size_t)n > bytes || 2 != header.v ||
+	    (header.p && (header.length < 1 || 0 == data[n - 1] || (uint32_t)header.length * 4 < data[n - 1])))
 	{
-		assert(0);
 		return -1;
 	}
 
@@ -184,7 +185,7 @@ static int rtcp_parse(struct rtp_context *ctx, const unsigned char* data, size_t
 		break;
 
 	default:
-		assert(0);
+		break;
 	}
 
 	return (RTCP_LEN(rtcphd) + 1) * 4;
@@ -195,17 +196,20 @@ int rtcp_input_rtcp(struct rtp_context *ctx, const void* data, int bytes)
 	int r;
 	const unsigned char* p;
 
+	if (!data || bytes < 4)
+		return -1;
+
 	// RFC3550 6.1 RTCP Packet Format
 	// 1. The first RTCP packet in the compound packet must always be a report packet to facilitate header validation
 	// 2. An SDES packet containing a CNAME item must be included in each compound RTCP packet
 	// 3. BYE should be the last packet sent with a given SSRC/CSRC.
 	p = (const unsigned char*)data;
-	while(bytes > 4)
+	while (bytes >= 4)
 	{
 		// compound RTCP packet
-		r = rtcp_parse(ctx, p, bytes);
-		if(r <= 0)
-			break;
+		r = rtcp_parse(ctx, p, (size_t)bytes);
+		if (r <= 0)
+			return -1;
 
 		// RFC3550 6.3.3 Receiving an RTP or Non-BYE RTCP Packet (p26)
 		ctx->avg_rtcp_size = (int)(ctx->avg_rtcp_size*1.0/16 + r * 15.0/16);
@@ -213,7 +217,7 @@ int rtcp_input_rtcp(struct rtp_context *ctx, const void* data, int bytes)
 		p += r;
 		bytes -= r;
 	}
-	return 0;
+	return bytes == 0 ? 0 : -1;
 }
 
 int rtcp_input_rtp(struct rtp_context *ctx, const void* data, int bytes)
@@ -222,10 +226,9 @@ int rtcp_input_rtp(struct rtp_context *ctx, const void* data, int bytes)
 	rtp_packet_t pkt;
 	struct rtp_member *sender;
 
-	if(0 != rtp_packet_parse(&pkt, data, bytes))
+	if(0 != rtp_packet_parse(&pkt, data, bytes) || 2 != pkt.header.version)
 		return -1; // packet error
 
-	assert(2 == pkt.header.version);
 	sender = rtp_sender_fetch(ctx, pkt.header.ssrc);
 	if(!sender)
 		return -1; // memory error
@@ -240,10 +243,10 @@ int rtcp_input_rtp(struct rtp_context *ctx, const void* data, int bytes)
 	// the jitter estimate is updated:
 	if(0 != sender->rtp_packets)
 	{
-		int D;
-		D = (int)((unsigned int)((clock - sender->rtp_clock)*ctx->frequence/1000000) - (pkt.header.timestamp - sender->rtp_timestamp));
-		if(D < 0) D = -D;
-		sender->jitter += (D - sender->jitter)/16.0;
+		uint32_t variation = (uint32_t)((clock - sender->rtp_clock)*ctx->frequence/1000000)
+			- (pkt.header.timestamp - sender->rtp_timestamp);
+		uint32_t magnitude = variation > INT32_MAX ? 0u - variation : variation;
+		sender->jitter += (magnitude - sender->jitter)/16.0;
 	}
 	else
 	{

@@ -1,8 +1,8 @@
-# WebRTC DataChannel Module
+# WebRTC Module
 
-WebRTC DataChannel implementation for peer-to-peer communication.
+WebRTC PeerConnection, media, DataChannel, SFU, signaling, SIP gateway, and native meeting implementation.
 
-WebRTC DataChannel 实现，用于点对点通信。
+WebRTC 协议栈实现，涵盖 PeerConnection、音视频媒体、DataChannel、SFU、信令服务、SIP 网关与原生会议客户端。
 
 ## Status
 
@@ -15,7 +15,7 @@ production readiness.
 
 The current tree includes authenticated WHIP/WHEP resource endpoints, real ICE
 restart and consent freshness, externally configured SFU STUN/TURN servers,
-and in-process WSS/HTTPS using CHTTP/CNet and Iris. The SFU accepts short-lived
+and in-process WSS/HTTPS using CHTTP (`chttp_server` / `chttp_app`) and CNet. The SFU accepts short-lived
 HS256 tokens with audience, scope, room/participant binding and one-key
 rotation overlap; static bearer tokens remain an explicit migration mode.
 Room Service validates the same contract on its control/facade routes and
@@ -44,10 +44,64 @@ release gates.
 | [API Reference](./api-en.md) | [API 参考](./api-zh.md) |
 | [Guide](./guide-en.md) | [使用指南](./guide-zh.md) |
 | [Architecture](./arch-en.md) | [架构设计](./arch-zh.md) |
-| - | [独立 IVR Worker 架构](./ivr-worker-architecture-zh.md) |
+| [gUIkits Meeting client](../app/meeting/README.md) | gUIkits 原生 Mesh 会议客户端 |
+| - | [IVR、会议与 RTC 音视频的 XML 工作流架构](./ivr-worker-architecture-zh.md) |
 | - | [IVR 生产化缺口解决方案](./ivr-production-readiness-design-zh.md) |
 | - | [IVR 生产化 TODO Checklist](./ivr-production-readiness-checklist-zh.md) |
 | - | [IVR 容量报告与告警 Runbook](./ivr-capacity-and-operations-zh.md) |
+
+## Build layers
+
+| Layer | Slate manifest | Responsibility |
+| --- | --- | --- |
+| RTC core | [common/module.json](../common/module.json) | PeerConnection, RTP/RTCP and SRTP, with separate DataChannel and ICE owner modules. |
+| RTC client | [client/module.json](../client/module.json) | WHIP publishing, WHEP subscription, capture, playback and the client HTTP transport. |
+| RTC server | [server/module.json](../server/module.json) | WHIP/WHEP sessions with MediaRuntime and the ICE integration API on Windows and Linux. |
+| Applications | [app/module.json](../app/module.json) | Desktop Meeting, RoomService, SFU, signaling, IVR and shared control-plane authorization and quotas. |
+
+The client and server use the shared RTC core. Build or install the client
+with `--target turbo_media_rtc_client` and the server with
+`--target turbo_media_webrtc`. Applications select the libraries they need.
+RoomService links its room-state model directly. SFU links its forwarding and
+recording runtime, and the signaling application links the signaling SDK.
+`app/ivr/` provides reusable IVR targets. `app/ivr_worker/` builds the executable
+that uses those targets, and RoomService uses the IVR control protocol.
+
+The three server executables handle termination signals by setting an exit flag.
+The application thread stops listeners and drains their resources. SFU closes
+WebRTC command admission under the command mutex. Its worker completes all
+admitted commands before destroying the peer sessions and exiting. After an
+explicit restart the worker can accept new commands again.
+
+For each published track, SFU recording selects the first configured simulcast
+layer at start, or the primary SSRC for a single-source track. The same RTP
+source feeds its depacketizer for the whole recording. The recorder extends
+the 32-bit RTP clock across wraps before producing container timestamps.
+The IVR worker reports an unsuccessful exit if media shutdown reports an
+unconfirmed detach from the SFU.
+
+The SIP trunk gateway lives in `app/sip_gateway/` and supports up to four
+concurrent calls on one SIP listener.
+[Gateway usage](../app/sip_gateway/README.md) · [Gateway design](../../docs/design/sip-rtc-gateway.md)
+
+The [DataChannel module](../common/datachannel/module.json) owns DCEP, SCTP and
+DTLS. Before cookie validation, the DataChannel owner can reassemble one DTLS
+ClientHello of up to 4096 bytes on an installed ICE transport. Reassembly
+expires after ten seconds and resets on transport rebind. The Salts DTLS
+provider validates the cookie and certificate fingerprint.
+The [ICE owner module](../common/ice/module.json) is shared by
+PeerConnection and the adapter's ICE integration API. The client keeps its
+HTTP transport in `client/http/`. A WebRTC session copies the backend
+operation table at construction. The backend still owns its peer and settles
+its callbacks before peer destruction returns.
+
+The published `turbo_media_rtc_apps` target retains its static archive for
+existing SDK consumers. In-tree applications and their tests use the narrower
+targets. The full SDK build compiles the room model and SFU sources for both
+the application targets and the compatibility archive so direct archive links
+remain valid. Public header names and installation paths stay stable. Recorder
+headers are installed by the application archive, and HTTP management headers
+are installed by the signaling SDK.
 
 ## Features
 
@@ -55,7 +109,7 @@ release gates.
 - **DataChannel**: P2P data transfer with SCTP
 - **ICE Integration**: Complete NAT traversal with STUN/TURN
 - **DTLS Encryption**: Secure end-to-end encryption
-- **Media Support**: Audio/video with Opus/VP8/VP9
+- **Media Support**: Audio/video with Opus, G.711 (PCMU/PCMA), VP8, VP9, and H.264
 - **SDP Parser**: High-performance re2c-based parser
 - **Signaling Server**: WebSocket-based signaling
 

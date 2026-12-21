@@ -10,7 +10,6 @@ void rtcp_app_unpack(struct rtp_context *ctx, const rtcp_header_t *header, const
 
 	if (bytes < 8) // RTCP header + SSRC + name
 	{
-		assert(0);
 		return;
 	}
 
@@ -31,6 +30,9 @@ void rtcp_app_unpack(struct rtp_context *ctx, const rtcp_header_t *header, const
 int rtcp_app_pack(struct rtp_context *ctx, uint8_t* ptr, int bytes, const char name[4], const void* app, int len)
 {
 	rtcp_header_t header;
+
+	if (len < 0)
+		return -1;
 
 	if(bytes >= 12 + (len+3)/4*4)
 	{

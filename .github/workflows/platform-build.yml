@@ -3,6 +3,8 @@ name: Native platform build
 'on':
   pull_request:
     paths:
+      - ".github/actions/checkout-orbit/**"
+      - ".github/actions/setup-native-deps/**"
       - 'slate.json'
       - 'slates/**'
       - 'third_party/*.json'
@@ -12,8 +14,6 @@ name: Native platform build
       - '**/module.json'
       - 'media/runtime/library.json'
       - 'streaming/rtsp/library.json'
-      - 'streamgraph/tests/installed_salts/*.json'
-      - 'streamgraph/adapters/ffmpeg/*.json'
       - 'webrtc/tests/sctp.json'
       - '.github/actions/restore-native-sdks/**'
       - '.github/actions/setup-native-generators/**'
@@ -46,22 +46,9 @@ name: Native platform build
       - 'sip/sdp/**/*.y'
       - 'streaming/rtsp/parser/**/*.re'
       - 'streaming/rtsp/parser/**/*.y'
-      - 'media/mobile/ios/**/*.m'
-      - 'media/mobile/ios/**/*.mm'
-      - 'streamgraph/src/**/*.[ch]'
-      - 'streamgraph/include/**/*.[ch]'
+      - 'device_io/**'
+      - 'streaming/streamgraph_media/**'
       - 'media/codec/include/turbo_export.h'
-      - 'streamgraph/tests/test_*.c'
-      - 'streamgraph/tests/fixtures/**/*.[ch]'
-      - 'streamgraph/adapters/ffmpeg/src/**/*.[ch]'
-      - 'streamgraph/adapters/ffmpeg/include/**/*.[ch]'
-      - 'streamgraph/tests/installed_salts/real_component_provider.c'
-      - 'streamgraph/tests/installed_salts/provider_contract.h'
-      - 'streamgraph/tests/installed_salts/delayed_component_provider.inc'
-      - 'streamgraph/tests/installed_salts/delayed_flush_gate_test.inc'
-      - 'streamgraph/tests/installed_salts/test_component_plugin.c'
-      - 'streamgraph/tests/installed_salts/test_delayed_component_plugin.c'
-      - 'streamgraph/tests/installed_salts/installed_rtsp_overlap_test.inc'
       - 'streaming/monitor/windows.rc'
       - 'streaming/monitor/windows.manifest'
       - 'streaming/monitor/tests/test_console.py'
@@ -75,6 +62,8 @@ name: Native platform build
   push:
     branches: [master]
     paths:
+      - ".github/actions/checkout-orbit/**"
+      - ".github/actions/setup-native-deps/**"
       - 'slate.json'
       - 'slates/**'
       - 'third_party/*.json'
@@ -84,8 +73,6 @@ name: Native platform build
       - '**/module.json'
       - 'media/runtime/library.json'
       - 'streaming/rtsp/library.json'
-      - 'streamgraph/tests/installed_salts/*.json'
-      - 'streamgraph/adapters/ffmpeg/*.json'
       - 'webrtc/tests/sctp.json'
       - '.github/actions/restore-native-sdks/**'
       - '.github/actions/setup-native-generators/**'
@@ -118,22 +105,9 @@ name: Native platform build
       - 'sip/sdp/**/*.y'
       - 'streaming/rtsp/parser/**/*.re'
       - 'streaming/rtsp/parser/**/*.y'
-      - 'media/mobile/ios/**/*.m'
-      - 'media/mobile/ios/**/*.mm'
-      - 'streamgraph/src/**/*.[ch]'
-      - 'streamgraph/include/**/*.[ch]'
+      - 'device_io/**'
+      - 'streaming/streamgraph_media/**'
       - 'media/codec/include/turbo_export.h'
-      - 'streamgraph/tests/test_*.c'
-      - 'streamgraph/tests/fixtures/**/*.[ch]'
-      - 'streamgraph/adapters/ffmpeg/src/**/*.[ch]'
-      - 'streamgraph/adapters/ffmpeg/include/**/*.[ch]'
-      - 'streamgraph/tests/installed_salts/real_component_provider.c'
-      - 'streamgraph/tests/installed_salts/provider_contract.h'
-      - 'streamgraph/tests/installed_salts/delayed_component_provider.inc'
-      - 'streamgraph/tests/installed_salts/delayed_flush_gate_test.inc'
-      - 'streamgraph/tests/installed_salts/test_component_plugin.c'
-      - 'streamgraph/tests/installed_salts/test_delayed_component_plugin.c'
-      - 'streamgraph/tests/installed_salts/installed_rtsp_overlap_test.inc'
       - 'streaming/monitor/windows.rc'
       - 'streaming/monitor/windows.manifest'
       - 'streaming/monitor/tests/test_console.py'
@@ -175,20 +149,25 @@ jobs:
       run:
         shell: bash
     env:
-      VCPKG_CACHE_VERSION: "0.1.9"
       VCPKG_TARGET_TRIPLET: ${{ matrix.triplet }}
       CI_PROFILE: ${{ matrix.profile }}
       CI_PLATFORM: ${{ matrix.target && format('windows-{0}', matrix.target) || matrix.profile }}
-      CI_HOST_TRIPLET: ${{ matrix.host }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: ./.github/actions/checkout-orbit
+        if: startsWith(matrix.profile, 'windows-') || startsWith(matrix.profile, 'linux-')
+        with:
+          token: ${{ secrets.ORBIT_READ_TOKEN || github.token }}
       - uses: ./.github/actions/restore-native-sdks
         with:
           profile: ${{ matrix.profile }}
           triplet: ${{ matrix.triplet }}
           scope: full
+      - name: Test native dependency setup and package transport
+        if: matrix.profile == 'linux-clang-x64'
+        run: python -m unittest discover -s ci -p 'test_*.py'
       - uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-llvm-mingw
         id: llvm
         if: runner.os == 'Windows'
@@ -196,7 +175,9 @@ jobs:
           target: ${{ matrix.target }}
       - name: Select Android NDK
         if: startsWith(matrix.profile, 'android-')
-        run: echo "NDK_LLVM_ROOT=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64" >> "$GITHUB_ENV"
+        run: |
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          echo "NDK_LLVM_ROOT=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64" >> "$GITHUB_ENV"
       - name: Select native Clang for media port ABI identity
         if: runner.os != 'Windows'
         run: |
@@ -206,7 +187,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang llvm ninja-build pkgconf
+          sudo apt-get install -y --no-install-recommends clang llvm ninja-build pkgconf nasm autoconf automake libtool bison flex
           if [[ "$CI_PROFILE" == linux-* ]]; then
             sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev libx11-dev libxext-dev
           fi
@@ -220,14 +201,14 @@ jobs:
           & (Join-Path $directory 'pkgconf.exe') --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $directory >> $env:GITHUB_PATH
-      - name: Install pkgconf on macOS
+      - name: Install media build tools on macOS
         if: runner.os == 'macOS'
-        run: command -v pkgconf || brew install pkgconf
+        run: brew install pkgconf nasm autoconf automake libtool
       - uses: ./.github/actions/setup-native-generators
-      - name: Restore exact published media dependency closure
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python ci/restore-media-cache.py "$VCPKG_TARGET_TRIPLET" "$CI_HOST_TRIPLET"
+      - uses: ./.github/actions/setup-native-deps
+        with:
+          triplet: ${{ matrix.triplet }}
+          host-triplet: ${{ matrix.host }}
       - uses: ./.github/actions/setup-slate
       - name: Select target platform
         run: |
@@ -241,12 +222,19 @@ jobs:
           prefix="$GITHUB_WORKSPACE/build/media-slate-sdk"
           slate install --root slates --preset release --platform "$SLATE_PLATFORM" --components runtime,dev --prefix "$prefix"
           echo "MEDIA_SLATE_ROOT=$prefix" >> "$GITHUB_ENV"
+      - name: Export Orbit SDK
+        if: startsWith(matrix.profile, 'windows-') || startsWith(matrix.profile, 'linux-')
+        shell: bash
+        run: |
+          prefix="$GITHUB_WORKSPACE/build/orbit-sdk"
+          slate install --root "$ORBIT_SOURCE_ROOT" --preset media-sdk --platform "$SLATE_PLATFORM" --components runtime,dev --prefix "$prefix"
+          echo "ORBIT_ROOT=$prefix" >> "$GITHUB_ENV"
       - name: Build production graph
         run: slate build --preset release --platform "$SLATE_PLATFORM"
       - name: Run native product tests
         if: matrix.tests
         id: product_tests
-        run: python ci/run-slate-tests.py --preset tests --platform "$SLATE_PLATFORM" --build-dir "$GITHUB_WORKSPACE/build/tests"
+        run: python ci/run-slate-tests.py --preset release --platform "$SLATE_PLATFORM" --build-dir "$GITHUB_WORKSPACE/build/tests"
       # A bounded diagnostic replay cannot override the original Slate result.
       - name: Capture WebRTC E2E fault signature on Linux failure
         if: failure() && steps.product_tests.outcome == 'failure' && startsWith(matrix.profile, 'linux-')
@@ -286,8 +274,10 @@ jobs:
         run: |
           slate test --root sip/tests/installed_voice_consumer
           slate test --root media/codec/tests/codec_package_consumer
-          slate test --root streamgraph/tests/install_consumer
-          slate test --root streamgraph/tests/installed_salts
+          if [[ -n "${ORBIT_ROOT:-}" ]]; then
+            slate test --root "$ORBIT_SOURCE_ROOT/streamgraph/tests/install_consumer"
+            slate test --root "$ORBIT_SOURCE_ROOT/streamgraph/tests/installed_salts"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: turbomedia-sdk-${{ matrix.profile }}-${{ github.sha }}

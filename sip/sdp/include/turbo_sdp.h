@@ -94,6 +94,7 @@ typedef struct {
     sdp_media_type_t type;
     uint16_t port;
     char protocol[32];          /* e.g., "UDP/TLS/RTP/SAVPF" */
+    uint16_t rtcp_port;          /* Optional a=rtcp port on the media address. */
     sdp_direction_t direction;
 
     /* ICE */

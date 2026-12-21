@@ -14,8 +14,8 @@
 
 #include "helpers.h"
 #include <turbo_codec.h>
-#include <capture.h>
-#include <playback.h>
+#include <turbomedia/capture.h>
+#include <turbomedia/playback.h>
 #include <tinytest.h>
 #include <stdio.h>
 #include <time.h>

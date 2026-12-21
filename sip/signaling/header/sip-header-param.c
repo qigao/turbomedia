@@ -147,13 +147,15 @@ int sip_params_add_or_update(struct sip_params_t* params, const char* name, int 
 
 int sip_param_write(const struct sip_param_t* param, char* data, const char* end)
 {
-	if (!sip_sv_valid(&param->name))
+	if (!param || !sip_sv_valid(&param->name))
 		return -1;
+	if (!data || data >= end)
+		return 0;
 
 	if (sip_sv_valid(&param->value))
-		return snprintf(data, end - data, "%.*s=%.*s", (int)param->name.len, param->name.data, (int)param->value.len, param->value.data);
+		return snprintf(data, (size_t)(end - data), "%.*s=%.*s", (int)param->name.len, param->name.data, (int)param->value.len, param->value.data);
 	else
-		return snprintf(data, end - data, "%.*s", (int)param->name.len, param->name.data);
+		return snprintf(data, (size_t)(end - data), "%.*s", (int)param->name.len, param->name.data);
 }
 
 int sip_params_write(const struct sip_params_t* params, char* data, const char* end, char sep)

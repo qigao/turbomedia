@@ -21,9 +21,14 @@ int sip_header_cseq(const char* s, const char* end, struct sip_cseq_t* cseq)
 
 int sip_cseq_write(const struct sip_cseq_t* cseq, char* data, const char* end)
 {
-	if (!sip_sv_valid(&cseq->method))
+	int n;
+	if (!cseq || !sip_sv_valid(&cseq->method))
 		return -1;
-	return snprintf(data, end-data, "%u %.*s", (unsigned int)cseq->id, (int)cseq->method.len, cseq->method.data);
+	if (!data || data >= end)
+		return 0;
+	n = snprintf(data, (size_t)(end - data), "%u %.*s", (unsigned int)cseq->id, (int)cseq->method.len, cseq->method.data);
+	if (n < 0) return n;
+	return n >= end - data ? (int)(end - data) : n;
 }
 
 #if defined(DEBUG) || defined(_DEBUG)

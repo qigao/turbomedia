@@ -260,15 +260,25 @@
     context.check();
     return { generation, local_sha256: localHash, remote_sha256: remoteHash };
   }
-  async function gather(context) {
-    if (pc.iceGatheringState === 'complete') return;
+  async function gather(context, operation, restartOffer) {
     const connection = pc;
     let listener;
     const completed = new Promise((resolve) => {
       listener = () => { if (connection.iceGatheringState === 'complete') resolve(); };
-      connection.addEventListener('icegatheringstatechange', listener); listener();
+      connection.addEventListener('icegatheringstatechange', listener);
     });
-    try { await context.wait(completed); }
+    try {
+      // A restart can still report the old "complete" when setLocalDescription
+      // resolves. Observe the new completion, including a synchronous event.
+      if (restartOffer) await context.wait(connection.setLocalDescription(restartOffer));
+      else listener();
+      await context.wait(completed);
+      const fragment = verifyOffer(connection.localDescription.sdp, operation).fragment;
+      if (!fragment.media.some(media => media.candidates.some(value => /\styp relay(?:\s|$)/.test(value)))) {
+        fail('RELAY_CANDIDATE_MISSING', operation);
+      }
+      return fragment;
+    }
     finally { connection.removeEventListener('icegatheringstatechange', listener); }
   }
   async function synthetic(context) {
@@ -358,8 +368,7 @@
       description(post.body, name);
       await context.wait(pc.setRemoteDescription({ type: 'answer', sdp: post.body }));
       remoteAnswer = post.body; evidence.remote_answer_applied = true;
-      await gather(context);
-      const local = verifyOffer(pc.localDescription.sdp, name).fragment;
+      const local = await gather(context, name);
       localIce = { ufrag: local.ufrag, pwd: local.pwd };
       const nextIce = await context.wait(fingerprints(context, localIce, description(remoteAnswer, name).fragment));
       local.media.forEach((media) => { media.endOfCandidates = true; });
@@ -414,8 +423,7 @@
       remember(turn.username); remember(turn.credential);
       pc.setConfiguration(rtcConfiguration(turn)); configuration.turn = turn;
       const offer = await context.wait(pc.createOffer({ iceRestart: true }));
-      await context.wait(pc.setLocalDescription(offer)); await gather(context);
-      const fragment = verifyOffer(pc.localDescription.sdp, 'restartIce').fragment;
+      const fragment = await gather(context, 'restartIce', offer);
       if (fragment.ufrag === localIce.ufrag || fragment.pwd === localIce.pwd) fail('UNCHANGED_LOCAL_ICE', 'restartIce');
       fragment.media.forEach((media) => { media.endOfCandidates = true; });
       const body = buildSdpfrag(fragment), previousEtag = etag;

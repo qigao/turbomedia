@@ -88,12 +88,12 @@ static int rtp_h264_pack_nalu(struct rtp_encode_h264_t *packer, const uint8_t* n
 	rtp = (uint8_t*)packer->handler.alloc(packer->cbparam, n);
 	if (!rtp) return -ENOMEM;
 
-	//packer->pkt.header.marker = 1; // set marker flag
-	packer->pkt.header.marker = (*nalu & 0x1f) <= 5 ? mark : 0; // VCL only
+	/* The final NAL of an access unit can be non-VCL. */
+	packer->pkt.header.marker = mark;
 	n = rtp_packet_serialize(&packer->pkt, rtp, n);
 	if (n < 0 || (size_t)n != RTP_HEADER_SIZE + packer->pkt.payload_len)
 	{
-		assert(0);
+		packer->handler.free(packer->cbparam, rtp);
 		return -1;
 	}
 
@@ -141,7 +141,7 @@ static int rtp_h264_pack_fu_a(struct rtp_encode_h264_t *packer, const uint8_t* n
 		n = rtp_packet_serialize_header(&packer->pkt, rtp, n);
 		if (n != RTP_HEADER_SIZE)
 		{
-			assert(0);
+			packer->handler.free(packer->cbparam, rtp);
 			return -1;
 		}
 

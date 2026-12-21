@@ -32,7 +32,7 @@ runs:
         expected=e38092ef9395d7049f871ef4d5411eb410e283e0
         git clone --depth 1 --branch n6.1.1 https://github.com/FFmpeg/FFmpeg "$source_dir"
         test "$(git -C "$source_dir" rev-parse HEAD)" = "$expected"
-        python3 streamgraph/adapters/ffmpeg/tests/instrumented/patch_ffmpeg_send.py \
+        python3 "$ORBIT_SOURCE_ROOT/streamgraph/adapters/ffmpeg/tests/instrumented/patch_ffmpeg_send.py" \
           "$source_dir/libavcodec/decode.c"
         port_root="$GITHUB_WORKSPACE/build/instrumented-vcpkg"
         export VCPKG_ROOT="$port_root"

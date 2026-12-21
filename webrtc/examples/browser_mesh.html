@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Mesh conference</title>
+  <style>
+    body { max-width: 60rem; margin: 2rem auto; padding: 0 1rem; font: 1rem system-ui, sans-serif; }
+    form, label { display: grid; gap: .4rem; }
+    form { gap: .8rem; max-width: 33rem; }
+    input, button { font: inherit; }
+    button, input:not([type=checkbox]), summary { min-height: 2.75rem; }
+    label:has(input[type=checkbox]) { display: flex; align-items: center; min-height: 2.75rem; }
+    details label { margin: .5rem 0; }
+    #members { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1rem; }
+    video { width: 100%; aspect-ratio: 16/9; background: #161616; object-fit: contain; }
+    article p { margin-block: .4rem; }
+    .actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Mesh conference</h1>
+    <form id="join" method="post">
+      <label>Signaling WebSocket URL
+        <input name="signalingUrl" type="url" value="ws://127.0.0.1:8080/" required>
+      </label>
+      <label>Room ID <input name="room" maxlength="128" required></label>
+      <label>Peer ID <input name="peerId" maxlength="128" autocomplete="off"></label>
+      <label>Join token <input name="token" maxlength="8192" type="password" autocomplete="off"></label>
+      <label><input name="camera" type="checkbox" checked> Turn on camera when joining</label>
+      <details>
+        <summary>ICE server settings</summary>
+        <label>STUN URL <input name="stunUrl" placeholder="stun:stun.example.net:3478"></label>
+        <label>TURN URL <input name="turnUrl" placeholder="turn:turn.example.net:3478"></label>
+        <label>TURN username <input name="turnUser" autocomplete="off"></label>
+        <label>TURN credential <input name="turnCredential" type="password" autocomplete="off"></label>
+      </details>
+      <div class="actions">
+        <button id="connect" type="submit">Join conference</button>
+        <button id="mute" type="button" disabled>Mute microphone</button>
+        <button id="leave" type="button" disabled>Leave</button>
+      </div>
+    </form>
+    <p id="status" role="status">Ready to join</p>
+    <section aria-labelledby="members-title" id="conference" hidden>
+      <h2 id="members-title">Participants</h2>
+      <div id="members">
+        <article>
+          <p>You</p>
+          <video id="local" muted autoplay playsinline aria-label="Your camera preview"></video>
+        </article>
+      </div>
+    </section>
+  </main>
+  <script src="browser_mesh.js" type="module"></script>
+</body>
+</html>

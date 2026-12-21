@@ -7,6 +7,7 @@
 #include "sip-timer.h"
 #include "core/platform.h"
 #include "core/error.h"
+#include "core/tstr.h"
 #include "threads/threads.h"
 #include <cstl/vec.h>
 #include <stdint.h>
@@ -42,11 +43,18 @@ struct sip_agent_t
 	vec_t uac; // sip_uac_transaction_t pointers
 	vec_t uas; // sip_uas_transaction_t pointers
 	struct sip_uas_handler_t handler;
+	tstr registrar_user;
+	int (*send_stream_reply)(void* param, uint64_t route, const void* data, int bytes);
 };
 
 int sip_uac_input(struct sip_agent_t* sip, struct sip_message_t* reply);
-int sip_uas_input(struct sip_agent_t* sip, const struct sip_message_t* request, void* param);
+int sip_uas_input(struct sip_agent_t* sip, const struct sip_message_t* request, void* param,
+                  uint64_t reply_route);
 int sip_message_write_target(const struct sip_message_t* msg, char* p, const char* end);
+int sip_message_write_target_policy(const struct sip_message_t* msg, char* p, const char* end,
+                                     int named_register);
+int sip_message_write_policy(const struct sip_message_t* msg, uint8_t* data, int bytes,
+                             int named_register);
 int sip_dialog_confirm_uac(struct sip_dialog_t* dialog, const struct sip_message_t* reply);
 struct sip_agent_t* sip_agent_create_owner(struct sip_uas_handler_t* handler);
 void sip_agent_poll_timers(struct sip_agent_t* sip, uint64_t now_ms);

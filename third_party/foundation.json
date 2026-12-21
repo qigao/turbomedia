@@ -13,7 +13,6 @@
     "tinytest": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/tinytest/pkg.json"}},
     "uri_parser": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/uri_parser/pkg.json"}},
     "ltv_parser": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/binary_parser/pkg.json"}},
-    "media": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/media/pkg.json"}},
     "csv_parser": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/csv_parser/pkg.json"}},
     "cyaml_json_adapter": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/cyaml_json_adapter/pkg.json"}},
     "json_cserde_adapter": {"provider": {"path": "${envPath:SALTS_BASE_ROOT}/share/slate/json_cserde_adapter/pkg.json"}},

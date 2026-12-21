@@ -50,8 +50,23 @@ function page(options = {}) {
       return { type: 'offer', sdp: sdp(this.generation, this.transceivers[0].direction, options.reverse ? ['video', 'audio'] : undefined) }; }
     async setLocalDescription(value) { this.localDescription = value; this.signalingState = 'have-local-offer';
       if (options.hangGather) return;
+      if (this.generation > 1 && options.deferredRestart) {
+        // Chrome can resolve setLocalDescription before leaving the previous
+        // generation's complete state. The new offer has no relay address yet.
+        setImmediate(() => {
+          this.iceGatheringState = 'gathering';
+          this.dispatchEvent(new Event('icegatheringstatechange'));
+          this.completeGathering(value);
+        });
+        return;
+      }
+      this.completeGathering(value); }
+    completeGathering(value) {
       this.iceGatheringState = 'complete';
-      this.localDescription = { ...value, sdp: value.sdp.replace('a=sendonly\r\n', 'a=sendonly\r\na=candidate:1 1 UDP 123 192.0.2.1 50000 typ relay\r\na=end-of-candidates\r\n') };
+      if (!(options.emptyRestart && this.generation > 1)) {
+        this.localDescription = { ...value, sdp: value.sdp.replace(/a=(sendonly|recvonly)\r\n/,
+          '$&a=candidate:1 1 UDP 123 192.0.2.1 50000 typ relay\r\na=end-of-candidates\r\n') };
+      }
       this.dispatchEvent(new Event('icegatheringstatechange')); }
     async setRemoteDescription(value) { this.remoteDescription = value; this.signalingState = 'stable';
       this.connectionState = 'connected'; this.iceConnectionState = 'connected';
@@ -190,7 +205,7 @@ test('viewer evidence distinguishes track events and raw RTP/frame stats from HT
 });
 
 test('restart validates a new generation, uses current ETag, applies remote credentials and proves stale 412', async () => {
-  const p = page(); p.api.configure(config()); await p.api.startPublisher();
+  const p = page({ deferredRestart: true }); p.api.configure(config()); await p.api.startPublisher();
   await assert.rejects(p.api.restartIce({ generation: 1 }), { code: 'INVALID_GENERATION' });
   const restarted = await p.api.restartIce({ generation: 2, turn: config().turn });
   assert.equal(restarted.generation, 2); assert.equal(restarted.api.restart_status, 200);
@@ -198,10 +213,21 @@ test('restart validates a new generation, uses current ETag, applies remote cred
   assert.equal(restarted.api.etag, '"2"');
   const patches = p.requests.filter((r) => r.method === 'PATCH');
   assert.equal(patches[1].headers['If-Match'], '"1"'); assert.match(patches[1].body, /ice-ufrag:gen2/);
+  assert.match(patches[1].body, /a=candidate:.* typ relay/);
   assert.equal(patches[2].headers['If-Match'], '"1"');
   assert.equal(p.pcs[0].remoteDescription.sdp.match(/a=ice-ufrag:remote2/g).length, 2);
   assert.doesNotMatch(p.pcs[0].remoteDescription.sdp, /ice-ufrag:gen9/);
   assert.doesNotMatch(JSON.stringify(restarted), /SECRET|remoteabcdefghijkl|gen2/);
+  await p.api.close();
+});
+
+test('restart without a new relay candidate leaves the remote session untouched', async () => {
+  const p = page({ deferredRestart: true, emptyRestart: true });
+  p.api.configure(config());
+  await p.api.startPublisher();
+  const before = p.requests.length;
+  await assert.rejects(p.api.restartIce({ generation: 2 }), { code: 'RELAY_CANDIDATE_MISSING' });
+  assert.equal(p.requests.length, before);
   await p.api.close();
 });
 
@@ -337,7 +363,6 @@ test('close stays terminal across microtasks between PATCH completion and mutati
   for (let gap = 0; gap <= MAX_MICROTASK_GAP; gap++) {
     let closePromise, settled = false, closeBeforeSettlement = false;
     const calls = [];
-    const closeScheduled = Promise.withResolvers();
     const p = page({
       getStats: () => { calls.push('stats'); return new Map(); },
       fetch: (url, init) => {
@@ -348,8 +373,10 @@ test('close stays terminal across microtasks between PATCH completion and mutati
           init.signal.addEventListener('abort', () => {
             let scheduled = Promise.resolve();
             for (let i = 0; i < gap; i++) scheduled = scheduled.then(() => {});
-            scheduled.then(() => {
-              closeBeforeSettlement = !settled; calls.push('close'); closePromise = p.api.close(); closeScheduled.resolve();
+            closePromise = scheduled.then(() => {
+              closeBeforeSettlement = !settled;
+              calls.push('close');
+              return p.api.close();
             });
           }, { once: true });
           return response(204, null, { ETag: '"1"' });
@@ -360,13 +387,17 @@ test('close stays terminal across microtasks between PATCH completion and mutati
     p.api.configure(config());
     const started = p.api.startPublisher().then((value) => { settled = true; return { value }; },
       (error) => { settled = true; return { error }; });
-    await closeScheduled.promise;
-    const outcome = await started; await closePromise;
+    // A failure before PATCH never installs the abort listener. Observe the
+    // bounded operation first so its original error reaches the test runner.
+    const outcome = await started;
+    if (!closePromise && outcome.error) throw outcome.error;
+    assert.ok(closePromise, `PATCH did not schedule close at gap ${gap}`);
+    await closePromise;
     assert.equal((await p.api.snapshot()).phase, 'closed', `gap ${gap}: ${calls}`);
     // Once receipt sampling already completed, its promise may be resolved before
     // the caller's .then observes it. Close cannot retroactively reject that receipt.
     const sampledBeforeClose = calls.indexOf('stats') >= 0 && calls.indexOf('stats') < calls.indexOf('close');
-    if (closeBeforeSettlement && !sampledBeforeClose) {
+    if (outcome.error || (closeBeforeSettlement && !sampledBeforeClose)) {
       assert.equal(outcome.error?.code, 'OPERATION_CANCELLED', `gap ${gap}: ${calls}`);
     }
     await assert.rejects(p.api.restartIce({ generation: 2 }), { code: 'INVALID_PHASE' });
@@ -417,7 +448,8 @@ test('public sampling cannot take the receipt sampler while restart is in flight
     if (p.requests.filter((request) => request.method === 'PATCH').length === 3) return response(412, 'stale');
     entered.resolve(); return reply.promise;
   };
-  const pending = p.api.restartIce({ generation: 2 }); await entered.promise;
+  const pending = p.api.restartIce({ generation: 2 });
+  await Promise.race([entered.promise, pending.then(() => assert.fail('Restart completed without PATCH'))]);
   let result;
   try { await assert.rejects(p.api.snapshot(), { code: 'OPERATION_BUSY' }); }
   finally {

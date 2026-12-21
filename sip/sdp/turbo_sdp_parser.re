@@ -15,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include "turbo_sdp.h"
+#include "turbo_sdp_internal.h"
 
 // Suppress MSVC warnings
 #ifdef _MSC_VER
@@ -25,13 +25,15 @@
 #pragma warning(disable: 4703)
 #endif
 
+#define SDP_MAX_LINE_LENGTH 4096
+
 /* =============================================================================
  * Forward Declarations
  * ============================================================================= */
 
 static int parse_origin_line(sdp_session_t *sdp, const char *line);
 static int parse_media_line(sdp_session_t *sdp, const char *line, sdp_media_t **out_media);
-static int parse_attribute_line(sdp_media_t *media, const char *line);
+static int parse_attribute_line(sdp_media_t *media, const char *line, int *direction_set);
 static int parse_rtpmap(sdp_media_t *media, const char *value);
 static int parse_fmtp(sdp_media_t *media, const char *value);
 static int parse_candidate(sdp_media_t *media, const char *line);
@@ -53,9 +55,14 @@ sdp_direction_t sdp_parse_direction_re2c(const char *str, size_t len) {
         return SDP_DIRECTION_SENDRECV;
     }
 
-    const char *YYCURSOR = str;
-    const char *YYLIMIT = str + len;
-    const char *YYMARKER = str;
+    char buf[9];
+    memcpy(buf, str, len);
+    buf[len] = '\0';
+
+    const char *YYCURSOR = buf;
+    const char *YYLIMIT = buf + len;
+    const char *YYMARKER = buf;
+    (void)YYMARKER;
 
     /*!re2c
       re2c:define:YYCTYPE = "char";
@@ -81,9 +88,14 @@ sdp_media_type_t sdp_parse_media_type_re2c(const char *str, size_t len) {
         return SDP_MEDIA_UNKNOWN;
     }
 
-    const char *YYCURSOR = str;
-    const char *YYLIMIT = str + len;
-    const char *YYMARKER = str;
+    char buf[12];
+    memcpy(buf, str, len);
+    buf[len] = '\0';
+
+    const char *YYCURSOR = buf;
+    const char *YYLIMIT = buf + len;
+    const char *YYMARKER = buf;
+    (void)YYMARKER;
 
     /*!re2c
       re2c:define:YYCTYPE = "char";
@@ -108,9 +120,14 @@ sdp_setup_role_t sdp_parse_setup_role_re2c(const char *str, size_t len) {
         return SDP_ROLE_ACTPASS;
     }
 
-    const char *YYCURSOR = str;
-    const char *YYLIMIT = str + len;
-    const char *YYMARKER = str;
+    char buf[8];
+    memcpy(buf, str, len);
+    buf[len] = '\0';
+
+    const char *YYCURSOR = buf;
+    const char *YYLIMIT = buf + len;
+    const char *YYMARKER = buf;
+    (void)YYMARKER;
 
     /*!re2c
       re2c:define:YYCTYPE = "char";
@@ -135,9 +152,14 @@ int sdp_match_codec_name_re2c(const char *name, size_t len) {
         return -1;
     }
 
-    const char *YYCURSOR = name;
-    const char *YYLIMIT = name + len;
-    const char *YYMARKER = name;
+    unsigned char buf[17];
+    memcpy(buf, name, len);
+    buf[len] = '\0';
+
+    const unsigned char *YYCURSOR = buf;
+    const unsigned char *YYLIMIT = buf + len;
+    const unsigned char *YYMARKER = buf;
+    (void)YYMARKER;
 
     /*!re2c
       re2c:define:YYCTYPE = "unsigned char";
@@ -177,188 +199,212 @@ int sdp_match_codec_name_re2c(const char *name, size_t len) {
 /**
  * @brief Parse SDP string into session structure
  */
-int sdp_parse(const char *sdp_str, size_t len, sdp_session_t *sdp) {
-    if (!sdp_str || !sdp)
+int sdp_parse_attributes(const char *sdp_str, size_t len, sdp_session_t *sdp,
+                         sdp_read_attribute read, void *context) {
+    if (!sdp_str || len == 0 || !sdp)
         return -1;
 
     sdp_session_init(sdp);
 
-    const char *YYCURSOR = sdp_str;
-    const char *YYMARKER;
-    const char *line_start;
-    const char *line_end;
+    const char *cursor = sdp_str;
+    const char *const input_end = sdp_str + len;
     sdp_media_t *current_media = NULL;
     sdp_media_t session_attributes;
+    int session_direction_set = 0;
+    int parsed_any_line = 0;
+    char line_buf[SDP_MAX_LINE_LENGTH];
+
     memset(&session_attributes, 0, sizeof(session_attributes));
 
-parse_loop:
-    line_start = YYCURSOR;
+    while (cursor < input_end) {
+        const char *line_start = cursor;
+        const char *nl = (const char *)memchr(cursor, '\n', (size_t)(input_end - cursor));
+        const char *line_end = nl ? nl : input_end;
+        cursor = nl ? (nl + 1) : input_end;
 
-    /* Debug: show what we're parsing */
-    if (*YYCURSOR == '\0') {
-        return 0;  /* Reached end */
-    }
-
-    /* Safety check: prevent infinite loop */
-    if (YYCURSOR >= sdp_str + len) {
-        return 0;  /* Past end of input */
-    }
-
-    /*!re2c
-        re2c:define:YYCTYPE = "char";
-        re2c:yyfill:enable = 0;
-
-        EOL = "\r"? "\n";
-        END = "\x00";
-        CHAR = [^\r\n\x00];
-        LINE = CHAR+;
-
-        // Version line: v=0
-        "v=" [0-9]+ EOL {
-            // Version is always 0 for SDP
-            goto parse_loop;
+        /* Strip optional single trailing CR before LF/EOF */
+        if (line_end > line_start && line_end[-1] == '\r') {
+            line_end--;
         }
 
-        // Origin line: o=- 123456 2 IN IP4 127.0.0.1
-        "o=" LINE EOL {
-            line_end = YYCURSOR - 1;
-            while (line_end > line_start && (*line_end == '\r' || *line_end == '\n'))
-                line_end--;
-            if (parse_origin_line(sdp, line_start + 2) < 0)
-                return -1;
-            goto parse_loop;
-        }
-
-        // Session name: s=-
-        "s=" LINE EOL {
-            goto parse_loop;
-        }
-
-        // Timing: t=0 0
-        "t=" LINE EOL {
-            goto parse_loop;
-        }
-
-        // Connection: c=IN IP4 0.0.0.0
-        "c=" LINE EOL {
-            const char *start = line_start + 2;
-            if ((size_t)(YYCURSOR - start) >= 7 &&
-                (memcmp(start, "IN IP4 ", 7) == 0 || memcmp(start, "IN IP6 ", 7) == 0)) {
-                start += 7;
-                const char *end = start;
-                while (end < YYCURSOR && *end != '\r' && *end != '\n' && *end != ' ' && *end != '\t') end++;
-                sdp_media_t *media = current_media ? current_media : &session_attributes;
-                size_t size = (size_t)(end - start);
-                if (size > 0 && size < sizeof(media->connection_addr)) {
-                    memcpy(media->connection_addr, start, size);
-                    media->connection_addr[size] = '\0';
-                }
-            }
-            goto parse_loop;
-        }
-
-        // ICE trickle support is session-wide and may be signaled before m=.
-        "a=ice-options:" LINE EOL {
-            const char *p = line_start + sizeof("a=ice-options:") - 1;
-            const char *line_end = YYCURSOR;
-            while (line_end > line_start &&
-                   (line_end[-1] == '\r' || line_end[-1] == '\n')) {
-                line_end--;
-            }
-            while (p < line_end) {
-                const char *token;
-                size_t token_len;
-                while (p < line_end && (*p == ' ' || *p == '\t')) p++;
-                token = p;
-                while (p < line_end && *p != ' ' && *p != '\t') p++;
-                token_len = (size_t)(p - token);
-                if (token_len == sizeof("trickle") - 1 &&
-                    memcmp(token, "trickle", sizeof("trickle") - 1) == 0) {
-                    sdp->ice_trickle = 1;
-                }
-            }
-            goto parse_loop;
-        }
-
-        // Bundle group: a=group:BUNDLE 0 1
-        "a=group:BUNDLE" [^\r\n]* EOL {
-            const char *p = line_start + 14;
-            int idx = 0;
-            while (*p && *p != '\r' && *p != '\n' && idx < SDP_MAX_MEDIA_SECTIONS) {
-                while (*p == ' ' || *p == '\t') p++;
-                if (*p && *p != '\r' && *p != '\n') {
-                    const char *mid_start = p;
-                    while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n')
-                        p++;
-                    size_t mid_len = p - mid_start;
-                    if (mid_len < sizeof(sdp->bundle_mids[idx])) {
-                        memcpy(sdp->bundle_mids[idx], mid_start, mid_len);
-                        sdp->bundle_mids[idx][mid_len] = '\0';
-                        idx++;
-                    }
-                }
-            }
-            sdp->bundle_count = idx;
-            goto parse_loop;
-        }
-
-        // Media line: m=audio 9 UDP/TLS/RTP/SAVPF 111
-        "m=" LINE EOL {
-            if (parse_media_line(sdp, line_start + 2, &current_media) < 0)
-                return -1;
-            /* DTLS fingerprint/setup and ICE credentials may be session-level.
-             * Inherit them into each media section; explicit media attributes
-             * parsed below can override these defaults. */
-            if (session_attributes.connection_addr[0])
-                memcpy(current_media->connection_addr, session_attributes.connection_addr,
-                       sizeof(current_media->connection_addr));
-            if (session_attributes.ice_ufrag[0] && !current_media->ice_ufrag[0])
-                memcpy(current_media->ice_ufrag, session_attributes.ice_ufrag,
-                       sizeof(current_media->ice_ufrag));
-            if (session_attributes.ice_pwd[0] && !current_media->ice_pwd[0])
-                memcpy(current_media->ice_pwd, session_attributes.ice_pwd,
-                       sizeof(current_media->ice_pwd));
-            if (session_attributes.fingerprint_hash[0] &&
-                !current_media->fingerprint_hash[0])
-                memcpy(current_media->fingerprint_hash,
-                       session_attributes.fingerprint_hash,
-                       sizeof(current_media->fingerprint_hash));
-            if (session_attributes.fingerprint[0] && !current_media->fingerprint[0])
-                memcpy(current_media->fingerprint, session_attributes.fingerprint,
-                       sizeof(current_media->fingerprint));
-            if (session_attributes.setup != SDP_ROLE_ACTPASS &&
-                current_media->setup == SDP_ROLE_ACTPASS)
-                current_media->setup = session_attributes.setup;
-            goto parse_loop;
-        }
-
-        // Attribute line: a=...
-        "a=" LINE EOL {
-            if (parse_attribute_line(current_media ? current_media : &session_attributes,
-                                     line_start + 2) < 0)
-                return -1;
-            goto parse_loop;
-        }
-
-        // Empty line
-        EOL {
-            goto parse_loop;
-        }
-
-        // End of string
-        END {
-            return 0;
-        }
-
-        // Unknown line - skip it
-        LINE EOL {
-            goto parse_loop;
-        }
-
-        * {
+        size_t line_len = (size_t)(line_end - line_start);
+        /* Reject embedded NUL or bare CR inside a line (prevents CRLF smuggling) */
+        if (memchr(line_start, '\0', line_len) != NULL ||
+            memchr(line_start, '\r', line_len) != NULL) {
             return -1;
         }
-    */
+        /* Skip empty lines */
+        if (line_len == 0) {
+            continue;
+        }
+        if (line_len >= sizeof(line_buf)) {
+            return -1;
+        }
+
+        memcpy(line_buf, line_start, line_len);
+        line_buf[line_len] = '\0';
+        parsed_any_line = 1;
+
+        const char *YYCURSOR = line_buf;
+        const char *YYMARKER = line_buf;
+        (void)YYMARKER;
+
+        /*!re2c
+            re2c:define:YYCTYPE = "char";
+            re2c:yyfill:enable = 0;
+
+            END = "\x00";
+            CHAR = [^\r\n\x00];
+            LINE = CHAR+;
+
+            // Version line: only v=0 is valid per RFC 4566
+            "v=0" END {
+                continue;
+            }
+
+            "v=" CHAR* END {
+                return -1;
+            }
+
+            // Origin line: o=- 123456 2 IN IP4 127.0.0.1
+            "o=" LINE END {
+                if (parse_origin_line(sdp, line_buf + 2) < 0)
+                    return -1;
+                continue;
+            }
+
+            "o=" END {
+                return -1;
+            }
+
+            // Session name: s=-
+            "s=" CHAR* END {
+                continue;
+            }
+
+            // Timing: t=0 0
+            "t=" LINE END {
+                continue;
+            }
+
+            // Connection: c=IN IP4 0.0.0.0
+            "c=" LINE END {
+                const char *start = line_buf + 2;
+                if (strncmp(start, "IN IP4 ", 7) == 0 || strncmp(start, "IN IP6 ", 7) == 0) {
+                    start += 7;
+                    const char *addr_end = start;
+                    while (*addr_end && *addr_end != ' ' && *addr_end != '\t') addr_end++;
+                    sdp_media_t *media = current_media ? current_media : &session_attributes;
+                    size_t addr_size = (size_t)(addr_end - start);
+                    if (addr_size > 0 && addr_size < sizeof(media->connection_addr)) {
+                        memcpy(media->connection_addr, start, addr_size);
+                        media->connection_addr[addr_size] = '\0';
+                    }
+                }
+                continue;
+            }
+
+            // Media line: m=audio 9 UDP/TLS/RTP/SAVPF 111
+            "m=" LINE END {
+                if (parse_media_line(sdp, line_buf + 2, &current_media) < 0)
+                    return -1;
+                /* DTLS fingerprint/setup, ICE credentials, connection address, and
+                 * session-level direction may be signaled before m=. Inherit them
+                 * into each media section; explicit media attributes parsed below
+                 * override these defaults. */
+                if (session_attributes.connection_addr[0])
+                    memcpy(current_media->connection_addr, session_attributes.connection_addr,
+                           sizeof(current_media->connection_addr));
+                if (session_attributes.ice_ufrag[0] && !current_media->ice_ufrag[0])
+                    memcpy(current_media->ice_ufrag, session_attributes.ice_ufrag,
+                           sizeof(current_media->ice_ufrag));
+                if (session_attributes.ice_pwd[0] && !current_media->ice_pwd[0])
+                    memcpy(current_media->ice_pwd, session_attributes.ice_pwd,
+                           sizeof(current_media->ice_pwd));
+                if (session_attributes.fingerprint_hash[0] &&
+                    !current_media->fingerprint_hash[0])
+                    memcpy(current_media->fingerprint_hash,
+                           session_attributes.fingerprint_hash,
+                           sizeof(current_media->fingerprint_hash));
+                if (session_attributes.fingerprint[0] && !current_media->fingerprint[0])
+                    memcpy(current_media->fingerprint, session_attributes.fingerprint,
+                           sizeof(current_media->fingerprint));
+                if (session_attributes.setup != SDP_ROLE_ACTPASS &&
+                    current_media->setup == SDP_ROLE_ACTPASS)
+                    current_media->setup = session_attributes.setup;
+                if (session_direction_set)
+                    current_media->direction = session_attributes.direction;
+                continue;
+            }
+
+            "m=" END {
+                return -1;
+            }
+
+            // Attribute line: a=...
+            "a=" LINE END {
+                const char *attr = line_buf + 2;
+                if (read) {
+                    if (read(context, current_media ? sdp->media_count - 1 : -1,
+                             attr, line_len - 2) != 0)
+                        return -1;
+                }
+                if (strncmp(attr, "ice-options:", 12) == 0) {
+                    const char *p = attr + 12;
+                    while (*p) {
+                        while (*p == ' ' || *p == '\t') p++;
+                        const char *token = p;
+                        while (*p && *p != ' ' && *p != '\t') p++;
+                        size_t token_len = (size_t)(p - token);
+                        if (token_len == sizeof("trickle") - 1 &&
+                            memcmp(token, "trickle", sizeof("trickle") - 1) == 0) {
+                            sdp->ice_trickle = 1;
+                        }
+                    }
+                    continue;
+                }
+                if (strncmp(attr, "group:BUNDLE", 12) == 0 &&
+                    (attr[12] == '\0' || attr[12] == ' ' || attr[12] == '\t')) {
+                    const char *p = attr + 12;
+                    int idx = 0;
+                    while (*p && idx < SDP_MAX_MEDIA_SECTIONS) {
+                        while (*p == ' ' || *p == '\t') p++;
+                        if (*p) {
+                            const char *mid_start = p;
+                            while (*p && *p != ' ' && *p != '\t') p++;
+                            size_t mid_len = (size_t)(p - mid_start);
+                            if (mid_len > 0 && mid_len < sizeof(sdp->bundle_mids[idx])) {
+                                memcpy(sdp->bundle_mids[idx], mid_start, mid_len);
+                                sdp->bundle_mids[idx][mid_len] = '\0';
+                                idx++;
+                            }
+                        }
+                    }
+                    sdp->bundle_count = idx;
+                    continue;
+                }
+                if (parse_attribute_line(current_media ? current_media : &session_attributes,
+                                         attr, current_media ? NULL : &session_direction_set) < 0)
+                    return -1;
+                continue;
+            }
+
+            // Other RFC 4566 single-letter line types (i=, u=, e=, p=, b=, k=, z=, r=) - skip
+            [a-z] "=" CHAR* END {
+                continue;
+            }
+
+            * {
+                return -1;
+            }
+        */
+    }
+
+    return parsed_any_line ? 0 : -1;
+}
+
+int sdp_parse(const char *sdp_str, size_t len, sdp_session_t *sdp) {
+    return sdp_parse_attributes(sdp_str, len, sdp, NULL, NULL);
 }
 
 /* =============================================================================
@@ -374,9 +420,12 @@ static int parse_origin_line(sdp_session_t *sdp, const char *line) {
     if (sscanf(line, "%63s %31s %" SCNu64 " IN IP%*d %63s",
                username, session_id, &version, addr) == 4) {
         strncpy(sdp->username, username, sizeof(sdp->username) - 1);
+        sdp->username[sizeof(sdp->username) - 1] = '\0';
         strncpy(sdp->session_id, session_id, sizeof(sdp->session_id) - 1);
+        sdp->session_id[sizeof(sdp->session_id) - 1] = '\0';
         sdp->session_version = version;
         strncpy(sdp->origin_addr, addr, sizeof(sdp->origin_addr) - 1);
+        sdp->origin_addr[sizeof(sdp->origin_addr) - 1] = '\0';
         return 0;
     }
     return -1;
@@ -387,17 +436,15 @@ static int parse_origin_line(sdp_session_t *sdp, const char *line) {
  * ============================================================================= */
 
 static int parse_media_line(sdp_session_t *sdp, const char *line, sdp_media_t **out_media) {
-    if (sdp->media_count >= SDP_MAX_MEDIA_SECTIONS)
+    if (sdp->media_count < 0 || sdp->media_count >= SDP_MAX_MEDIA_SECTIONS)
         return -1;
 
-    sdp_media_t *media = &sdp->media[sdp->media_count++];
+    sdp_media_t *media = &sdp->media[sdp->media_count];
     memset(media, 0, sizeof(*media));
-    *out_media = media;
 
     const char *YYCURSOR = line;
-    const char *YYMARKER;
-    const char *type_start = line;
-    const char *type_end;
+    const char *YYMARKER = line;
+    (void)YYMARKER;
 
     /*!re2c
         re2c:define:YYCTYPE = "char";
@@ -426,58 +473,100 @@ static int parse_media_line(sdp_session_t *sdp, const char *line, sdp_media_t **
 
 parse_port:
     {
-        int port;
-        char protocol[32];
-        if (sscanf(YYCURSOR, " %d %31s", &port, protocol) >= 2) {
-            media->port = port;
-            strncpy(media->protocol, protocol, sizeof(media->protocol) - 1);
+        const char *p = YYCURSOR;
+        if (*p != ' ' && *p != '\t')
+            return -1;
+        while (*p == ' ' || *p == '\t') p++;
 
-            // Parse payload types
-            const char *p = strchr(YYCURSOR, ' ');
-            if (p) {
-                p = strchr(p + 1, ' ');
-                if (p) {
-                    p = strchr(p + 1, ' '); // Skip protocol
-                    if (p) {
-                        p++;
-                        while (*p) {
-                            if (*p >= '0' && *p <= '9') {
-                                int pt = atoi(p);
-                                if (media->codec_count < SDP_MAX_CODECS) {
-                                    sdp_codec_t *codec = &media->codecs[media->codec_count];
-                                    codec->payload_type = pt;
-                                    if (media->type == SDP_MEDIA_AUDIO && strstr(protocol, "RTP/") &&
-                                        (pt == 0 || pt == 8)) {
-                                        strcpy(codec->name, pt == 0 ? "PCMU" : "PCMA");
-                                        codec->clock_rate = 8000;
-                                        codec->channels = 1;
-                                    }
-                                    media->codec_count++;
-                                }
-                                while (*p && *p >= '0' && *p <= '9') p++;
-                            } else {
-                                while (*p && *p != ' ' && *p != '\r' && *p != '\n') p++;
-                            }
-                            while (*p == ' ') p++;
-                            if (*p == '\r' || *p == '\n' || *p == '\0') break;
-                        }
-                    }
+        if (*p < '0' || *p > '9')
+            return -1;
+        unsigned long port_val = 0;
+        while (*p >= '0' && *p <= '9') {
+            port_val = port_val * 10ul + (unsigned long)(*p - '0');
+            if (port_val > UINT16_MAX)
+                return -1;
+            p++;
+        }
+
+        if (*p != ' ' && *p != '\t')
+            return -1;
+        while (*p == ' ' || *p == '\t') p++;
+
+        const char *proto_start = p;
+        while (*p && *p != ' ' && *p != '\t') p++;
+        size_t proto_len = (size_t)(p - proto_start);
+        if (proto_len == 0 || proto_len >= sizeof(media->protocol))
+            return -1;
+
+        media->port = (uint16_t)port_val;
+        memcpy(media->protocol, proto_start, proto_len);
+        media->protocol[proto_len] = '\0';
+
+        /* Parse space/tab-separated format list (payload types) */
+        while (*p) {
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p == '\0') break;
+            const char *tok_start = p;
+            while (*p && *p != ' ' && *p != '\t') p++;
+
+            int all_digits = (p > tok_start);
+            long pt = 0;
+            for (const char *d = tok_start; d < p; d++) {
+                if (*d < '0' || *d > '9') {
+                    all_digits = 0;
+                    break;
+                }
+                if (pt <= 127) {
+                    pt = pt * 10 + (*d - '0');
                 }
             }
-    }
-
-    return 0;
+            if (all_digits && pt >= 0 && pt <= 127 && media->codec_count < SDP_MAX_CODECS) {
+                sdp_codec_t *codec = &media->codecs[media->codec_count];
+                codec->payload_type = (int)pt;
+                if (media->type == SDP_MEDIA_AUDIO && strstr(media->protocol, "RTP/") &&
+                    (pt == 0 || pt == 8)) {
+                    strcpy(codec->name, pt == 0 ? "PCMU" : "PCMA");
+                    codec->clock_rate = 8000;
+                    codec->channels = 1;
+                }
+                media->codec_count++;
+            }
         }
-    }
 
- 
+        sdp->media_count++;
+        *out_media = media;
+        return 0;
+    }
+}
+
 /* =============================================================================
  * Attribute Parsers
  * ============================================================================= */
 
-static int parse_attribute_line(sdp_media_t *media, const char *line) {
+static void parse_rtcp_port(sdp_media_t *media, const char *value) {
+    unsigned port = 0;
+    if (*value < '0' || *value > '9') return;
+    while (*value >= '0' && *value <= '9') {
+        port = port * 10 + (unsigned)(*value++ - '0');
+        if (port > UINT16_MAX) return;
+    }
+    if (!port) return;
+    while (*value == ' ' || *value == '\t') ++value;
+    if (!strncmp(value, "IN IP4 ", 7) || !strncmp(value, "IN IP6 ", 7)) {
+        value += 7;
+        const size_t length = strlen(media->connection_addr);
+        if (!length || strncmp(value, media->connection_addr, length)) return;
+        value += length;
+        while (*value == ' ' || *value == '\t') ++value;
+    }
+    if (!*value)
+        media->rtcp_port = (uint16_t)port;
+}
+
+static int parse_attribute_line(sdp_media_t *media, const char *line, int *direction_set) {
     const char *YYCURSOR = line;
-    const char *YYMARKER;
+    const char *YYMARKER = line;
+    (void)YYMARKER;
 
     /*!re2c
         re2c:define:YYCTYPE = "char";
@@ -499,8 +588,7 @@ static int parse_attribute_line(sdp_media_t *media, const char *line) {
         }
 
         "end-of-candidates" {
-            if ((*YYCURSOR != '\r' && *YYCURSOR != '\n' &&
-                 *YYCURSOR != '\0') || media->end_of_candidates)
+            if (*YYCURSOR != '\0' || media->end_of_candidates)
                 return -1;
             media->end_of_candidates = 1;
             return 0;
@@ -508,24 +596,18 @@ static int parse_attribute_line(sdp_media_t *media, const char *line) {
 
         // ice-ufrag:abcd
         "ice-ufrag:" {
-            const char *p = YYCURSOR;
-            while (*p && *p != '\r' && *p != '\n') p++;
-            size_t len = p - YYCURSOR;
+            size_t len = strlen(YYCURSOR);
             if (len < sizeof(media->ice_ufrag)) {
-                memcpy(media->ice_ufrag, YYCURSOR, len);
-                media->ice_ufrag[len] = '\0';
+                memcpy(media->ice_ufrag, YYCURSOR, len + 1);
             }
             return 0;
         }
 
         // ice-pwd:1234567890abcdef
         "ice-pwd:" {
-            const char *p = YYCURSOR;
-            while (*p && *p != '\r' && *p != '\n') p++;
-            size_t len = p - YYCURSOR;
+            size_t len = strlen(YYCURSOR);
             if (len < sizeof(media->ice_pwd)) {
-                memcpy(media->ice_pwd, YYCURSOR, len);
-                media->ice_pwd[len] = '\0';
+                memcpy(media->ice_pwd, YYCURSOR, len + 1);
             }
             return 0;
         }
@@ -535,36 +617,35 @@ static int parse_attribute_line(sdp_media_t *media, const char *line) {
             return parse_fingerprint(media, YYCURSOR);
         }
 
-        // setup:actpass|active|passive
-        "setup:actpass" {
+        // setup:actpass|active|passive (must match complete attribute)
+        "setup:actpass\x00" {
             media->setup = SDP_ROLE_ACTPASS;
             return 0;
         }
 
-        "setup:active" {
+        "setup:active\x00" {
             media->setup = SDP_ROLE_ACTIVE;
             return 0;
         }
 
-        "setup:passive" {
+        "setup:passive\x00" {
             media->setup = SDP_ROLE_PASSIVE;
             return 0;
         }
 
         // mid:0
         "mid:" {
-            const char *p = YYCURSOR;
-            while (*p && *p != '\r' && *p != '\n') p++;
-            size_t len = p - YYCURSOR;
+            size_t len = strlen(YYCURSOR);
             if (len < sizeof(media->mid)) {
-                memcpy(media->mid, YYCURSOR, len);
-                media->mid[len] = '\0';
+                memcpy(media->mid, YYCURSOR, len + 1);
             }
             return 0;
         }
 
-        // rtcp-mux
-        "rtcp-mux" {
+        "rtcp:" { parse_rtcp_port(media, YYCURSOR); return 0; }
+
+        // rtcp-mux (must match complete attribute)
+        "rtcp-mux\x00" {
             media->rtcp_mux = 1;
             return 0;
         }
@@ -574,24 +655,28 @@ static int parse_attribute_line(sdp_media_t *media, const char *line) {
             return parse_extmap(media, YYCURSOR);
         }
 
-        // sendrecv|sendonly|recvonly|inactive
-        "sendrecv" {
+        // sendrecv|sendonly|recvonly|inactive (must match complete attribute)
+        "sendrecv\x00" {
             media->direction = SDP_DIRECTION_SENDRECV;
+            if (direction_set) *direction_set = 1;
             return 0;
         }
 
-        "sendonly" {
+        "sendonly\x00" {
             media->direction = SDP_DIRECTION_SENDONLY;
+            if (direction_set) *direction_set = 1;
             return 0;
         }
 
-        "recvonly" {
+        "recvonly\x00" {
             media->direction = SDP_DIRECTION_RECVONLY;
+            if (direction_set) *direction_set = 1;
             return 0;
         }
 
-        "inactive" {
+        "inactive\x00" {
             media->direction = SDP_DIRECTION_INACTIVE;
+            if (direction_set) *direction_set = 1;
             return 0;
         }
 
@@ -607,15 +692,19 @@ static int parse_attribute_line(sdp_media_t *media, const char *line) {
             return 0;
         }
 
-        // rtcp-fb (feedback)
+        // rtcp-fb (feedback) - bounded to current single line
         "rtcp-fb:" {
-            int pt = atoi(YYCURSOR);
-            const char *p = YYCURSOR;
-            while (*p && *p != ' ') p++;
-            if (*p) p++;
+            if (*YYCURSOR < '0' || *YYCURSOR > '9')
+                return 0;
+            char *end = NULL;
+            long pt = strtol(YYCURSOR, &end, 10);
+            if (end == YYCURSOR || (*end != ' ' && *end != '\t') || pt < 0 || pt > 127)
+                return 0;
+            const char *p = end;
+            while (*p == ' ' || *p == '\t') p++;
 
             for (int i = 0; i < media->codec_count; i++) {
-                if (media->codecs[i].payload_type == pt) {
+                if (media->codecs[i].payload_type == (int)pt) {
                     if (strstr(p, "nack")) media->codecs[i].supports_nack = 1;
                     if (strstr(p, "pli")) media->codecs[i].supports_pli = 1;
                     if (strstr(p, "fir")) media->codecs[i].supports_fir = 1;
@@ -627,23 +716,58 @@ static int parse_attribute_line(sdp_media_t *media, const char *line) {
             return 0;
         }
 
-        // ssrc:12345 cname:...
+        // ssrc:12345 cname:... / msid:<stream> [<track>] (merge by SSRC)
         "ssrc:" {
-            uint32_t ssrc = strtoul(YYCURSOR, NULL, 10);
-            if (media->ssrc_count < SDP_MAX_SSRCS) {
-                media->ssrcs[media->ssrc_count].ssrc = ssrc;
-                const char *p = strchr(YYCURSOR, ' ');
-                if (p && strncmp(p + 1, "cname:", 6) == 0) {
-                    p += 7;
-                    const char *end = p;
-                    while (*end && *end != '\r' && *end != '\n') end++;
-                    size_t len = end - p;
-                    if (len < sizeof(media->ssrcs[media->ssrc_count].cname)) {
-                        memcpy(media->ssrcs[media->ssrc_count].cname, p, len);
-                        media->ssrcs[media->ssrc_count].cname[len] = '\0';
+            if (*YYCURSOR < '0' || *YYCURSOR > '9')
+                return 0;
+            char *end = NULL;
+            unsigned long long ssrc_val = strtoull(YYCURSOR, &end, 10);
+            if (end == YYCURSOR || (*end != ' ' && *end != '\t') || ssrc_val > UINT32_MAX)
+                return 0;
+
+            uint32_t ssrc = (uint32_t)ssrc_val;
+            sdp_ssrc_t *entry = NULL;
+            for (int i = 0; i < media->ssrc_count; i++) {
+                if (media->ssrcs[i].ssrc == ssrc) {
+                    entry = &media->ssrcs[i];
+                    break;
+                }
+            }
+            if (!entry) {
+                if (media->ssrc_count >= SDP_MAX_SSRCS)
+                    return 0;
+                entry = &media->ssrcs[media->ssrc_count++];
+                memset(entry, 0, sizeof(*entry));
+                entry->ssrc = ssrc;
+            }
+
+            const char *p = end;
+            while (*p == ' ' || *p == '\t') p++;
+            if (strncmp(p, "cname:", 6) == 0) {
+                p += 6;
+                size_t len = strlen(p);
+                if (len < sizeof(entry->cname)) {
+                    memcpy(entry->cname, p, len + 1);
+                }
+            } else if (strncmp(p, "msid:", 5) == 0) {
+                p += 5;
+                const char *stream_start = p;
+                while (*p && *p != ' ' && *p != '\t') p++;
+                size_t stream_len = (size_t)(p - stream_start);
+                if (stream_len > 0 && stream_len < sizeof(entry->msid)) {
+                    memcpy(entry->msid, stream_start, stream_len);
+                    entry->msid[stream_len] = '\0';
+                }
+                while (*p == ' ' || *p == '\t') p++;
+                if (*p) {
+                    const char *track_start = p;
+                    while (*p && *p != ' ' && *p != '\t') p++;
+                    size_t track_len = (size_t)(p - track_start);
+                    if (track_len > 0 && track_len < sizeof(entry->track_id)) {
+                        memcpy(entry->track_id, track_start, track_len);
+                        entry->track_id[track_len] = '\0';
                     }
                 }
-                media->ssrc_count++;
             }
             return 0;
         }
@@ -660,24 +784,34 @@ static int parse_attribute_line(sdp_media_t *media, const char *line) {
  * ============================================================================= */
 
 static int parse_rtpmap(sdp_media_t *media, const char *value) {
-    int pt;
+    int pt = -1;
     char name[32];
-    int clock_rate;
+    int clock_rate = 0;
     int channels = 1;
+    int matched;
 
-    if (sscanf(value, "%d %31[^/]/%d/%d", &pt, name, &clock_rate, &channels) >= 3 ||
-        sscanf(value, "%d %31[^/]/%d", &pt, name, &clock_rate) >= 3) {
+    matched = sscanf(value, "%d %31[^/ \t]/%d/%d", &pt, name, &clock_rate, &channels);
+    if (matched < 3) {
+        channels = 1;
+        matched = sscanf(value, "%d %31[^/ \t]/%d", &pt, name, &clock_rate);
+    }
+    if (matched < 3 || pt < 0 || pt > 127 || name[0] == '\0' ||
+        clock_rate <= 0 || channels < 1) {
+        return -1;
+    }
 
-        for (int i = 0; i < media->codec_count; i++) {
-            if (media->codecs[i].payload_type == pt) {
-                strncpy(media->codecs[i].name, name, sizeof(media->codecs[i].name) - 1);
-                media->codecs[i].clock_rate = clock_rate;
-                media->codecs[i].channels = channels;
-                return 0;
-            }
+    for (int i = 0; i < media->codec_count; i++) {
+        if (media->codecs[i].payload_type == pt) {
+            strncpy(media->codecs[i].name, name, sizeof(media->codecs[i].name) - 1);
+            media->codecs[i].name[sizeof(media->codecs[i].name) - 1] = '\0';
+            media->codecs[i].clock_rate = clock_rate;
+            media->codecs[i].channels = channels;
+            return 0;
         }
     }
-    return -1;
+
+    /* Valid rtpmap for a payload type dropped beyond SDP_MAX_CODECS: ignore cleanly. */
+    return 0;
 }
 
 static int parse_fmtp(sdp_media_t *media, const char *value) {
@@ -688,6 +822,7 @@ static int parse_fmtp(sdp_media_t *media, const char *value) {
         for (int i = 0; i < media->codec_count; i++) {
             if (media->codecs[i].payload_type == pt) {
                 strncpy(media->codecs[i].fmtp, fmtp, sizeof(media->codecs[i].fmtp) - 1);
+                media->codecs[i].fmtp[sizeof(media->codecs[i].fmtp) - 1] = '\0';
                 return 0;
             }
         }
@@ -696,12 +831,9 @@ static int parse_fmtp(sdp_media_t *media, const char *value) {
 }
 
 static int parse_candidate(sdp_media_t *media, const char *line) {
-    char candidate[SDP_CANDIDATE_CAPACITY];
-    size_t length = strcspn(line, "\r\n");
-    if (length >= sizeof(candidate)) return -1;
-    memcpy(candidate, line, length);
-    candidate[length] = '\0';
-    return sdp_media_add_candidate(media, candidate);
+    size_t length = strlen(line);
+    if (length >= SDP_CANDIDATE_CAPACITY) return -1;
+    return sdp_media_add_candidate(media, line);
 }
 
 static int parse_fingerprint(sdp_media_t *media, const char *value) {
@@ -710,7 +842,9 @@ static int parse_fingerprint(sdp_media_t *media, const char *value) {
 
     if (sscanf(value, "%15s %127s", hash, fingerprint) == 2) {
         strncpy(media->fingerprint_hash, hash, sizeof(media->fingerprint_hash) - 1);
+        media->fingerprint_hash[sizeof(media->fingerprint_hash) - 1] = '\0';
         strncpy(media->fingerprint, fingerprint, sizeof(media->fingerprint) - 1);
+        media->fingerprint[sizeof(media->fingerprint) - 1] = '\0';
         return 0;
     }
     return -1;
@@ -732,26 +866,25 @@ static int parse_extmap(sdp_media_t *media, const char *value) {
     }
 
     id = strtol(value, &end, 10);
-    if (id <= 0 || id > 14 || !end) {
+    if (id <= 0 || id > 14 || !end || end == value) {
         return -1;
     }
 
     if (*end == '/') {
-        while (*end && *end != ' ' && *end != '\t' && *end != '\r' && *end != '\n') {
+        while (*end && *end != ' ' && *end != '\t') {
             end++;
         }
     }
     while (*end == ' ' || *end == '\t') {
         end++;
     }
-    if (*end == '\0' || *end == '\r' || *end == '\n') {
+    if (*end == '\0') {
         return -1;
     }
 
     uri_start = end;
     uri_end = uri_start;
-    while (*uri_end && *uri_end != ' ' && *uri_end != '\t' &&
-           *uri_end != '\r' && *uri_end != '\n') {
+    while (*uri_end && *uri_end != ' ' && *uri_end != '\t') {
         uri_end++;
     }
 

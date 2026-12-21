@@ -38,16 +38,16 @@ flowchart TB
   Platform["target platform"]
 
   Shared["Shared media/runtime
-Core · Crypto · Speech · Recognition
+Core · Crypto
 Codec · Muxer · Demuxer · Transport · RTSP
 SDP · DataChannel · RTC · WebRTCSignaling"]
 
   Device["Device/client capability
 ClientProcessing · Player · RTCClient
-Salts Capture/Playback"]
+TurboMedia Capture/Playback"]
 
   Desktop["Linux/Windows capability
-Server · Streamer · Pipeline · ServerRTSP
+Server · Streamer · StreamGraph Media · ServerRTSP
 WebRTC facade · Room/SFU/IVR apps"]
 
   Mobile["Android/iOS capability
@@ -65,11 +65,11 @@ mobile adapters"]
 
 | Directory | Responsibility |
 | --- | --- |
-| `media/` | Media runtime, codecs, containers, playback, processing, and device adapters |
+| `media/` | Codecs, containers, player, client processing, and media runtime |
+| `device_io/` | Native device capture, PCM playback, and Android/iOS integration |
 | `sip/` | SIP signaling and client, SDP, RTP/RTCP, RTP ICE, and voice SDK tests |
-| `streaming/` | CNet and HTTP adapters, RTSP, desktop RTSP server adapter, HLS/DASH/RTMP/HTTP-FLV streamers, and YAML pipeline |
+| `streaming/` | CNet and HTTP adapters, RTSP, desktop RTSP server adapter, and HLS/DASH/RTMP/HTTP-FLV streamers |
 | `webrtc/` | RTC and DataChannel libraries, signaling, and RTC applications |
-| `streamgraph/` | Typed media graph and provider integration |
 
 Muxer and demuxer share format code in `media/containers/common/`.
 `turbo_media_transport` provides the CNet, HTTP, and URL adapters.
@@ -99,28 +99,30 @@ The shared layer is always built.
 - FFmpeg types do not enter the public media ABI.
 
 `media/containers/common/codec_helpers` remains internal to the classic
-muxer/demuxer/streamer path. Pipeline keeps native FFmpeg packet/frame timing
+muxer/demuxer/streamer path. StreamGraph keeps native FFmpeg packet/frame timing
 inside its own graph.
 
 ## 4. Device and local media path
 
-Capture and playback are normal TurboMedia dependencies on every supported
-platform.
+The `device_io` module groups [Capture/Playback](device_io/capture_playback/README.md)
+and [mobile integration](device_io/mobile/README.md). Capture/Playback owns
+native devices and exports the `turbo_media_capture_playback` library. The
+mobile targets integrate it with Android and iOS platform services.
 
 ```mermaid
 flowchart LR
-  Capture["Salts::Capture"]
+  Capture["Capture"]
   Processing["ClientProcessing"]
   Queue["bounded queues"]
   Codec["Codec / FFmpeg"]
-  Playback["Salts::Playback"]
+  Playback["Playback"]
 
   Capture --> Processing --> Queue --> Codec --> Playback
 ```
 
 `turbo_media_client_processing` owns processing lifecycle and bounded queues.
 `turbo_media_player` combines container/codec logic with playback.
-Platform adapters never replace Salts device ownership.
+Mobile platform adapters delegate native device lifetime to Capture/Playback.
 
 ### SIP voice
 
@@ -132,7 +134,7 @@ and stop, and resource drain across the two owners.
 
 `SIP`, `RTP`, `SDP`, and `AudioCodec` can be installed together as static
 components. PCM is the device boundary. Apps can supply their own audio I/O or
-use `Salts::Media`. SIP code links `turbo_media_sip`; media packet code links
+use `turbo_media_capture_playback`. SIP code links `turbo_media_sip`; media packet code links
 `turbo_media_rtp`.
 
 `sip_registration_poll` drives REGISTER retries and renewal from the signaling
@@ -228,7 +230,7 @@ flowchart LR
 The Linux/Windows WebRTC facade additionally integrates desktop
 `ServerRuntime`. Android/macOS/iOS do not create that target.
 
-RTC, SIP media, Pipeline, and the recorder use the packet ABI from
+RTC, SIP media, StreamGraph, and the recorder use the packet ABI from
 `turbo_media_rtp`. Keeping both serializers would require callers to choose
 between incompatible packet layouts with the same symbol. The common packet type
 keeps opaque extension bytes and exposes decoded one-byte extensions for RTC.
@@ -246,7 +248,7 @@ its callers together. The wire packet format and stored media require no migrati
 On desktop platforms its server adapter connects RTSP sessions to the source
 runtime in `media/runtime`.
 
-RTSP, WebRTC, and Pipeline share runtime handles and call the same media-source
+RTSP, WebRTC, and StreamGraph share runtime handles and call the same media-source
 and server APIs. Two shared libraries gave the server runtime a separate binary
 dependency on the source registry. A single `turbo_media_runtime` library
 provides both APIs to these callers and removes one desktop shared library.
@@ -261,7 +263,7 @@ SDK and its callers together. Existing media and configuration remain valid.
 Linux and Windows additionally build:
 
 - `turbo_media_streamer`
-- `turbo_media_pipeline`
+- `turbo_media_streamgraph_media`
 - `turbo_media_server_rtsp`
 - `turbo_media_webrtc`
 - RoomService / SFU / IVR / signaling applications
@@ -273,18 +275,22 @@ RulesForge is required only for this desktop capability.
 `turbo_media_streamer` provides HLS, DASH, RTMP, and HTTP-FLV on top of the
 shared codec/container/transport graph.
 
-### Pipeline
+### StreamGraph Media
 
-`turbo_media_pipeline` executes bounded YAML graphs.
+`turbo_media_streamgraph_media` lowers v2 YAML to an immutable StreamGraph
+program. The adapter executes the program on the owning thread through CFlow.
+It binds each track to ordered sink edges. FFmpeg or Runtime/RTP owns media
+buffers, format negotiation, and drain.
 
 The [monitoring console design](docs/design/monitoring-console-zh.md) describes
-an application that uses Pipeline for program video and manages source health,
+an application that uses StreamGraph for program video and manages source health,
 operator alerts, and recording independently.
 
 ```mermaid
 flowchart TB
-  YAML["pipeline/v1 YAML"]
-  Validate["parse + validate + compile"]
+  YAML["StreamGraph v2 YAML"]
+  Program["Immutable StreamGraph program"]
+  CFlow["CFlow execution"]
 
   FFIn["FFmpeg input"]
   Graph["decode → filter → encode"]
@@ -293,20 +299,19 @@ flowchart TB
   Runtime["runtime/RTP input"]
   Relay["relay / transcode"]
 
-  YAML --> Validate
-  Validate --> FFIn --> Graph --> Output
-  Validate --> Runtime --> Relay
+  YAML --> Program --> CFlow
+  CFlow --> FFIn --> Graph --> Output
+  CFlow --> Runtime --> Relay
 ```
 
-Pipeline does not become a hidden generic state machine. Orchestration/state
-semantics remain separate from media graph execution.
+The application owns scheduling between graphs and manages failure recovery.
 
 ## 7. Mobile adapters
 
-`media/mobile` selects adapters only from target platform:
+`device_io/mobile` selects adapters only from target platform:
 
-- Android → `media/mobile/android`
-- iOS → `media/mobile/ios`
+- Android → `device_io/mobile/android`
+- iOS → `device_io/mobile/ios`
 
 There is no mobile-only compatibility build. The normal platform build must
 configure, compile, and install the same TurboMedia graph.
@@ -342,15 +347,18 @@ iOS device/simulator   # tracked until native path is ready
 Each platform follows:
 
 ```text
-latest released SDKs
-→ vcpkg --only-binarycaching
-→ configure
+restore locked split SDKs
+→ install the product manifest using vcpkg-cache master
+→ export the media SDK with Slate
 → build
 → test where executable
 → install
 ```
 
-No source-build fallback is permitted in a consumer gate.
+The shared action selects the vcpkg tool, overlay ports and triplets.
+The product runs vcpkg install using the shared tool's absolute path.
+A cache miss builds the requested package from source. SDK restoration,
+integrity checks and build failures stop the job.
 
 ## 10. Media dependency cache
 
@@ -362,17 +370,22 @@ vcpkg-overlays/x265
 vcpkg-overlays/libsrtp
 ```
 
-Persistent multi-platform binary-cache production belongs to
-`qigao/vcpkg-cache`. TurboMedia platform builds consume that L2 read-only.
+TurboMedia platform builds install the product manifest using shared overlays
+from [vcpkg-cache master](https://github.com/qigao/vcpkg-cache/tree/master).
+The platform and FFmpeg workflows use the product manifest. Full-source RTSP
+TSan uses the shared foundation manifest. Each job restores and saves a files
+cache scoped by manifest and target/host triplets. vcpkg checks the exact ABI
+of each package. The cache revision is a content key, never a checkout ref.
 
 ```mermaid
 flowchart LR
   Recipe["TurboMedia media recipes"]
-  Producer["qigao/vcpkg-cache producer"]
-  L2["GitHub Packages L2"]
+  Shared["vcpkg-cache master"]
+  Install["vcpkg manifest install"]
   Build["TurboMedia platform build"]
 
-  Recipe --> Producer --> L2 --> Build
+  Recipe --> Install --> Build
+  Shared --> Install
 ```
 
 ## 11. Dependency direction
@@ -422,6 +435,6 @@ Tracked external evidence includes:
 
 ## 14. Related documents
 
-- `streaming/pipeline/README.md`
+- [Orbit StreamGraph media adapter](https://github.com/qigao/Orbit/tree/master/streamgraph/media)
 - `webrtc/docs/README.md`
 - `README.md`

@@ -109,6 +109,8 @@ TURBO_MEDIA_C_API turbo_rtc_client_status_t turbo_rtc_client_prepare(
  * Performs the WHIP POST + answer application + trickle ICE PATCH
  * synchronously on the owner thread. Success enters CONNECTING; poll() drives
  * ICE/DTLS/SRTP until CONNECTED.
+ * If negotiation fails after receiving a valid Location, start() attempts to
+ * DELETE the resource. If cleanup fails, stop() can retry the DELETE.
  */
 TURBO_MEDIA_C_API turbo_rtc_client_status_t turbo_rtc_client_start(
     turbo_rtc_client_t *client);
@@ -150,8 +152,8 @@ TURBO_MEDIA_C_API turbo_rtc_client_status_t turbo_rtc_client_send_audio(
 
 /*
  * Stops local media/PeerConnection ownership and DELETEs the WHIP resource.
- * DELETE accepts 200/204/404. A remote cleanup failure is surfaced as EHTTP;
- * no signaling/backend fallback is attempted.
+ * DELETE accepts 200/204/404. A remote cleanup failure returns EHTTP and
+ * retains the resource so stop() can retry from FAILED.
  */
 TURBO_MEDIA_C_API turbo_rtc_client_status_t turbo_rtc_client_stop(
     turbo_rtc_client_t *client);

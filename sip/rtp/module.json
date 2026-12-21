@@ -1,5 +1,11 @@
 {
   "targets": {
+    "turbo_media_rtcp_xr_test_driver": {
+      "kind": "executable",
+      "testOnly": true,
+      "sources": {"files": ["test_rtcp_xr.c"]},
+      "private": {"deps": ["tinytest", "turbo_media_rtp"]}
+    },
     "turbo_media_rtp": {
       "kind": "static",
       "sources": {
@@ -113,7 +119,14 @@
             "to": "include"
           }
         ]
-      }
+      },
+      "variants": [{"when": {"features": "orbit-sdk"}, "install": {"packageDeps": true}}]
+    }
+  },
+  "tests": {
+    "turbo_media_rtcp_xr_test": {
+      "program": "${artifact:turbo_media_rtcp_xr_test_driver}",
+      "timeout": 5
     }
   }
 }

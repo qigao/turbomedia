@@ -1,5 +1,12 @@
 {
   "targets": {
+    "turbo_media_ps_live": {
+      "kind": "static",
+      "sources": {"files": ["mpeg/ps_live.c"]},
+      "public": {"includeDirs": ["mpeg"]},
+      "private": {"flags": ["-Wall", "-Wextra"]},
+      "install": {"headers": [{"from": "mpeg/ps_live.h", "to": "include/turbo_media/ps"}]}
+    },
     "turbo_media_common_objects": {
       "kind": "static",
       "sources": {

@@ -3,7 +3,7 @@ description: Install the repository's pinned Slate CLI for the runner
 inputs:
   version:
     description: Slate version required by the build manifest
-    default: '0.1.26'
+    default: '0.1.28'
 runs:
   using: composite
   steps:

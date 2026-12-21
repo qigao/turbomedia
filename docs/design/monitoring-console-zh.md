@@ -24,16 +24,16 @@ flowchart LR
     B -->|"已发布的布局版本"| C
 ```
 
-应用层持有设备台账、会话策略、告警、录像目录和布局。媒体库通过已有公开 API 接入。首版采用同一服务内的独立任务和有界队列，便于在同一节点复用输入。跨进程媒体服务适合已有网关的部署，但需要另外处理网络开销、进程间的时间映射和恢复。直接扩展现有 YAML 图适合固定转码任务。当前 Pipeline 的多输出依次同步写入且共用失败域，适合一起成功或失败的目的端。监控台需要预览、归档和发布各自隔离，因此由应用层调度。 [Pipeline 输出契约](../../streaming/pipeline/README.md)
+应用层持有设备台账、会话策略、告警、录像目录和布局。媒体库通过已有公开 API 接入。首版采用同一服务内的独立任务和有界队列，便于在同一节点复用输入。跨进程媒体服务适合已有网关的部署，但需要另外处理网络开销、进程间的时间映射和恢复。直接扩展现有 YAML 图适合固定转码任务。当前 StreamGraph 的多输出依次同步写入且共用失败域，适合一起成功或失败的目的端。监控台需要预览、归档和发布各自隔离，因此由应用层调度。 [StreamGraph 输出契约](https://github.com/qigao/Orbit/blob/master/streamgraph/media/README.md)
 
 | 模块 | 已有入口 | 监控应用需补齐 |
 | --- | --- | --- |
 | 设备和媒体接入 | RTSP 协议及服务端适配、FFmpeg URL 接入、`TurboMedia::MediaRuntime` 的媒体源注册和发布 | 主动拉流会话、设备能力探测、重连与每路时间映射 |
-| 实时画面 | Pipeline 合成器支持带位置、尺寸、透明度的图层和辅路帧提交 | 将解码帧接入共享时间轴，构建值班预览和固定节奏的节目画布 |
+| 实时画面 | StreamGraph 合成器支持带位置、尺寸、透明度的图层和辅路帧提交 | 将解码帧接入共享时间轴，构建值班预览和固定节奏的节目画布 |
 | 归档 | 容器封装和现有 `turbo_recorder` 接口 | 分段、目录索引、留存、磁盘配额和重启修复 |
 | 控制和传输 | 现有 Chttp 服务模式、WebRTC 播放路径及 RTSP、RTMP 输出 | 设备、告警、布局和录像的授权接口，预览与节目发布的控制 |
 
-[MediaRuntime](../../media/runtime/include/turbo_media_source.h) · [合成器](../../streaming/pipeline/include/turbo_pipeline_compositor.h) · [录像接口](../../webrtc/include/turbo_recorder.h) · [RTSP 适配器](../../streaming/rtsp/rtsp_server_adapter.c) · [RTMP 输出](../../examples/ffmpeg_pipeline.yml)
+[MediaRuntime](../../media/runtime/include/turbo_media_source.h) · [合成器](https://github.com/qigao/Orbit/blob/master/streamgraph/media/include/turbo_streamgraph_media_compositor.h) · [录像接口](../../webrtc/include/turbo_recorder.h) · [RTSP 适配器](../../streaming/rtsp/rtsp_server_adapter.c) · [RTMP 输出](https://github.com/qigao/Orbit/blob/master/streamgraph/media/examples/ffmpeg_streamgraph.yml)
 
 ## 设备接入与时间轴
 
@@ -49,9 +49,9 @@ flowchart LR
 | 告警和回放 | 点击告警定位对应通道，切换到事发时刻，按权限接管 PTZ | 录像播放器使用独立会话，回看和导出期间实时网格可继续接收。 |
 | 预监和节目 | 从预设创建布局，先预监，再发布。预设包括画布和各图层的 `source_id`、矩形、透明度及顺序。 | 节目按独立时钟生成固定帧率输出。单路掉线时其图层到期并显示占位，其他格子继续出画。OBS 通过 RTSP 拉节目流，RTMP 可送至媒体服务。 |
 
-预设采用版本号。位置调整调用现有 `turbo_pipeline_compositor_set_positions()`，在一帧内更新全部坐标。改变来源、尺寸、透明度或叠放顺序时，先准备新的合成器和节目代次，确认首个可用画面后再启用。准备失败时原节目继续输出。若要在同一会话内平滑切换，输出端需验证编码参数兼容并从关键帧切入。分辨率或编码格式改变则给出重新连接状态。首版最多接纳一个运行版本和一个待启用版本，两者均占用明确的内存及编码预算。
+预设采用版本号。位置调整调用现有 `turbo_streamgraph_media_compositor_set_positions()`，在一帧内更新全部坐标。改变来源、尺寸、透明度或叠放顺序时，先准备新的合成器和节目代次，确认首个可用画面后再启用。准备失败时原节目继续输出。若要在同一会话内平滑切换，输出端需验证编码参数兼容并从关键帧切入。分辨率或编码格式改变则给出重新连接状态。首版最多接纳一个运行版本和一个待启用版本，两者均占用明确的内存及编码预算。
 
-节目时钟与输入解耦需要新增一个固定节奏的应用画布供给适配。现有合成器跟随绑定 Pipeline 的主视频帧，工程验证可以先使用一条明确的参考源驱动。随后用稳定画布作为主路，把原主摄像机也作为画布上的输入。值班告警提示和摄像机标签在操作台独立绘制。对外节目图层仅包含发布确认的内容。 [合成时间轴和位置更新](../../streaming/pipeline/docs/video-compositor-design-zh.md)
+节目时钟与输入解耦需要新增一个固定节奏的应用画布供给适配。现有合成器跟随绑定 StreamGraph 的主视频帧，工程验证可以先使用一条明确的参考源驱动。随后用稳定画布作为主路，把原主摄像机也作为画布上的输入。值班告警提示和摄像机标签在操作台独立绘制。对外节目图层仅包含发布确认的内容。 [合成时间轴和位置更新](https://github.com/qigao/Orbit/blob/master/streamgraph/media/docs/video-compositor-design-zh.md)
 
 ## 状态检测与告警
 
@@ -111,4 +111,4 @@ flowchart LR
 2. **告警与录像**。单机分段归档、告警跳转实时与历史、确认和导出。验证写满磁盘、重启发生在改名或事务边界、读取期间保留清理。录制故障在时间线上显示缺口，预览持续可用。两个值班员同时操作时只提交一次状态变更。
 3. **对外发布与控制**。接入独立节目时钟、预监与发布、RTSP/RTMP 输出和 ONVIF PTZ。让 OBS 接收实际合成画面并核对输出内容。断开一路来源或暂停接收端，验证剩余画面、告警及原始录像的独立进度。用实测持续运行结果决定各项配额。
 
-迁移从已经运行的 Pipeline 或 RTSP 输出开始，按设备逐组导入监控配置。原有图配置可并行保留。上线前导出布局和设备清单并备份归档目录。回滚时把播放地址切回原有媒体服务，独立停用监控应用，将目录和录像保留作只读回溯。
+迁移从已经运行的 StreamGraph 或 RTSP 输出开始，按设备逐组导入监控配置。原有图配置可并行保留。上线前导出布局和设备清单并备份归档目录。回滚时把播放地址切回原有媒体服务，独立停用监控应用，将目录和录像保留作只读回溯。

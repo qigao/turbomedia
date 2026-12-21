@@ -9,22 +9,12 @@
         "config": "benchmark"
       },
       "private": {
-        "deps": ["tinytest", "turbo_media_test_helpers", "turbo_media_codec", "media"],
+        "deps": ["tinytest", "turbo_media_test_helpers", "turbo_media_codec", "turbo_media_capture_playback"],
         "includeDirs": [".", "../codec/include"]
       },
       "test": {
         "labels": ["performance"]
       }
-    },
-    "turbo_media_test_capture": {
-      "kind": "executable",
-      "sources": {
-        "files": ["test_capture.c"]
-      },
-      "private": {
-        "deps": ["tinytest", "media"]
-      },
-      "test": {}
     },
     "turbo_media_test_helpers": {
       "kind": "static",
@@ -42,7 +32,7 @@
         "files": ["test_integration.c"]
       },
       "private": {
-        "deps": ["tinytest", "turbo_media_codec", "media"],
+        "deps": ["tinytest", "turbo_media_codec", "turbo_media_capture_playback"],
         "includeDirs": ["../codec/include"]
       },
       "test": {}

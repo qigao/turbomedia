@@ -1,321 +1,6 @@
-#include "whep_udp_proxy.h"
-#include "turbo_media_webrtc.h"
-#include "turbo_media_webrtc_backend.h"
-#include "turbo_pipeline.h"
-#include "turbo_peer_connection.h"
-#include "turbo_srtp.h"
-#include <turbo_rtp_packet.h>
-#include <turbo_rtsp_rtp.h>
-#include <turbo_rtcp_cname.h>
-#include <turbo_sdp.h>
-#include <ice/salts_ice.h>
-#include <core/clock.h>
-#include <core/platform.h>
-#include <core/uuid.h>
-#include <tinytest.h>
-#include <threads/threads.h>
-#include <stdatomic.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include "webrtc_test_fixture.h"
 
 #ifdef TURBO_MEDIA_HAS_WEBRTC
-
-#define CHECK_KEY(key, expected_vhost, expected_app, expected_stream) \
-    do {                                                             \
-        check_equal((key).vhost, (expected_vhost));                 \
-        check_equal((key).app, (expected_app));                     \
-        check_equal((key).stream, (expected_stream));               \
-    } while (0)
-
-#define RTC_TEST_ANSWER "v=0\r\n"
-#define RTC_TEST_OFFER "v=0\r\n"
-
-typedef struct {
-    int mode;
-    int emit_connected;
-    int fail_send;
-    int create_count;
-    int destroy_count;
-    int add_send_track_count;
-    int start_track_count;
-    atomic_int send_count;
-    int pump_count;
-    int ice_count;
-    int last_sent_track_id;
-    size_t last_sent_size;
-    uint8_t last_sent_byte;
-} rtc_fake_state_t;
-
-struct turbo_media_webrtc_backend_track_s {
-    turbo_media_webrtc_backend_track_info_t info;
-};
-
-struct turbo_media_webrtc_backend_peer_s {
-    turbo_media_webrtc_backend_config_t config;
-    turbo_media_webrtc_backend_track_t tracks[8];
-    size_t track_count;
-};
-
-static rtc_fake_state_t rtc_fake;
-static turbo_media_webrtc_backend_peer_t *rtc_fake_peer;
-
-static turbo_media_webrtc_backend_peer_t *rtc_fake_create(
-    const turbo_media_webrtc_backend_config_t *config) {
-    turbo_media_webrtc_backend_peer_t *peer;
-
-    if (!config) return NULL;
-    peer = (turbo_media_webrtc_backend_peer_t *)calloc(1, sizeof(*peer));
-    if (!peer) return NULL;
-    peer->config = *config;
-    rtc_fake.create_count++;
-    rtc_fake_peer = peer;
-    return peer;
-}
-
-static void rtc_fake_destroy(turbo_media_webrtc_backend_peer_t *peer) {
-    if (!peer) return;
-    rtc_fake.destroy_count++;
-    if (rtc_fake_peer == peer) rtc_fake_peer = NULL;
-    free(peer);
-}
-
-static int rtc_fake_add_send_track(
-    turbo_media_webrtc_backend_peer_t *peer,
-    const turbo_media_webrtc_backend_track_info_t *info,
-    turbo_media_webrtc_backend_track_t **track) {
-    if (!peer || !info || !track || peer->track_count >= 8) return -1;
-    peer->tracks[peer->track_count].info = *info;
-    *track = &peer->tracks[peer->track_count++];
-    rtc_fake.add_send_track_count++;
-    return 0;
-}
-
-static int rtc_fake_set_remote_offer(turbo_media_webrtc_backend_peer_t *peer,
-                                     const char *offer_sdp) {
-    turbo_media_webrtc_backend_track_t *track;
-
-    if (!peer || !offer_sdp || strcmp(offer_sdp, RTC_TEST_OFFER) != 0) return -1;
-    if (rtc_fake.mode != TURBO_MEDIA_WEBRTC_ROLE_PUBLISHER) return 0;
-    if (peer->track_count >= 8) return -1;
-
-    track = &peer->tracks[peer->track_count++];
-    memset(track, 0, sizeof(*track));
-    track->info.track_id = 0;
-    track->info.type = TURBO_MEDIA_WEBRTC_BACKEND_TRACK_VIDEO;
-    strcpy(track->info.codec_name, "h264");
-    track->info.payload_type = 102;
-    track->info.clock_rate = 90000;
-    return peer->config.on_remote_track(
-        peer->config.user_data, track, &track->info);
-}
-
-static int rtc_fake_create_answer(turbo_media_webrtc_backend_peer_t *peer,
-                                  char *answer_sdp,
-                                  size_t answer_sdp_capacity,
-                                  size_t *answer_sdp_length) {
-    size_t length = strlen(RTC_TEST_ANSWER);
-
-    if (!peer || !answer_sdp || answer_sdp_capacity <= length) return -1;
-    memcpy(answer_sdp, RTC_TEST_ANSWER, length + 1);
-    if (answer_sdp_length) *answer_sdp_length = length;
-    if (peer->config.on_ice_candidate) {
-        peer->config.on_ice_candidate(
-            peer->config.user_data, "candidate:test");
-    }
-    return 0;
-}
-
-static int rtc_fake_add_ice_candidate(turbo_media_webrtc_backend_peer_t *peer,
-                                      const char *candidate) {
-    if (!peer || !candidate || strcmp(candidate, "candidate:remote") != 0) return -1;
-    rtc_fake.ice_count++;
-    return 0;
-}
-
-static int rtc_fake_start_track(turbo_media_webrtc_backend_track_t *track) {
-    if (!track) return -1;
-    rtc_fake.start_track_count++;
-    return 0;
-}
-
-static int rtc_fake_send_rtp(turbo_media_webrtc_backend_track_t *track,
-                             uint8_t *packet, size_t packet_len,
-                             uint64_t sender_ntp, int has_sender_ntp) {
-    (void)sender_ntp;
-    (void)has_sender_ntp;
-    if (!track || !packet || packet_len == 0 || rtc_fake.fail_send) return -1;
-    rtc_fake.last_sent_track_id = track->info.track_id;
-    rtc_fake.last_sent_size = packet_len;
-    rtc_fake.last_sent_byte = packet[packet_len - 1];
-    atomic_fetch_add_explicit(&rtc_fake.send_count, 1, memory_order_release);
-    return 0;
-}
-
-static int rtc_fake_pump(turbo_media_webrtc_backend_peer_t *peer) {
-    if (!peer) return -1;
-    rtc_fake.pump_count++;
-    if (rtc_fake.emit_connected) {
-        rtc_fake.emit_connected = 0;
-        peer->config.on_state(
-            peer->config.user_data, TURBO_MEDIA_WEBRTC_PEER_CONNECTED);
-    }
-    return 0;
-}
-
-static int rtc_fake_apply_ice_sdpfrag(turbo_media_webrtc_backend_peer_t *peer,
-    const char *fragment, size_t fragment_len, char *answer, size_t answer_capacity) {
-    (void)peer;
-    (void)fragment;
-    (void)fragment_len;
-    (void)answer;
-    (void)answer_capacity;
-    /* The native fixture exercises actual fragment negotiation. */
-    return -1;
-}
-
-static const turbo_media_webrtc_backend_ops_t rtc_fake_ops = {
-    rtc_fake_create,
-    rtc_fake_destroy,
-    rtc_fake_add_send_track,
-    rtc_fake_set_remote_offer,
-    rtc_fake_create_answer,
-    rtc_fake_add_ice_candidate,
-    rtc_fake_apply_ice_sdpfrag,
-    rtc_fake_start_track,
-    rtc_fake_send_rtp,
-    rtc_fake_pump
-};
-
-static int rtc_fake_emit_rtp(const uint8_t *packet, size_t packet_len) {
-    if (!rtc_fake_peer || rtc_fake_peer->track_count == 0) return -1;
-    return rtc_fake_peer->config.on_rtp(
-        rtc_fake_peer->config.user_data,
-        &rtc_fake_peer->tracks[0],
-        packet,
-        packet_len);
-}
-
-typedef struct {
-    int count;
-    int error;
-    int track_id;
-    int64_t pts;
-    uint64_t sender_ntp;
-    int has_sender_ntp;
-    int is_keyframe;
-} rtc_capture_t;
-
-static int rtc_capture_frame(const turbo_media_frame_t *frame,
-                             void *user_data) {
-    rtc_capture_t *capture = (rtc_capture_t *)user_data;
-
-    capture->count++;
-    capture->track_id = frame->track_id;
-    capture->pts = frame->pts;
-    capture->sender_ntp = frame->sender_ntp;
-    capture->has_sender_ntp = frame->has_sender_ntp;
-    capture->is_keyframe = frame->is_keyframe;
-    return TURBO_MEDIA_OK;
-}
-
-static void rtc_capture_terminal(int status, void *context) {
-    rtc_capture_t *capture = context;
-    capture->error = status;
-}
-
-/* Record both admitted media rounds. The first SR may arrive before
- * the first RTP on a negotiated SSRC, so test the actual owner metadata
- * rather than assuming that every first packet is unanchored. */
-typedef struct {
-    rtc_capture_t rounds[2][2]; /* round, source track id */
-    atomic_uint counts[2];
-    int error;
-} rtc_native_clock_capture_t;
-
-static int rtc_native_clock_frame(const turbo_media_frame_t *frame, void *context) {
-    rtc_native_clock_capture_t *capture = context;
-    if (frame->track_id < 0 || frame->track_id >= 2)
-        return TURBO_MEDIA_ERR_INVALID;
-    const unsigned id = (unsigned)frame->track_id;
-    const unsigned round = atomic_load_explicit(&capture->counts[id], memory_order_relaxed);
-    if (round >= 2u) return TURBO_MEDIA_ERR_FULL;
-    const int rc = rtc_capture_frame(frame, &capture->rounds[round][id]);
-    if (rc == TURBO_MEDIA_OK)
-        atomic_store_explicit(&capture->counts[id], round + 1u, memory_order_release);
-    return rc;
-}
-
-static void rtc_native_clock_terminal(int status, void *context) {
-    rtc_native_clock_capture_t *capture = context;
-    capture->error = status;
-}
-
-typedef struct {
-    int ice_count;
-    int state_count;
-    turbo_media_webrtc_peer_state_t last_state;
-} rtc_event_capture_t;
-
-static void rtc_capture_ice(turbo_media_webrtc_session_t *session,
-                            const char *candidate,
-                            void *user_data) {
-    rtc_event_capture_t *capture = (rtc_event_capture_t *)user_data;
-
-    check_not_null(session);
-    check_equal(candidate, "candidate:test");
-    capture->ice_count++;
-}
-
-static void rtc_capture_state(turbo_media_webrtc_session_t *session,
-                              turbo_media_webrtc_peer_state_t state,
-                              void *user_data) {
-    rtc_event_capture_t *capture = (rtc_event_capture_t *)user_data;
-
-    check_not_null(session);
-    capture->state_count++;
-    capture->last_state = state;
-}
-
-static turbo_media_track_info_t rtc_h264_track(void) {
-    turbo_media_track_info_t track;
-
-    memset(&track, 0, sizeof(track));
-    track.track_id = 0;
-    track.type = TURBO_MEDIA_TRACK_VIDEO;
-    strcpy(track.codec_name, "h264");
-    track.payload_type = 102;
-    track.clock_rate = 90000;
-    return track;
-}
-
-static turbo_media_server_runtime_t *rtc_test_runtime_create(size_t max_sources, size_t max_subscribers) {
-    const turbo_media_server_config_t config = {
-        .max_sources = max_sources, .command_capacity = 32, .max_frame_bytes = 1024u * 1024u,
-        .source_config = {.max_tracks = 8, .max_subscribers = max_subscribers, .gop_capacity = 16}
-    };
-    return turbo_media_server_runtime_create(&config);
-}
-
-static void rtc_reset_fake(turbo_media_webrtc_role_t mode) {
-    memset(&rtc_fake, 0, sizeof(rtc_fake));
-    atomic_init(&rtc_fake.send_count, 0);
-    rtc_fake.mode = mode;
-    rtc_fake.last_sent_track_id = -1;
-    rtc_fake_peer = NULL;
-}
-
-typedef struct {
-    turbo_pipeline_t *pipeline;
-    turbo_pipeline_status_t status;
-    turbo_pipeline_error_t error;
-} rtc_pipeline_run_t;
-
-static void rtc_run_pipeline(void *parameter) {
-    rtc_pipeline_run_t *run = (rtc_pipeline_run_t *)parameter;
-    run->status = turbo_pipeline_run(run->pipeline, &run->error);
-}
-
 /* SDP is exchanged directly; actual media uses native ICE/DTLS/SRTP. */
 enum { RTC_RTSP_PORT = 20619, RTC_RTSP_REVERSE_PORT = 20620,
        RTC_RTSP_BOUNDED_PORT = 20621, RTC_NATIVE_TIMEOUT_MS = 10000 };
@@ -653,10 +338,17 @@ static int rtc_whep_qualify_repair(turbo_media_webrtc_session_t *session,
     turbo_media_track_t *audio = turbo_media_get_track(ctx, 0);
     uint32_t rtt, age;
     uint64_t generation;
-    if (!audio || turbo_media_track_get_type(audio) != TURBO_RTC_MEDIA_TRACK_AUDIO ||
-        turbo_media_get_path_rtt(ctx, &rtt, &age, &generation) != 0 ||
-        !generation || age >= 30000u || rtt < RTC_WHEP_MIN_RTT_MS || rtt >= 400u) {
-        fprintf(stderr, "WHEP repair: no qualifying audio/path RTT\n");
+    if (!audio || turbo_media_track_get_type(audio) != TURBO_RTC_MEDIA_TRACK_AUDIO) {
+        fprintf(stderr, "WHEP repair: expected audio at track 0\n");
+        return TURBO_MEDIA_ERR_STATE;
+    }
+    if (turbo_media_get_path_rtt(ctx, &rtt, &age, &generation) != 0) {
+        fprintf(stderr, "WHEP repair: selected path RTT unavailable\n");
+        return TURBO_MEDIA_ERR_STATE;
+    }
+    if (!generation || age >= 30000u || rtt < RTC_WHEP_MIN_RTT_MS || rtt >= 400u) {
+        fprintf(stderr, "WHEP repair: unexpected RTT=%u ms age=%u ms generation=%llu\n",
+            rtt, age, (unsigned long long)generation);
         return TURBO_MEDIA_ERR_STATE;
     }
 
@@ -1246,13 +938,9 @@ static int rtc_qualify_send_retirement(turbo_peer_connection_t *peer,
 
     turbo_media_stats_t before = {0}, after = {0};
     int16_t pcm[1920] = {0};
-    turbo_speech_audio_frame_t speech = {
-        .data = (const uint8_t *)pcm, .len = sizeof(pcm),
-        .format = {.sample_rate = 48000, .channels = 2, .bits_per_sample = 16}
-    };
     turbo_media_track_get_stats(track, &before);
     if (turbo_media_track_send_frame(track, (const uint8_t *)pcm, sizeof(pcm), 0) != 0 ||
-        turbo_media_track_send_speech_frame(track, &speech) != 0)
+        turbo_media_track_send_frame(track, (const uint8_t *)pcm, sizeof(pcm), 0) != 0)
         goto done;
     turbo_media_track_get_stats(track, &after);
     if (after.frames_sent != before.frames_sent + 2u ||
@@ -2180,6 +1868,74 @@ suite("turbo_media_webrtc") {
     }
 
     group("session bridge") {
+        it("retains a copy of the backend operations") {
+            turbo_media_server_runtime_t *runtime = rtc_test_runtime_create(2u, 2u);
+            turbo_media_webrtc_session_config_t config = {0};
+            turbo_media_webrtc_backend_ops_t ops = rtc_fake_ops;
+            turbo_media_webrtc_session_t *session = NULL;
+            char answer[64];
+            check_not_null(runtime);
+
+            config.runtime = runtime;
+            config.role = TURBO_MEDIA_WEBRTC_ROLE_PUBLISHER;
+            config.resource_path = "/live/cam";
+            config.remote_offer_sdp = RTC_TEST_OFFER;
+            const int create_status = turbo_media_webrtc_session_create_with_backend(
+                &config, &ops, answer, sizeof(answer), NULL, &session);
+            ops.pump = rtc_fake_reject_pump;
+            const int pump_status = turbo_media_webrtc_session_pump(session);
+            turbo_media_webrtc_session_destroy(session);
+            turbo_media_server_runtime_destroy(runtime);
+
+            check_equal(create_status, TURBO_MEDIA_OK);
+            check_equal(pump_status, TURBO_MEDIA_OK);
+            check_equal(rtc_fake.pump_count, 1);
+            check_equal(rtc_fake.destroy_count, 1);
+        }
+
+        it("destroys peer before closing protocol session and guards callbacks during teardown") {
+            turbo_media_server_runtime_t *runtime = rtc_test_runtime_create(2u, 2u);
+            turbo_media_webrtc_session_config_t config = {0};
+            turbo_media_webrtc_backend_ops_t ops = rtc_fake_ops;
+            turbo_media_webrtc_session_t *session = NULL;
+            turbo_media_track_metadata_t tracks[8];
+            turbo_media_source_description_t desc;
+            rtc_event_capture_t events = {0};
+            rtc_destroy_order_probe_t probe = {0};
+            char answer[64];
+            check_not_null(runtime);
+
+            ops.destroy = rtc_fake_destroy_active_peer;
+            config.runtime = runtime;
+            config.role = TURBO_MEDIA_WEBRTC_ROLE_PUBLISHER;
+            config.resource_path = "/live/destroy-order";
+            config.remote_offer_sdp = RTC_TEST_OFFER;
+            config.on_state = rtc_capture_state;
+            config.user_data = &events;
+
+            check_equal(turbo_media_webrtc_session_create_with_backend(
+                             &config, &ops, answer, sizeof(answer), NULL, &session),
+                         TURBO_MEDIA_OK);
+            check_not_null(session);
+
+            probe.runtime = runtime;
+            probe.key = *turbo_media_webrtc_session_key(session);
+            probe.rtp_during_destroy_rc = TURBO_MEDIA_OK;
+            rtc_destroy_probe = &probe;
+
+            turbo_media_webrtc_session_destroy(session);
+            rtc_destroy_probe = NULL;
+
+            check_equal(rtc_fake.destroy_count, 1);
+            check_equal(probe.source_alive_during_destroy, 1);
+            check_equal(probe.rtp_during_destroy_rc, TURBO_MEDIA_ERR_INVALID);
+            check_equal(events.state_count, 0);
+            check_equal(turbo_media_server_runtime_describe_source(
+                             runtime, &probe.key, tracks, 8, &desc),
+                         TURBO_MEDIA_ERR_NOT_FOUND);
+            turbo_media_server_runtime_destroy(runtime);
+        }
+
         it("publishes remote WebRTC RTP and sender-clock metadata through ServerRuntime") {
             turbo_media_server_runtime_t *runtime;
             turbo_media_webrtc_session_config_t config;
@@ -2376,147 +2132,6 @@ suite("turbo_media_webrtc") {
             check_equal(stats.subscriptions_removed, 1u);
             check_equal(stats.subscriptions_ended, 1u);
             check_equal(stats.subscriptions_failed, 0u);
-            turbo_media_server_runtime_destroy(runtime);
-        }
-
-        it("relays WHIP RTP through Pipeline and propagates source end to WHEP") {
-            static const char pipeline_yaml[] =
-                "api_version: turbo.media.pipeline/v1\n"
-                "id: whip-to-whep\n"
-                "nodes:\n"
-                "  - { id: source, kind: source, factory: media.runtime_source, config: { url: default/live/whip } }\n"
-                "  - { id: depay, kind: demux, factory: rtp.depacketize }\n"
-                "  - { id: pay, kind: mux, factory: rtp.packetize }\n"
-                "  - { id: sink, kind: sink, factory: media.runtime_sink, config: { url: default/live/whep } }\n"
-                "edges:\n"
-                "  - { from: source.out, to: depay.in }\n"
-                "  - { from: depay.video, to: pay.video }\n"
-                "  - { from: pay.out, to: sink.in }\n";
-            turbo_media_server_runtime_t *runtime = NULL;
-            turbo_media_webrtc_session_t *whip = NULL;
-            turbo_media_webrtc_session_t *whep = NULL;
-            turbo_media_webrtc_backend_peer_t *whip_peer = NULL;
-            turbo_media_webrtc_session_config_t config;
-            turbo_pipeline_t *pipeline = NULL;
-            turbo_pipeline_error_t pipeline_error;
-            rtc_pipeline_run_t run;
-            sync_thread_t thread = NULL;
-            char answer[64];
-            int wait_count;
-            uint8_t idr_packet[] = {
-                0x80, 0xE6, 0x00, 0x2A,
-                0x00, 0x01, 0x5F, 0x90,
-                0x01, 0x02, 0x03, 0x04,
-                0x65, 0x88
-            };
-
-            memset(&run, 0, sizeof(run));
-            runtime = rtc_test_runtime_create(8u, 8u);
-            check_not_null(runtime);
-            if (!runtime) goto rtc_pipeline_cleanup;
-
-            memset(&config, 0, sizeof(config));
-            config.runtime = runtime;
-            config.role = TURBO_MEDIA_WEBRTC_ROLE_PUBLISHER;
-            config.resource_path = "/live/whip";
-            config.remote_offer_sdp = RTC_TEST_OFFER;
-            check_equal(turbo_media_webrtc_session_create_with_backend(
-                             &config, &rtc_fake_ops, answer, sizeof(answer),
-                             NULL, &whip),
-                         TURBO_MEDIA_OK);
-            whip_peer = rtc_fake_peer;
-            check_not_null(whip_peer);
-            if (!whip_peer) goto rtc_pipeline_cleanup;
-
-            pipeline = turbo_pipeline_create_from_yaml(
-                pipeline_yaml, sizeof(pipeline_yaml) - 1u, &pipeline_error);
-            if (!pipeline)
-                fprintf(stderr, "WHIP/WHEP pipeline config error: %s\n",
-                        pipeline_error.message);
-            check_not_null(pipeline);
-            if (!pipeline) goto rtc_pipeline_cleanup;
-            check_equal(turbo_pipeline_bind_server_runtime(
-                             pipeline, runtime, &pipeline_error),
-                         TURBO_PIPELINE_OK);
-            check_equal(turbo_pipeline_prepare(pipeline, &pipeline_error),
-                         TURBO_PIPELINE_OK);
-            if (turbo_pipeline_state(pipeline) != TURBO_PIPELINE_STATE_PREPARED)
-                goto rtc_pipeline_cleanup;
-
-            rtc_reset_fake(TURBO_MEDIA_WEBRTC_ROLE_PLAYER);
-            memset(&config, 0, sizeof(config));
-            config.runtime = runtime;
-            config.role = TURBO_MEDIA_WEBRTC_ROLE_PLAYER;
-            config.resource_path = "/live/whep";
-            config.remote_offer_sdp = RTC_TEST_OFFER;
-            check_equal(turbo_media_webrtc_session_create_with_backend(
-                             &config, &rtc_fake_ops, answer, sizeof(answer),
-                             NULL, &whep),
-                         TURBO_MEDIA_OK);
-            rtc_fake.emit_connected = 1;
-            check_equal(turbo_media_webrtc_session_pump(whep), TURBO_MEDIA_OK);
-            check_equal(turbo_media_webrtc_session_state(whep),
-                         TURBO_MEDIA_WEBRTC_PEER_CONNECTED);
-
-            run.pipeline = pipeline;
-            check_equal(sync_thread_create(&thread, rtc_run_pipeline, &run), 0);
-            for (wait_count = 0; wait_count < 100 &&
-                                 turbo_pipeline_state(pipeline) !=
-                                     TURBO_PIPELINE_STATE_RUNNING;
-                 ++wait_count)
-                sleep_ms(1);
-            check_equal(turbo_pipeline_state(pipeline),
-                         TURBO_PIPELINE_STATE_RUNNING);
-            check_equal(whip_peer->config.on_rtp(
-                             whip_peer->config.user_data,
-                             &whip_peer->tracks[0], idr_packet,
-                             sizeof(idr_packet)),
-                         TURBO_MEDIA_OK);
-            for (wait_count = 0;
-                 wait_count < 1000 &&
-                 atomic_load_explicit(&rtc_fake.send_count,
-                                      memory_order_acquire) < 1;
-                 ++wait_count) {
-                check_equal(turbo_media_webrtc_session_pump(whep), TURBO_MEDIA_OK);
-                sleep_ms(1);
-            }
-            check_equal(atomic_load_explicit(&rtc_fake.send_count,
-                                              memory_order_acquire),
-                         1);
-            check_equal(rtc_fake.last_sent_track_id, 0);
-            check_equal(rtc_fake.last_sent_size, sizeof(idr_packet));
-            check_equal(rtc_fake.last_sent_byte, 0x88);
-
-            /* Terminate the upstream publisher, not the pipeline runner.
-             * The input notification must wake the runner and retire the
-             * output generation before it returns. WHEP settles on pump. */
-            turbo_media_webrtc_session_destroy(whip);
-            whip = NULL;
-            check_equal(sync_thread_join(&thread), 0);
-            sync_thread_destroy(&thread);
-            thread = NULL;
-            check_equal(run.status, TURBO_PIPELINE_ESOURCEENDED);
-            check_equal(turbo_pipeline_state(pipeline), TURBO_PIPELINE_STATE_STOPPED);
-            turbo_media_server_stats_t ended;
-            check_equal(turbo_media_server_runtime_get_stats(runtime, &ended), TURBO_MEDIA_OK);
-            check_equal(ended.source_count, 0u);
-            check_equal(ended.sources_removed, 2u);
-            check_equal(ended.subscriptions_removed, 2u);
-            check_equal(ended.subscriptions_ended, 2u);
-            check_equal(ended.subscriptions_failed, 0u);
-            check_equal(turbo_media_webrtc_session_pump(whep), TURBO_MEDIA_ERR_SOURCE_ENDED);
-            check_equal(turbo_media_webrtc_session_state(whep), TURBO_MEDIA_WEBRTC_PEER_CLOSED);
-            check_equal(atomic_load_explicit(&rtc_fake.send_count, memory_order_acquire), 1);
-
-        rtc_pipeline_cleanup:
-            if (thread) {
-                (void)turbo_pipeline_request_stop(pipeline);
-                (void)sync_thread_join(&thread);
-                sync_thread_destroy(&thread);
-            }
-            turbo_media_webrtc_session_destroy(whep);
-            turbo_pipeline_destroy(pipeline);
-            turbo_media_webrtc_session_destroy(whip);
             turbo_media_server_runtime_destroy(runtime);
         }
 

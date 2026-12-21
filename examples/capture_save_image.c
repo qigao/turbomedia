@@ -4,7 +4,7 @@
  * Captures a native MJPEG frame from the webcam and saves it as a JPEG file.
  */
 
-#include "capture.h"
+#include <turbomedia/capture.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

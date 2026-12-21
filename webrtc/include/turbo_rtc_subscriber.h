@@ -122,6 +122,8 @@ TURBO_MEDIA_C_API turbo_rtc_client_status_t turbo_rtc_subscriber_prepare(
  * Performs the WHEP POST + answer application + trickle ICE PATCH
  * synchronously on the owner thread. Success enters CONNECTING unless the peer
  * already reached CONNECTED.
+ * If negotiation fails after receiving a valid Location, start() attempts to
+ * DELETE the resource. If cleanup fails, stop() can retry the DELETE.
  */
 TURBO_MEDIA_C_API turbo_rtc_client_status_t turbo_rtc_subscriber_start(
     turbo_rtc_subscriber_t *subscriber);

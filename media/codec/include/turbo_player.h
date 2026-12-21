@@ -8,7 +8,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include <playback.h>
+#include <turbomedia/playback.h>
 #include <turbo_export.h>
 
 #ifdef __cplusplus
@@ -32,7 +32,7 @@ typedef enum {
 } turbo_player_video_format_t;
 
 typedef struct {
-    int play_audio;                         /* Decode audio into Salts::Playback. */
+    int play_audio;                         /* Decode audio into TurboMedia Playback. */
     const playback_device_t *audio_device; /* Read during open; NULL selects default. */
     int audio_sample_rate;                  /* 0 uses supported source rate or 48000. */
     int audio_channels;                     /* 0 uses mono/stereo source or stereo. */

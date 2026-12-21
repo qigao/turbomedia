@@ -1,0 +1,6 @@
+{
+  "include": [
+    "capture_playback/module.json",
+    "mobile/module.json"
+  ]
+}

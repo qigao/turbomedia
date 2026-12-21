@@ -4,7 +4,7 @@
 #ifndef TURBO_SFU_NODE_H
 #define TURBO_SFU_NODE_H
 
-#include "turbo_room_service.h"
+#include "turbo_media_ids.h"
 #include <turbo_export.h>
 #include <stdint.h>
 #include <stddef.h>

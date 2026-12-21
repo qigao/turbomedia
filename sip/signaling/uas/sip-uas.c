@@ -234,7 +234,8 @@ static int sip_uas_check_request(struct sip_agent_t* sip, struct sip_uas_transac
 	// 8.1.1.6 Max-Forwards
 	// If the Max-Forwards value reaches 0 before the request reaches its 
 	// destination, it will be rejected with a 483(Too Many Hops) error response.
-	if (msg->maxforwards <= 0)
+	// RFC 3261 17.2.1 / 8.2.6: Responses MUST NOT be sent to ACK requests.
+	if (msg->maxforwards <= 0 && !sip_message_isack(msg))
 		return sip_uas_reply(t, 483/*Too Many Hops*/, NULL, 0, param);
 
 	//r = sip_uas_check_uri(uas, t, msg);
@@ -283,7 +284,8 @@ static int sip_uas_input_with_transaction(struct sip_agent_t* sip, const struct 
 	return r;
 }
 
-int sip_uas_input(struct sip_agent_t* sip, const struct sip_message_t* msg, void* param)
+int sip_uas_input(struct sip_agent_t* sip, const struct sip_message_t* msg, void* param,
+                  uint64_t reply_route)
 {
 	int r;
 	struct sip_uas_transaction_t* t;
@@ -313,6 +315,7 @@ int sip_uas_input(struct sip_agent_t* sip, const struct sip_message_t* msg, void
 			return -1;
 		}
 		assert(t->ref == 2); // owner of the receive and the agent list
+		t->reply_route = reply_route;
 	}
 	sync_mutex_unlock(&sip->locker);
 
@@ -353,9 +356,8 @@ int sip_uas_reply(struct sip_uas_transaction_t* t, int code, const void* data, i
     
 	// get transport reliable from via protocol
 	t->reliable = 1;
-	if (sip_vias_count(&t->reply->vias) > 0
-		&& (0 == sip_sv_compare_cstr(&(sip_vias_get(&t->reply->vias, 0)->transport), "UDP")
-			|| 0 == sip_sv_compare_cstr(&(sip_vias_get(&t->reply->vias, 0)->transport), "DTLS")))
+	if (sip_vias_count(&t->reply->vias) > 0 &&
+		!sip_transport_isreliable(&(sip_vias_get(&t->reply->vias, 0)->transport)))
 	{
 		t->reliable = 0;
 	}

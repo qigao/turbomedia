@@ -41,7 +41,7 @@ int rtp_ext_csrc_audio_level_parse(const uint8_t* data, int bytes, uint8_t level
         return 0;
 
     for(i = 0; i < bytes && i < num; i++)
-        levels[i] = data[0] & 0x7f;
+        levels[i] = data[i] & 0x7f;
     return i;
 }
 

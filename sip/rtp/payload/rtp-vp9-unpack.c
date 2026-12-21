@@ -116,7 +116,7 @@ static int rtp_decode_vp9(void* p, const void* packet, int bytes)
 		// ignore Reference indices
 		if (ptr[0] & 0x01)
 		{
-			if ((ptr[1] & 0x01) && ptr + 1 < pend)
+			if (ptr + 1 < pend && (ptr[1] & 0x01))
 				ptr++;
 			ptr++;
 		}
@@ -180,7 +180,6 @@ static int rtp_decode_vp9(void* p, const void* packet, int bytes)
 
 	if (ptr >= pend)
 	{
-		assert(0);
 		//helper->size = 0;
 		helper->lost = 1;
 		//helper->flags |= RTP_PAYLOAD_FLAG_PACKET_LOST;

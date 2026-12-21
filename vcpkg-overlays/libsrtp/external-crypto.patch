@@ -1,0 +1,163 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -82,40 +82,6 @@
+ set(ERR_REPORTING_STDOUT OFF CACHE BOOL "Enable logging to stdout")
+ set(ERR_REPORTING_FILE "" CACHE FILEPATH "Use file for logging")
+-set(ENABLE_OPENSSL OFF CACHE BOOL "Enable OpenSSL crypto engine")
+-set(ENABLE_MBEDTLS OFF CACHE BOOL "Enable MbedTLS crypto engine")
+-set(ENABLE_NSS OFF CACHE BOOL "Enable NSS crypto engine")
+-
+-if(ENABLE_OPENSSL OR ENABLE_MBEDTLS OR ENABLE_NSS)
+-  set(USE_EXTERNAL_CRYPTO TRUE)
+-else()
+-  set(USE_EXTERNAL_CRYPTO FALSE)
+-endif()
+-
+-if(ENABLE_OPENSSL)
+-  if(ENABLE_NSS OR ENABLE_MBEDTLS)
+-    message(FATAL_ERROR "ssl conflict. can not enable openssl and mbedtls or nss simultaneously.")
+-  endif()
+-  find_package(OpenSSL 1.1.0 REQUIRED)
+-  set(OPENSSL ${ENABLE_OPENSSL} CACHE BOOL INTERNAL)
+-  set(GCM ${ENABLE_OPENSSL} CACHE BOOL INTERNAL)
+-endif()
+-
+-if(ENABLE_MBEDTLS)
+-  if(ENABLE_OPENSSL OR ENABLE_NSS)
+-    message(FATAL_ERROR "ssl conflict. can not enable mbedtls and openssl or nss simultaneously.")
+-  endif()
+-  find_package(MbedTLS REQUIRED)
+-  set(MBEDTLS ${ENABLE_MBEDTLS} CACHE BOOL INTERNAL)
+-  set(GCM ${ENABLE_MBEDTLS} CACHE BOOL INTERNAL)
+-endif()
+-
+-if(ENABLE_NSS)
+-  if(ENABLE_OPENSSL OR ENABLE_MBEDTLS)
+-    message(FATAL_ERROR "ssl conflict. can not enable nss and openssl or mbedtls simultaneously.")
+-  endif()
+-  find_package(NSS REQUIRED)
+-  set(NSS ${ENABLE_NSS} CACHE BOOL INTERNAL)
+-  set(GCM ${ENABLE_NSS} CACHE BOOL INTERNAL)
+-endif()
++set(USE_EXTERNAL_CRYPTO TRUE)
++set(GCM ON CACHE BOOL INTERNAL)
+ 
+ set(CONFIG_FILE_DIR ${CMAKE_CURRENT_BINARY_DIR})
+@@ -145,26 +111,4 @@
+ )
+ 
+-if(ENABLE_OPENSSL)
+-  list(APPEND CIPHERS_SOURCES_C
+-    crypto/cipher/aes_icm_ossl.c
+-    crypto/cipher/aes_gcm_ossl.c
+-  )
+-elseif(ENABLE_MBEDTLS)
+-  list(APPEND CIPHERS_SOURCES_C
+-    crypto/cipher/aes_icm_mbedtls.c
+-    crypto/cipher/aes_gcm_mbedtls.c
+-  )
+-elseif(ENABLE_NSS)
+-  list(APPEND CIPHERS_SOURCES_C
+-    crypto/cipher/aes_icm_nss.c
+-    crypto/cipher/aes_gcm_nss.c
+-  )
+-else()
+-  list(APPEND CIPHERS_SOURCES_C
+-    crypto/cipher/aes.c
+-    crypto/cipher/aes_icm.c
+-  )
+-endif()
+-
+ set(HASHES_SOURCES_C
+   crypto/hash/auth.c
+@@ -174,22 +118,4 @@
+ )
+ 
+-if(ENABLE_OPENSSL)
+-  list(APPEND HASHES_SOURCES_C
+-    crypto/hash/hmac_ossl.c
+-  )
+-elseif(ENABLE_MBEDTLS)
+-  list(APPEND HASHES_SOURCES_C
+-    crypto/hash/hmac_mbedtls.c
+-  )
+-elseif(ENABLE_NSS)
+-  list(APPEND HASHES_SOURCES_C
+-    crypto/hash/hmac_nss.c
+-  )
+-else()
+-  list(APPEND HASHES_SOURCES_C
+-    crypto/hash/hmac.c
+-    crypto/hash/sha1.c
+-  )
+-endif()
+ 
+ set(KERNEL_SOURCES_C
+@@ -284,14 +210,4 @@
+   $<INSTALL_INTERFACE:include>
+ )
+-if(ENABLE_OPENSSL)
+-  target_include_directories(srtp2 PRIVATE ${OPENSSL_INCLUDE_DIR})
+-  target_link_libraries(srtp2 PRIVATE OpenSSL::Crypto)
+-elseif(ENABLE_MBEDTLS)
+-  target_include_directories(srtp2 PRIVATE ${MBEDTLS_INCLUDE_DIRS})
+-  target_link_libraries(srtp2 ${MBEDTLS_LIBRARIES})
+-elseif(ENABLE_NSS)
+-  target_include_directories(srtp2 PRIVATE ${NSS_INCLUDE_DIRS})
+-  target_link_libraries(srtp2 ${NSS_LIBRARIES})
+-endif()
+ if(WIN32)
+   target_link_libraries(srtp2 PRIVATE ws2_32)
+@@ -307,4 +223,9 @@
+   crypto/include/cipher.h
+   crypto/include/crypto_types.h
++  crypto/include/alloc.h
++  crypto/include/err.h
++  crypto/include/cipher_types.h
++  crypto/cipher/cipher_test_cases.h
++  crypto/hash/auth_test_cases.h
+   DESTINATION include/srtp2)
+ 
+@@ -444,11 +365,4 @@
+             AS_ERRORS
+             ${ENABLE_WARNINGS_AS_ERRORS})
+-    if(ENABLE_OPENSSL)
+-      target_include_directories(test_srtp PRIVATE ${OPENSSL_INCLUDE_DIR})
+-    elseif(ENABLE_MBEDTLS)
+-      target_include_directories(test_srtp PRIVATE ${MBEDTLS_INCLUDE_DIRS})
+-    elseif(ENABLE_NSS)
+-      target_include_directories(test_srtp PRIVATE ${NSS_INCLUDE_DIRS})
+-    endif()
+     target_link_libraries(test_srtp srtp2)
+     add_test(test_srtp test_srtp)
+--- a/Config.cmake.in
++++ b/Config.cmake.in
+@@ -1,8 +1,3 @@
+ @PACKAGE_INIT@
+ 
+-if("@ENABLE_OPENSSL@")
+-    include(CMakeFindDependencyMacro)
+-    find_dependency(OpenSSL)
+-endif()
+-
+ include ( "${CMAKE_CURRENT_LIST_DIR}/libSRTPTargets.cmake" )
+--- a/crypto/include/cipher_types.h
++++ b/crypto/include/cipher_types.h
+@@ -48,9 +48,7 @@
+ extern const srtp_cipher_type_t srtp_aes_icm_128;
+ extern const srtp_cipher_type_t srtp_aes_icm_256;
+-#ifdef GCM
+ extern const srtp_cipher_type_t srtp_aes_icm_192;
+ extern const srtp_cipher_type_t srtp_aes_gcm_128;
+ extern const srtp_cipher_type_t srtp_aes_gcm_256;
+-#endif
+ 
+ /*
+@@ -72,7 +70,5 @@
+ extern srtp_debug_module_t srtp_mod_aes_icm;
+ 
+-#if defined(OPENSSL) || defined(MBEDTLS) || defined(NSS)
+ extern srtp_debug_module_t srtp_mod_aes_gcm;
+-#endif
+ 
+ /* debug modules for auth types */

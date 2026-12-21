@@ -93,6 +93,30 @@ static int pop_packet(packet_queue *q, datagram *d) {
 static int queue_failed(packet_queue *q) {
   int failed; sync_mutex_lock(&q->mutex); failed = q->failed; sync_mutex_unlock(&q->mutex); return failed;
 }
+
+/* Preserve the original ClientHello bytes and deliver the fragmented flight
+ * through the same ICE-facing entry point as a browser. */
+static void feed_client_hello_fragment(const datagram *d, size_t offset, size_t length,
+                                       int conflict) {
+  enum { HEADER = 25, HANDSHAKE_HEADER = 12 };
+  uint8_t wire[DCAP];
+  assert(offset <= d->len - HEADER && length <= d->len - HEADER - offset);
+  memcpy(wire, d->bytes, HEADER);
+  memcpy(wire + HEADER, d->bytes + HEADER + offset, length);
+  const size_t record_length = HANDSHAKE_HEADER + length;
+  wire[11] = (uint8_t)(record_length >> 8);
+  wire[12] = (uint8_t)record_length;
+  wire[19] = 0;
+  wire[20] = (uint8_t)(offset >> 8);
+  wire[21] = (uint8_t)offset;
+  wire[22] = 0;
+  wire[23] = (uint8_t)(length >> 8);
+  wire[24] = (uint8_t)length;
+  if (conflict)
+    wire[HEADER] ^= 1u;
+  turbo_dc_peer_feed_transport_data(d->dst, wire, HEADER + length);
+}
+
 static void init_assoc(void *p, void *result_ptr) {
   endpoint *e = (endpoint *)p; int *result = (int *)result_ptr; cnet_sctp_assoc_config c = {0};
   if (result) *result = -1;
@@ -441,6 +465,7 @@ static void test_real_peer_dtls_c11_roundtrip(void) {
   char hash_a[32]={0},hash_b[32]={0},fp_a[128]={0},fp_b[128]={0};
   int init_result=-1, cleanup_result=-1; unsigned idle=0; datagram d;
   int dropped_deadline_probe=0;
+  size_t fragmented_client_hellos=0;
   deadline_advance_result deadline_result={0};
   sync_mutex_init(&q.mutex); a.queue=b.queue=&q;
   a.local_port=5000u;a.remote_port=5001u;a.client=1;
@@ -516,7 +541,18 @@ static void test_real_peer_dtls_c11_roundtrip(void) {
         assert(a.assoc.retransmits == 1u);
         continue;
       }
-      turbo_dc_peer_feed_transport_data(d.dst,d.bytes,d.len);
+      if (d.dst == peer_b && d.len > 27u && d.bytes[0] == 22u && d.bytes[13] == 1u) {
+        const size_t body = d.len - 25u;
+        const size_t first = body / 2u;
+        assert(d.bytes[19] == 0u && d.bytes[20] == 0u && d.bytes[21] == 0u);
+        feed_client_hello_fragment(&d, first, body - first, 0);
+        feed_client_hello_fragment(&d, first, body - first, 0);
+        feed_client_hello_fragment(&d, first, body - first, 1);
+        feed_client_hello_fragment(&d, 0, first, 0);
+        ++fragmented_client_hellos;
+      } else {
+        turbo_dc_peer_feed_transport_data(d.dst,d.bytes,d.len);
+      }
     } else {
       if (++idle>1000u) break;
       sleep_ms(1);
@@ -525,6 +561,7 @@ static void test_real_peer_dtls_c11_roundtrip(void) {
   assert(!atomic_load_explicit(&a.failure,memory_order_acquire));
   assert(!atomic_load_explicit(&b.failure,memory_order_acquire));
   assert(!queue_failed(&q));
+  assert(fragmented_client_hellos >= 2u);
   assert(atomic_load_explicit(&b.received,memory_order_acquire));
   assert(atomic_load_explicit(&a.acked,memory_order_acquire));
   assert(dropped_deadline_probe);

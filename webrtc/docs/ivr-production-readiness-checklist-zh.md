@@ -14,7 +14,6 @@
 
 | Workstream | 等级 | Owner 模块 | 状态 | 发布门槛 |
 |---|---|---|---|---|
-| IVR-P0-01 per-call speech | P0 | `ivr_worker` / `ivr_openai_provider` | [x] | 两个以上 call 无 BUSY/cancel 串扰 |
 | IVR-P0-02 lease 与 dispatch ACK | P0 | RoomService / `ivr_room_bridge` | [x] | 无 silent dispatch success，worker-loss 行为确定 |
 | IVR-P0-03 readiness/admission | P0 | `ivr_worker` app | [x] | 缺依赖的 worker 不进入 READY |
 | IVR-P0-04 mTLS/WSS 与授权 | P0 | CHTTP H1 WebSocket adapters / RoomService | [x] | 证书身份、scope、replay negative tests 通过 |
@@ -53,8 +52,8 @@
 
 - [x] `BASE-01` per-call TurboXML session，call generation 和 input window 隔离。
   证据：`test_ivr_session`、`test_ivr_turboxml`。
-- [x] `BASE-02` per-call media bot、WHIP publisher 和 WHEP receiver 生命周期。
-  证据：`test_ivr_media_bot`、`test_ivr_whip_transport`。
+- [x] `BASE-02` per-call WHIP publisher 和 WHEP receiver 生命周期。
+  证据：`test_ivr_whip_transport`。
 - [x] `BASE-03` RoomService 精确选择唯一 caller audio track，不猜 track ID。
   证据：`test_ivr_control_adapter`、`test_ivr_whip_transport`。
 - [x] `BASE-04` command result 回灌 session，且不推进 domain sequence。
@@ -62,11 +61,11 @@
 - [x] `BASE-05` domain sequence gap 停止 mutation 并通过权威 snapshot 恢复。
   证据：`test_ivr_session`、`test_ivr_worker_e2e`。
 - [x] `BASE-06` session inbox item/byte 上限、drain deadline 和 callback quiescence。
-  证据：`test_ivr_session`、`test_ivr_worker`、`test_ivr_media_bot`。
+  证据：`test_ivr_session`、`test_ivr_worker`。
 - [x] `BASE-07` live worker 默认通过 CHTTP H1 WebSocket 发 mutation command；client callback 仅复制
   TIVR frame 到固定容量 reply mailbox，由 worker main loop 解码并推进 session；关闭时
   先停止 producer，再销毁 mailbox。
-  证据：`webrtc/apps/ivr_worker/main.c`、`test_ivr_dispatch_processes`。
+  证据：`webrtc/app/ivr_worker/main.c`、`test_ivr_dispatch_processes`。
 - [x] `BASE-08` CHTTP H1 WebSocket peer disconnect 会失效 server route；worker selection 只接受
   live route。无可用 worker 的 `conference.join` 返回 `IVR_ESTATE + retryable`，不提交
   Room mutation；dispatch/media 失败的新增 participant 会走有界补偿，sequence reservation
@@ -97,49 +96,9 @@
 
 ## P0
 
-### IVR-P0-01：per-call speech runtime
-
-Owner：`webrtc/apps/ivr_worker`、`webrtc/ivr/src/ivr_openai_provider.*`
-
-- [x] `P0-01.1` 新增 app-internal `ivr_speech_session_factory_ops_t`，接口仅包含
-  `create/destroy/probe`，记录 borrowed/owned 和线程契约。
-- [x] `P0-01.2` 将 OpenAI config 移入不可变 factory context；删除进程级
-  `g_remote_tts/g_remote_asr` 可取消状态。
-- [x] `P0-01.3` 在 `media_factory_create(call)` 内创建独立 TTS/ASR provider，并将实例
-  ownership 存入 `ivr_worker_media_instance_t`。
-- [x] `P0-01.4` cleanup 顺序固定为 terminal -> bot cancel/quiesce -> transport stop ->
-  bot destroy -> provider destroy -> instance free。
-- [x] `P0-01.5` provider 创建一半失败时释放已创建部分并返回明确错误，不忽略失败。
-- [x] `P0-01.6` 为每 call provider thread、HTTP client、TTS input、ASR buffer 和 response bytes 设置
-  配置上限，并纳入 `max_sessions` 容量计算。
-- [x] `P0-01.7` 增加双 call 并发 TTS 测试：交错 synthesize，两个 call 均完成且无
-  `TURBO_SPEECH_ERR_BUSY`。
-- [x] `P0-01.8` 增加双 call ASR 测试：交错 write/finish，transcript 和 callback_user_data
-  不串 call。
-- [x] `P0-01.9` 增加 cancel 隔离测试：cancel call A 不停止 call B，也不丢失 B 的 final。
-- [x] `P0-01.10` 增加 create/destroy/并发 stop 的 ASan 测试，结束后 provider thread 和
-  retained bytes 为零。
-
-完成证据：
-
-- [x] `test_ivr_openai_provider` 覆盖 per-call factory、双 TTS、双 ASR、cancel 隔离、
-  部分创建回滚、配置上限和资源快照；`win-release-user` 通过。
-- [x] `win-dev-user` ASan 下连续创建/销毁 100 个双 call batch，无 sanitizer 错误或
-  callback after free，结束时 session/provider/thread/retained bytes 全部为零。
-- [x] 设计文档中的 ownership/lifecycle、容量公式与头文件注释一致。
-
-验证记录（2026-08-09）：
-
-```text
-cmake --build --preset win-release-user --target test_ivr_openai_provider ivr_worker
-ctest --preset win-release-user -R test_ivr_openai_provider --output-on-failure
-cmake --build --preset win-dev-user --target test_ivr_openai_provider
-ctest --preset win-dev-user -R test_ivr_openai_provider --output-on-failure
-```
-
 ### IVR-P0-02：worker lease、容量与 dispatch ACK
 
-Owner：`webrtc/apps/room_service`、`webrtc/ivr/src/ivr_room_bridge.*`、IVR schema
+Owner：`webrtc/app/room_service`、`webrtc/app/ivr/src/ivr_room_bridge.*`、IVR schema
 
 - [x] `P0-02.1` 在 RoomService owner context 建立唯一 `ivr_worker_registry_t`；移除
   adapter 内永不失效的裸 worker ID 数组作为事实源。
@@ -213,16 +172,14 @@ ctest --preset win-dev-user -R \
 
 ### IVR-P0-03：readiness、配置与 admission
 
-Owner：`webrtc/apps/ivr_worker`
+Owner：`webrtc/app/ivr_worker`
 
 - [x] `P0-03.1` 定义线程安全 health snapshot：config/content/schema、authenticated
-  command/event channel、sync、speech、SFU、draining、capacity。
+  command/event channel、sync、SFU、draining、capacity。
 - [x] `P0-03.2` content manifest 声明 required capabilities；active mode 在依赖缺失时
   启动失败或保持 not-ready。
 - [x] `P0-03.3` 删除 active mode 中的隐式 NULL provider/logging transport 路径；只允许
   dry-run/shadow 显式使用测试 transport。
-- [x] `P0-03.4` `remote_speech_init` 返回错误并由 main 消费；不得记录“ignored”后继续
-  注册 ready。
 - [x] `P0-03.5` 将 CLI/env 解析归一化为 validated config，替换无范围检查的 `atoi`。
 - [x] `P0-03.6` 配置优先级为 CLI > env > TOML > default；secret 不写入示例明文配置。
 - [x] `P0-03.7` 增加 `/live`、`/ready` 和只读 health JSON；默认管理端口只绑定 loopback。
@@ -232,7 +189,7 @@ Owner：`webrtc/apps/ivr_worker`
 
 完成证据：
 
-- [x] 缺 content、schema、speech、SFU、command channel、event channel 的 negative tests
+- [x] 缺 content、schema、SFU、command channel、event channel 的 negative tests
   均返回 not-ready。
 - [x] shadow worker 从不进入 active selection pool。
 - [x] readiness 恢复和失效不会产生重复 registration 或旧 generation 状态覆盖。
@@ -254,8 +211,8 @@ worker negative case、`turbo_media_test_ivr_worker_dry_run`（Release）。
 `ivr_worker` 的 `--config`、`IVR_*` 环境变量、CLI 解析顺序实现为
 `CLI > env > TOML > default`；`WorkerSyncCommandV2`/`WorkerHeartbeatV1` 携带
 `health_generation`、`health_ready`、capacity 字段，旧 V1 type ID 未改变。
-非敏感 TOML 示例位于 `webrtc/apps/ivr_worker/config/ivr_worker.toml.example`；
-speech/SFU secret 仍只从环境变量读取。
+非敏感 TOML 示例位于 `webrtc/app/ivr_worker/config/ivr_worker.toml.example`；
+SFU secret 仍只从环境变量读取。
 
 2026-08-24 Release 验证：`test_ivr_control_gateway`、`test_ivr_room_bridge`、
 `test_ivr_worker_e2e`、`turbo_media_test_ivr_worker_dry_run`、
@@ -278,7 +235,7 @@ Owner：CHTTP H1 WebSocket gateway/bridge、RoomService certificate identity ada
 - [x] `P0-04.6` replay/dedup cache 设置 item/time 上限，过 retention window 的 mutation
   明确拒绝。
 - [x] `P0-04.7` 支持 active/previous CA 或身份映射的有界证书轮换，不接受无限旧证书。
-- [x] `P0-04.8` 日志脱敏：token、key、证书正文、完整 ASR 文本和音频不得输出。
+- [x] `P0-04.8` 日志脱敏：token、key、证书正文和音频不得输出。
 
 完成证据：
 
@@ -295,7 +252,7 @@ endpoint；两者在 create 时复制证书/密钥配置，并在 TLS/WSS CONNEC
 不得使用进程级 `TURBONET_TLS_*` 环境变量冒充多 endpoint 配置，也不得在 TLS 失败时
 自动回退 TCP/WS。
 
-P0-04.2/04.3/04.7 完成证据（事实，2026-08-10）：`webrtc/ivr/src/ivr_certificate_identity.*`
+P0-04.2/04.3/04.7 完成证据（事实，2026-08-10）：`webrtc/app/ivr/src/ivr_certificate_identity.*`
 提供有界的 `fingerprint -> worker_id` owner。输入要求 `sha256:<64 lowercase hex>`、非空
 worker ID、正 generation；同一 worker/fingerprint 的重复映射 fail fast。BIND callback
 只比较已由 CNet 验证的 fingerprint 与 claimed identity，不执行网络或 Room mutation。
@@ -309,7 +266,7 @@ server owner 将 certificate verifier 注入 server；worker client 使用显式
 不会回退 plaintext；`turbo_media_test_room_service_config` 验证 plaintext 仅限显式 loopback。
 
 P0-04.8 完成证据（事实，2026-08-10）：IVR/RoomService 日志审查未发现 token、key、证书
-正文、ASR transcript 或音频 payload 输出；worker 不再输出完整 speech provider URL 或外部
+正文或音频 payload 输出；worker 不输出外部
 release reason，RoomService config summary 不再输出完整 SFU control URL/registry。配置只报告
 `configured/disabled`，认证 secret 仍只报告启用状态。`rg.exe` 敏感字段与所有
 `printf/fprintf/TLOG_*` 调用点已人工交叉检查。进程级 CTest
@@ -321,7 +278,7 @@ SQLite ORM 测试另见 2026-08-24 验证记录。
 
 P0-04.4/04.5/04.6 完成证据（事实，2026-08-11）：
 
-- `P0-04.4`：新增 `webrtc/ivr/include/ivr/ivr_acl.h`（`ivr_acl_scope_allows` /
+- `P0-04.4`：新增 `webrtc/app/ivr/include/ivr/ivr_acl.h`（`ivr_acl_scope_allows` /
   `ivr_acl_tenant_allows`，tenant 采用 `<tenant>/` room_id 前缀约定）。RoomService
   `[fmq.workers]` 每项可配置 `tenant_id` / `room_scope` / `call_scope` /
   `content_capabilities`（`config.c`、`room_service.toml.example`），
@@ -393,7 +350,7 @@ Owner：WebRTC media engine、WHEP/input adapter、IVR session
 - [x] `P1-02.5` 新增版本化 input-window hook；session begin/end input 通知 per-call media，
   不无版本扩展现有公开 struct。
 - [x] `P1-02.6` 没有活动 window、迟到 window/generation 的 DTMF 拒绝并计数。
-- [x] `P1-02.7` DTMF 与 ASR 复用 first-final-wins 规则，不推进 domain sequence。
+- [x] `P1-02.7` DTMF 使用 first-final-wins 规则，不推进 domain sequence。
 - [x] `P1-02.8` SIP/外部 telephony 来源如后续接入，必须转成同一 canonical input，不增加
   第二套状态机。
 
@@ -401,36 +358,31 @@ Owner：WebRTC media engine、WHEP/input adapter、IVR session
 
 - [x] 新测试 `test_ivr_dtmf_rtp` 用真实 RTP packet 验证 digit/end/dedup/invalid；
   `test_ivr_whip_transport` 用真实 WHIP -> SFU -> WHEP telephone-event 验证 end dedup。
-- [x] `test_ivr_worker_media_loop` 在同一活动 input window 并发提交真实 RTP DTMF 和
-  media-bot ASR final，验证 loser 返回/触发 `IVR_ESTATE` 且只产生一个 conference command；
-  Release 连续 5 次及 ASan 通过。
 
 ### IVR-P1-03：metrics、SLO、容量与 soak
 
 Owner：worker diagnostics、RoomService operations、CI benchmark
 
-- [x] `P1-03.1` 暴露 worker/assignment/queue/media/provider/recovery/drain 指标，名称和
+- [x] `P1-03.1` 暴露 worker/assignment/queue/media/recovery/drain 指标，名称和
   label cardinality 文档化。
 - [x] `P1-03.2` metrics label 禁止 room/call/message ID；这些 ID 只用于采样日志和 trace。
 - [x] `P1-03.3` media hot path 使用 atomic/batch，不在 frame callback 格式化 INFO 日志。
-- [ ] `P1-03.4` 定义并记录 `C_target`、峰值事件率、最大 ASR stall、每 call 内存/线程/
+- [ ] `P1-03.4` 定义并记录 `C_target`、峰值事件率、每 call 内存/线程/
   socket 预算。
-- [ ] `P1-03.5` 建立 P50/P95/P99：dispatch、event-to-inbox、DTMF-to-cancel、ASR-to-command、
-  TTS/ASR provider latency。
+- [ ] `P1-03.5` 建立 P50/P95/P99：dispatch、event-to-inbox、DTMF-to-cancel。
 - [ ] `P1-03.6` `C_target` 持续 60 分钟，无 admission failure、queue full、deadlock、crash、
-  session/provider/peer 泄漏。
+  session/peer 泄漏。
 - [x] `P1-03.7` `120% * C_target` burst 明确拒绝新 call，不破坏已接纳 call。
-- [x] `P1-03.8` 建立 worker lease expired、dispatch timeout、provider error、media retry
+- [x] `P1-03.8` 建立 worker lease expired、dispatch timeout、media retry
   exhausted 和 drain timeout 告警阈值及 runbook。
 
 完成证据：
 
 - [x] `test_ivr_worker_http` 验证 `/metrics` gauge/counter/histogram、除固定 `le` 外无动态
-  label，且 ID 不泄漏；
-  `test_ivr_media_bot` 验证 TTS provider failure 归一化为 `provider.error`，Release 通过。
+  label，且 ID 不泄漏。
 - [x] `test_ivr_worker` 以 `C_target=4`、5 次 burst 验证前 4 个接纳、第 5 个
   `IVR_ENOSPC`、既有 call 仍可接收 event，drain 后 session/media instance 为零。
-- [x] 六组固定 histogram 均已接真实 monotonic clock 因果链。DTMF/ASR final 在 callback
+- [x] 当前 histogram 记录媒体命令和事件耗时。DTMF final 在 callback
   首次接纳时记录 source/generation/timestamp，由 session owner 在成功 cancel/command 完成
   hook 观察；duplicate、stale、loser、timeout 和失败副作用不产生样本。
 - [x] worker 暴露 reply queue item/byte current/high-water、media peer current/high-water 和
@@ -440,26 +392,19 @@ Owner：worker diagnostics、RoomService operations、CI benchmark
   [容量报告与告警 Runbook](./ivr-capacity-and-operations-zh.md)；事件率可从 histogram
   `_count` 计算，峰值 workload、OS socket 上限和真实硬件 high-water 尚未签署。
 - [ ] 保存容量输入、测试硬件、配置、P50/P95/P99、资源 high-water 和失败计数报告。
-- [ ] soak 结束后 active/reserved session、provider thread、lease、peer 和 retained bytes
+- [ ] soak 结束后 active/reserved session、lease、peer 和 retained bytes
   全部归零。
 
 本轮验证记录（2026-08-10）：
 
 ```text
 win-release-user:
-  test_ivr_openai_provider  18/18, 460 assertions
   test_ivr_worker          14/14, 88 assertions
   test_ivr_worker_http      3/3, 49 assertions
 win-dev-user + ASan:
-  test_ivr_openai_provider  18/18, 460 assertions
   test_ivr_worker          14/14, 88 assertions
   test_ivr_worker_http      3/3, 49 assertions
 ```
-
-ASan executable 直接启动最初返回 `0xc0000135`；`dumpbin /dependents` 证明缺少测试进程
-`PATH` 中的 `turbo_media_speech.dll` 与 `clang_rt.asan_dynamic-x86_64.dll`。按 preset 规范只在
-测试进程补充 `turbomedia/bin`、依赖 bin 和 MSVC ASan runtime 后通过，未向 CMake 增加 DLL
-复制规则。以上仍是功能/内存安全 smoke，不是 60 分钟 soak。
 
 本轮指标补充验证（2026-08-10，`win-release-user`）：
 
@@ -478,12 +423,9 @@ ICE candidate、TURN allocation 或进程 OS socket 数；不得用该 gauge 关
 Owner：CI、deployment、IVR integration tests
 
 - [x] `P1-04.1` 用 `win-release-user` fresh configure/build/test 当前 IVR/Room/SFU 组。
-- [x] `P1-04.2` 用 `win-dev-user` ASan 执行并发 speech、dispatch failure、media reconnect
+- [x] `P1-04.2` 用 `win-dev-user` ASan 执行 dispatch failure、media reconnect
   和 shutdown tests。
-- [ ] `P1-04.3` 建立 RoomService + SFU + ivr_worker + 真实 OpenAI-compatible endpoint 的
-  完整 call E2E，不把 mock HTTP 当作外部 provider 验收。
-- [ ] `P1-04.4` 验证 provider 401/429/5xx、timeout、malformed audio/transcript、证书错误和
-  cancel；错误只影响对应 call。
+- [ ] `P1-04.3` 建立 RoomService、SFU 与 ivr_worker 的真实 DTMF E2E。
 - [ ] `P1-04.5` 验证 TURN-only、IPv6、丢包/抖动/重排、ICE restart 和 SFU rolling restart
   下的 IVR 行为。
 - [ ] `P1-04.6` 验证 graceful drain、hard kill、RoomService restart 和 worker restart。
@@ -494,7 +436,7 @@ Owner：CI、deployment、IVR integration tests
 
 完成证据：
 
-- [ ] Release、ASan、真实 provider、网络矩阵和故障演练报告有日期、commit、preset、
+- [ ] Release、ASan、网络矩阵和故障演练报告有日期、commit、preset、
   配置摘要和结果。
 - [ ] 回滚演练不删除 Room/participant/subscription/event 事实，并在 drain deadline 内完成。
 
@@ -503,20 +445,13 @@ Owner：CI、deployment、IVR integration tests
 `test_ivr_media_reconnect`、`test_ivr_media_supervisor`、
 `test_ivr_worker_media_loop`、`test_ivr_room_bridge`、
 `test_ivr_worker_e2e`、`turbo_media_test_ivr_worker_dry_run`、
-`test_ivr_worker_health`、`test_ivr_worker_http` 共 11/11 通过；随后
-`test_ivr_openai_provider`（并发 speech/cancel/resource cleanup）与
-`test_ivr_dispatch_processes`（跨进程 dispatch failure/replacement）2/2 通过。
-
-`P1-04.4` 当前子范围：真实 HTTP mock 已覆盖 401、429、5xx、response byte cap、自然
-request timeout、奇数字节 16-bit PCM、缺少 `text` 的 transcript、输入 cap 和 cancel
-quiescence；Release/ASan 均为 18/18、460 assertions。奇数字节 PCM 明确归类
-`TURBO_SPEECH_ERR_FORMAT`，不再误报 OOM。尚缺真实 TLS 证书错误，因此该项保持未完成。
+`test_ivr_worker_health`、`test_ivr_worker_http` 共 11/11 通过。
 
 2026-08-10 fresh Release 验证：`cmake --fresh --preset win-release-user` 成功；构建
-`room_service`、`sfu_node`、`ivr_worker` 和 IVR/Room/SFU 关键测试 target 成功。以下 12 项
-CTest 100% 通过，总计 89.62 秒：`test_ivr_dtmf_rtp`、`test_ivr_session`、
+`room_service`、`sfu_node`、`ivr_worker` 和 IVR/Room/SFU 关键测试 target 成功。以下保留目标
+CTest 通过：`test_ivr_dtmf_rtp`、`test_ivr_session`、
 `test_ivr_worker`、`test_ivr_media_supervisor`、`test_ivr_worker_media_loop`、
-`test_ivr_openai_provider`、`test_ivr_control_gateway`、`test_ivr_control_adapter`、
+`test_ivr_control_gateway`、`test_ivr_control_adapter`、
 `test_ivr_worker_e2e`、`test_ivr_dispatch_processes`、`test_sfu_node_app`、
 `test_ivr_worker_http`。真实 SFU `test_ivr_whip_transport` 另行通过，78.65 秒。configure 的
 FFmpeg dev warning 与 build 的 `flv_demuxer_impl.c` C4702 为既有非 IVR warning；本组目标
@@ -527,17 +462,15 @@ FFmpeg dev warning 与 build 的 `flv_demuxer_impl.c` C4702 为既有非 IVR war
 这些项目不阻塞 conference 基线的 P0/P1 修复，但不能宣传为已支持：
 
 - [ ] `P2-01` 咨询转接：claim/prepare/complete/rollback、父子状态机、幂等和恢复。
-- [ ] `P2-02` 录音/CDR：授权、双向媒体归档、retention、加密、删除和审计。
-- [ ] `P2-03` transcript：敏感信息脱敏、访问控制、retention 和导出。
+- [ ] `P2-02` 单通录音的同意与授权、双向媒体归档、保留期、加密、删除和审计。
+  [客服房间已禁用整房录音](ivr-worker-architecture-zh.md#运营统计口径与录音边界)，本地话单只记录通话信息和可选工单。
 - [ ] `P2-04` 多租户 content：签名/version、tenant allowlist、canary、原子切换和回滚。
-- [ ] `P2-05` 多语言 voice/grammar、locale negotiation 和 package validation。
 - [ ] `P2-06` typed BIN fixed-first layout、golden vector、schema migration 和兼容评审。
 
 ## 推荐实施顺序
 
 ```text
-P0-01 per-call speech
-  -> P0-03 readiness/config
+P0-03 readiness/config
   -> P0-02 registry/dispatch ACK
   -> P0-04 mTLS/authorization
   -> P1-01 media failure/reconnect
@@ -546,8 +479,8 @@ P0-01 per-call speech
   -> P1-04 release/canary
 ```
 
-P0-02 schema 设计可与 P0-01 并行，但 active dispatch 切换必须等待 P0-03 readiness。
-P1-03 的基础 counter 可提前实现；最终容量签署必须等待 per-call speech 和 reconnect 路径
+active dispatch 切换必须等待 P0-03 readiness。
+P1-03 的基础 counter 可提前实现；最终容量签署必须等待 reconnect 路径
 稳定，否则测到的是旧资源模型。
 
 ## 当前回归命令

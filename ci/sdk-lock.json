@@ -1,6 +1,5 @@
 {
   "schema": 2,
-  "cache": "0.1.9",
   "profiles": {
     "linux-clang-x64": "x64-linux",
     "linux-clang-arm64": "arm64-linux",
@@ -15,154 +14,72 @@
       "env": "SALTS_BASE",
       "target": "salts",
       "version": "0.1.17",
-      "source": "f5645fe2c062ca175c140d9e39bf1bb67059e4e0",
-      "release_id": 467237632,
+      "source": "fa81cc8dabc857916cce6b21986821708721c091",
+      "release_id": 484809237,
       "manifest": {
         "name": "salts-base-0.1.17-manifest.json",
-        "sha256": "c2c47f24c5bc9d92d57d78b8ad03f3d63d1050f07ec1ef2c8e733a831466bc86",
-        "size": 7933
+        "sha256": "82f6fcd4db5a808840017ccaa29dc65cda4d74b1db8be2d0d3ae7f55e4357f09",
+        "size": 7930
       }
     },
     "cmeta": {
       "env": "CMETA",
       "target": "cmeta_cmeta",
-      "version": "0.1.15",
-      "source": "62ded14114bee109b6235c902c482fb9a8d940ef",
-      "release_id": 467690188,
+      "version": "0.1.19",
+      "source": "38d7869236acee5ef6fe1f2aabc5224492034f70",
+      "release_id": 489862651,
       "manifest": {
-        "name": "cmeta-0.1.15-manifest.json",
-        "sha256": "3aa31fae74a234c60df1454f1961eb6af5433ed26fba7018730d1191d21c43b0",
-        "size": 14945
+        "name": "cmeta-0.1.19-manifest.json",
+        "sha256": "72e823fff2bc820e5b2e36dbcf66f528a1fddb4f9f216ae5eacdfbe824e2fb93",
+        "size": 15441
       }
     },
     "salts-cnet": {
       "env": "SALTS_CNET",
       "target": "cnet",
-      "version": "0.1.29",
-      "source": "f34332efa29b43718167b0edea804378be5ff21f",
-      "release_id": 467652818,
+      "version": "0.1.32",
+      "source": "d43ec883b853394f5ce74343bb9d4f1440c37072",
+      "release_id": 489857844,
       "manifest": {
-        "name": "salts-cnet-0.1.29-manifest.json",
-        "sha256": "2de09ac05331678d92af2f57dbeeff3f096c3b452386dea2bca701795cdd3be0",
-        "size": 7304
+        "name": "salts-cnet-0.1.32-manifest.json",
+        "sha256": "cae572f88b7a83c5b6a848a8da8d4d63e9b042bee808050d0b6c1cf940f71916",
+        "size": 7746
       }
     },
     "salts-utils": {
       "env": "SALTS_UTILS",
       "target": "data_bind",
-      "version": "0.1.16",
-      "source": "0294aedb31ab3f3e46a1e4411aba732ce5da636c",
-      "release_id": 467711031,
+      "version": "0.1.20",
+      "source": "094cf017771c35fc90233b1310ffc23fc08740b3",
+      "release_id": 489869590,
       "manifest": {
-        "name": "salts-utils-0.1.16-manifest.json",
-        "sha256": "09ef077433d396ea1d9b723c2ca389b8c548b020f21fa4883f9a0fe2e225fcab",
-        "size": 17163
+        "name": "salts-utils-0.1.20-manifest.json",
+        "sha256": "3138c1cadd9b84efc2cc0f9810d8fa3121ef0375f231295b2df2e328a6c0b3da",
+        "size": 19232
       }
     },
     "chttp": {
       "env": "CHTTP",
       "target": "chttp_app",
-      "version": "0.2.2",
-      "source": "1545e3cb326cd1439e3d2c164dfb528ca6d39519",
-      "release_id": 467744564,
+      "version": "0.2.10",
+      "source": "9ee1d6dbac3632f1ac0dbdde4de4407e444df277",
+      "release_id": 489884456,
       "manifest": {
-        "name": "chttp-0.2.2-manifest.json",
-        "sha256": "47571dfdb2b878dc10993a1787d7078928cf10ec116e074748e71bd4a3386682",
-        "size": 25571
+        "name": "chttp-0.2.10-manifest.json",
+        "sha256": "ac6b4c0b020b8e6942222f921f136bfd85b37f1827cdc31411b27c110870f173",
+        "size": 31883
       }
     },
     "salts-netutils": {
       "env": "SALTSNET",
       "target": "SaltsICE",
-      "version": "0.1.8",
-      "source": "180e9d5d73fcb44a3d9898503dd7cf4f4229396c",
-      "release_id": 467840679,
+      "version": "0.1.10",
+      "source": "1bd5dceef701b99e0d43b70f08e6927f656a3e93",
+      "release_id": 489874414,
       "manifest": {
-        "name": "salts-netutils-0.1.8-manifest.json",
-        "sha256": "9ec08c807bf722c69ab54f0d29abfdc9779553d8b0698e28c8c8d5e3f481e65e",
-        "size": 14876
-      }
-    }
-  },
-  "media": {
-    "repository": "qigao/vcpkg-cache",
-    "tag": "turbomedia-media-v0.1.9-1",
-    "foundation_cache_version": "0.1.9",
-    "infrastructure_source": "ec58174a83d92c8423feeb9d4aac05219bb03424",
-    "recipe": {
-      "manifest": "3995a9f792a770a4d7891545b43ecb57d3ff20ed",
-      "configuration": "d4f42db178613edfd78d5c126a46df1db7dbfe27",
-      "overlays": "eec8cd975112558a1a6c075ce5db2013fff2cff0",
-      "triplets": "f19971829656cb17edb56746e23b87b20fc8052e"
-    },
-    "release_id": 462027567,
-    "source": "e0a64900e831897842c794c36d33fda8f036dea2",
-    "producer": "46214529130",
-    "product_source": "51a433acee8e9d7f601af666eaa04c85dbc7c16c",
-    "assets": {
-      "cache-arm64-android.json": {
-        "sha256": "7280b0a9c638b1ce1adca548dd0a9e45d2bdd69b26c91346fc4c0ba6b1fe639a",
-        "size": 10707
-      },
-      "cache-arm64-linux.json": {
-        "sha256": "6e3fd68b5c5201a8efbd026976f49288d56758a4b72470411d77c575935f91e9",
-        "size": 10684
-      },
-      "cache-arm64-osx.json": {
-        "sha256": "7ea90e7b88c16fa3e52160a6614915d2fb5954a19b02124a96bbccc99571593f",
-        "size": 10633
-      },
-      "cache-qigao-arm64-windows-llvm-mingw.json": {
-        "sha256": "4c92230d0254e9261ee724fabd37028ecee6dc3283d839e3683368124505c6f0",
-        "size": 11388
-      },
-      "cache-qigao-x64-windows-llvm-mingw.json": {
-        "sha256": "809be04ce1730bb990ab213fa6521e10348db24d0b97f28e8feec06e7db31b52",
-        "size": 11336
-      },
-      "cache-x64-android.json": {
-        "sha256": "9b691e4eb50c9918733f587b9d8f1dd7c936d142250c6fb885f02b5c52f42f28",
-        "size": 10671
-      },
-      "cache-x64-linux.json": {
-        "sha256": "df99d0ec4e9857f164308d064369ffc75473989075f662f0ebf82a75581172af",
-        "size": 10632
-      },
-      "installed-arm64-android.tar.xz": {
-        "sha256": "6d4d11ee75114ab2a45a3ab0960ed3aa5b7047a4551260e53dea40831d6e45cd",
-        "size": 80706644
-      },
-      "installed-arm64-linux.tar.xz": {
-        "sha256": "69be721fd601668d4e85e613b765efbf9ec4353c06d580285cdd20d2069bf1e4",
-        "size": 67090744
-      },
-      "installed-arm64-osx.tar.xz": {
-        "sha256": "81bb710773aa02f2c3985157d8949179c3899c9943ced5aefbcb07b8260cfb3b",
-        "size": 70576028
-      },
-      "installed-qigao-arm64-windows-llvm-mingw.tar.xz": {
-        "sha256": "9a62109d86a6271675ced01d7c29e485560dfe47e6a85d601435c8180ec417e5",
-        "size": 35882240
-      },
-      "installed-qigao-x64-windows-llvm-mingw.tar.xz": {
-        "sha256": "a417772d3743cd946b53717db5fed548f6c58300fa0e51d2d33e2c920255fdaa",
-        "size": 39111720
-      },
-      "installed-x64-android.tar.xz": {
-        "sha256": "b9c674fdf0de79853d33ff5a5abed1225c84becec876a6d036a703620f5fd4b5",
-        "size": 82162404
-      },
-      "installed-x64-linux.tar.xz": {
-        "sha256": "314781e44c80802da4d31f6cddbe9c1bf28c17ab51b3915bb583c702e6abbbdf",
-        "size": 66449740
-      },
-      "media-cache-manifest.json": {
-        "sha256": "65960ec545f0e7a1a08f6036a06fa73403fdcaf6f88349174dba9495b3bfae24",
-        "size": 4869
-      },
-      "SHA256SUMS": {
-        "sha256": "8d0de8f87385dfcf679b80eb4a4752f9bf238000e18861c12b15589fab7e1dd6",
-        "size": 1448
+        "name": "salts-netutils-0.1.10-manifest.json",
+        "sha256": "03a1af44121610d8316daf6dd7ae19771f9efeffe0e9d8e73e09d586d04636fb",
+        "size": 14317
       }
     }
   },
@@ -173,12 +90,6 @@
     "note": "Private test hook source only; production Base/CNet remain exact released SDKs."
   },
   "rtsp_source_tsan": {
-    "cache": {
-      "tag": "v0.1.9",
-      "name": "installed-x64-linux.tar.xz",
-      "sha256": "3a39261ee4785f64ebc13319d1fa011bd8ccc62e1a6c4cb07e7e65e94ee3e402",
-      "size": 24313592
-    },
     "third_party_source_instrumented": false
   }
 }

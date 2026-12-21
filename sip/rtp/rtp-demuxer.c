@@ -9,7 +9,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
-#include <stdio.h>
 #include <errno.h>
 
 struct rtp_demuxer_t
@@ -40,13 +39,8 @@ static int rtp_onpacket(void* param, const void *packet, int bytes, uint32_t tim
 
 static void rtp_on_rtcp(void* param, const struct rtcp_msg_t* msg)
 {
-    //struct rtp_demuxer_t* rtp;
-    //rtp = (struct rtp_demuxer_t*)param;
-    if (RTCP_BYE == msg->type)
-    {
-        printf("finished: %p\n", param);
-        //rtp->onpkt(rtp->param, NULL, 0, 0, 0);
-    }
+    (void)param;
+    (void)msg;
 }
 
 static rtp_packet_t* rtp_demuxer_alloc(struct rtp_demuxer_t* rtp, const void* data, int bytes)
@@ -119,7 +113,8 @@ static int rtp_demuxer_init(struct rtp_demuxer_t* rtp, int jitter, int frequency
     
     timestamp = (uint32_t)rtpclock();
     evthandler.on_rtcp = rtp_on_rtcp;
-    rtp->rtp = rtp_create(&evthandler, rtp, rtp->ssrc, timestamp, frequency ? frequency : 90000, 2 * 1024 * 1024, 0);
+    frequency = frequency > 0 ? frequency : 90000;
+    rtp->rtp = rtp_create(&evthandler, rtp, rtp->ssrc, timestamp, frequency, 2 * 1024 * 1024, 0);
     
     rtp->queue = rtp_queue_create(jitter, frequency, rtp_demuxer_freepkt, rtp);
     
@@ -165,6 +160,7 @@ int rtp_demuxer_destroy(struct rtp_demuxer_t** pprtp)
         if(rtp->ptr)
             free(rtp->ptr);
         free(rtp);
+        *pprtp = NULL;
     }
     
     return 0;
@@ -176,16 +172,18 @@ int rtp_demuxer_input(struct rtp_demuxer_t* rtp, const void* data, int bytes)
     uint8_t pt;
     rtp_packet_t* pkt;
     
-    if (bytes < 12 || bytes > rtp->max)
+    if (!rtp || !data || bytes < 4 || bytes > rtp->max)
         return -EINVAL;
 
-    pt = ((uint8_t*)data)[1];
+    pt = ((const uint8_t*)data)[1];
     // RFC7983 SRTP: https://tools.ietf.org/html/draft-ietf-avtcore-rfc5764-mux-fixes
     // http://www.iana.org/assignments/rtp-parameters/rtp-parameters.xhtml#rtp-parameters-4
     // RFC 5761 (RTCP-mux) states this range for secure RTCP/RTP detection.
     // RTCP packet types in the ranges 1-191 and 224-254 SHOULD only be used when other values have been exhausted.
     if(pt < RTCP_FIR || pt > RTCP_LIMIT)
     {
+        if (bytes < 12)
+            return -EINVAL;
         pkt = rtp_demuxer_alloc(rtp, data, bytes);
         if (!pkt)
             return -ENOMEM;

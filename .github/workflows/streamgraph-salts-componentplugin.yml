@@ -3,41 +3,31 @@ name: StreamGraph native ACE generation
 'on':
   pull_request:
     paths:
+      - ".github/actions/checkout-orbit/**"
       - "slates/qualification/**"
       - "ci/sdk-lock.json"
       - ".github/actions/restore-native-sdks/**"
       - "third_party/*.json"
       - "**/module.json"
-      - "streamgraph/tests/installed_salts/*.json"
       - "streaming/rtsp/tests/*.json"
       - "streaming/rtsp/library.json"
       - "media/runtime/library.json"
       - ".github/actions/setup-slate/**"
-      - 'streamgraph/src/**/*.[ch]'
-      - 'streamgraph/include/**/*.[ch]'
       - 'media/codec/include/turbo_export.h'
-      - 'streamgraph/tests/installed_salts/real_component_provider.c'
-      - 'streamgraph/tests/installed_salts/provider_contract.h'
-      - 'streamgraph/tests/installed_salts/test_native_ace_generation.c'
   push:
     branches: [master]
     paths:
+      - ".github/actions/checkout-orbit/**"
       - "slates/qualification/**"
       - "ci/sdk-lock.json"
       - ".github/actions/restore-native-sdks/**"
       - "third_party/*.json"
       - "**/module.json"
-      - "streamgraph/tests/installed_salts/*.json"
       - "streaming/rtsp/tests/*.json"
       - "streaming/rtsp/library.json"
       - "media/runtime/library.json"
       - ".github/actions/setup-slate/**"
-      - 'streamgraph/src/**/*.[ch]'
-      - 'streamgraph/include/**/*.[ch]'
       - 'media/codec/include/turbo_export.h'
-      - 'streamgraph/tests/installed_salts/real_component_provider.c'
-      - 'streamgraph/tests/installed_salts/provider_contract.h'
-      - 'streamgraph/tests/installed_salts/test_native_ace_generation.c'
   workflow_dispatch:
 
 permissions:
@@ -61,6 +51,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: ./.github/actions/checkout-orbit
+        with:
+          token: ${{ secrets.ORBIT_READ_TOKEN || github.token }}
       - uses: ./.github/actions/restore-native-sdks
         with:
           profile: ${{ matrix.profile }}

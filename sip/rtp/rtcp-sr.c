@@ -13,18 +13,16 @@ void rtcp_sr_unpack(struct rtp_context *ctx, const rtcp_header_t *header, const 
 
 	assert(24 == sizeof(rtcp_sr_t));
 	assert(24 == sizeof(rtcp_rb_t));
-	if (bytes < 24/*sizeof(rtcp_sr_t)*/ + header->rc * 24/*sizeof(rtcp_rb_t)*/)
+	if (bytes < 24/*sizeof(rtcp_sr_t)*/ + (size_t)header->rc * 24/*sizeof(rtcp_rb_t)*/)
 	{
-		assert(0);
 		return;
 	}
 	msg.ssrc = nbo_r32(ptr);
 	msg.type = RTCP_RR;
 
 	sender = rtp_sender_fetch(ctx, msg.ssrc);
-	if(!sender) return; // error
+	if(!sender || sender == ctx->self) return; // error
 
-	assert(sender != ctx->self);
 	assert(sender->rtcp_sr.ssrc == msg.ssrc);
 	//assert(sender->rtcp_rb.ssrc == msg.ssrc);
 	sender->rtcp_clock = rtpclock();
@@ -60,20 +58,29 @@ void rtcp_sr_unpack(struct rtp_context *ctx, const rtcp_header_t *header, const 
 
 int rtcp_sr_pack(struct rtp_context *ctx, uint8_t* ptr, int bytes)
 {
-	uint32_t i, timestamp;
+	uint32_t i, count, rc, timestamp;
 	uint64_t ntp;
 	rtcp_header_t header;
 
 	assert(24 == sizeof(rtcp_sr_t));
 	assert(24 == sizeof(rtcp_rb_t));
-	assert(rtp_member_list_count(ctx->senders) < 32);
+	count = rtp_member_list_count(ctx->senders);
+	rc = 0;
+	for (i = 0; i < count && rc < 31; i++)
+	{
+		struct rtp_member *sender = rtp_member_list_get(ctx->senders, i);
+		if (0 == sender->rtp_packets || sender->ssrc == ctx->self->ssrc)
+			continue;
+		rc++;
+	}
+
 	header.v = 2;
 	header.p = 0;
 	header.pt = RTCP_SR;
-	header.rc = MIN(31, rtp_member_list_count(ctx->senders));
-	header.length = (24/*sizeof(rtcp_sr_t)*/ + header.rc*24/*sizeof(rtcp_rb_t)*/)/4; // see 6.4.1 SR: Sender Report RTCP Packet
+	header.rc = rc;
+	header.length = (uint16_t)((24/*sizeof(rtcp_sr_t)*/ + header.rc*24/*sizeof(rtcp_rb_t)*/)/4); // see 6.4.1 SR: Sender Report RTCP Packet
 
-	if((uint32_t)bytes < (header.length+1) * 4)
+	if (bytes < 0 || (uint32_t)bytes < (header.length+1) * 4)
 		return (header.length+1) * 4;
 
 	nbo_write_rtcp_header(ptr, &header);
@@ -98,7 +105,7 @@ int rtcp_sr_pack(struct rtp_context *ctx, uint8_t* ptr, int bytes)
 
 	ptr += 28;
 	// report block
-	for(i = 0; i < header.rc; i++)
+	for (i = 0, rc = 0; i < count && rc < header.rc; i++)
 	{
 		struct rtp_member *sender;
 
@@ -107,6 +114,7 @@ int rtcp_sr_pack(struct rtp_context *ctx, uint8_t* ptr, int bytes)
 			continue; // don't receive any packet
 
 		ptr += rtcp_report_block(sender, ptr, 24);
+		rc++;
 	}
 
 	return (header.length+1) * 4;

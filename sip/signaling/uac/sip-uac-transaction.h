@@ -43,6 +43,7 @@ struct sip_uac_transaction_t
 	uint8_t data[UDP_PACKET_SIZE];
 	int size;
 	int reliable; // udp-0, other-1
+	int named_register;
 	int retransmission; // default 0
 
 	int status;

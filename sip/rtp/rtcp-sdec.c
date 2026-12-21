@@ -12,15 +12,15 @@ void rtcp_sdes_unpack(struct rtp_context *ctx, const rtcp_header_t *header, cons
 
 	p = ptr;
 	end = ptr + bytes;
-	assert(header->length >= header->rc);
+	msg.type = RTCP_SDES;
 
-	for (i = 0; i < header->rc && p + 8 /*4-ssrc + 1-PT*/ <= end; i++)
+	for (i = 0; i < header->rc && p + 8 /*4-ssrc + 4-item/end*/ <= end; i++)
 	{
+		size_t next;
 		msg.ssrc = nbo_r32(p);
 		member = rtp_member_fetch(ctx, msg.ssrc);
-		if (!member) {
-			//continue;
-		}
+		if (!member)
+			return;
 
 		p += 4;
 		while(p + 2 <= end && RTCP_SDES_END != p[0] /*PT*/)
@@ -30,7 +30,6 @@ void rtcp_sdes_unpack(struct rtp_context *ctx, const rtcp_header_t *header, cons
 			msg.u.sdes.data = (unsigned char*)(p+2);
 			if (p + 2 + msg.u.sdes.len > end)
 			{
-				assert(0);
 				return; // error
 			}
 
@@ -49,11 +48,9 @@ void rtcp_sdes_unpack(struct rtp_context *ctx, const rtcp_header_t *header, cons
 				break;
 
 			case RTCP_SDES_PRIVATE:
-				//assert(0);
 				break;
 
 			default:
-				//assert(0);
 				break;
 			}
 
@@ -68,8 +65,10 @@ void rtcp_sdes_unpack(struct rtp_context *ctx, const rtcp_header_t *header, cons
 		// the first of which is interpreted as an item type of zero to denote the end of the list.
 		// No length octet follows the null item type octet, 
 		// but additional null octets must be included if needed to pad until the next 32-bit boundary.
-		// offset sizeof(SSRC) + sizeof(chunk type) + sizeof(chunk length)
-		p = (const unsigned char *)((p - (const unsigned char *)0 + 3) / 4 * 4);
+		next = ((size_t)(p - ptr) + 1 + 3) & ~(size_t)3;
+		if (next > bytes)
+			break;
+		p = ptr + next;
 	}
 }
 
@@ -88,41 +87,52 @@ static size_t rtcp_sdes_append_item(unsigned char *ptr, size_t bytes, rtcp_sdes_
 
 int rtcp_sdes_pack(struct rtp_context *ctx, uint8_t* ptr, int bytes)
 {
-	int n;
+	int n, total;
+	int extra_idx = -1;
 	rtcp_header_t header;
 
 	// must have CNAME
 	if(!ctx->self->sdes[RTCP_SDES_CNAME].data)
 		return 0;
 
-	header.v = 2;
-	header.p = 0;
-	header.pt = RTCP_SDES;
-	header.rc = 1; // self only
-	header.length = 0;
-
-	n = (int)rtcp_sdes_append_item(ptr+8, bytes-8, &ctx->self->sdes[RTCP_SDES_CNAME]);
-	if(bytes < 8 + n)
-		return 8 + n;
+	n = (int)ctx->self->sdes[RTCP_SDES_CNAME].len + 2;
 
 	// RFC3550 6.3.9 Allocation of Source Description Bandwidth (p29)
 	// Every third interval (15 seconds), one extra item would be included in the SDES packet
 	if(0 == ctx->rtcp_cycle % 3 && ctx->rtcp_cycle/3 > 0) // skip CNAME
 	{
-		assert(ctx->rtcp_cycle/3 < RTCP_SDES_PRIVATE);
-		if(ctx->self->sdes[ctx->rtcp_cycle/3+1].data) // skip RTCP_SDES_END
+		int idx = ctx->rtcp_cycle / 3 + 1; // skip RTCP_SDES_END
+		if(idx < (int)(sizeof(ctx->self->sdes) / sizeof(ctx->self->sdes[0])) &&
+		   ctx->self->sdes[idx].data)
 		{
-			n += (int)rtcp_sdes_append_item(ptr+8+n, bytes-n-8, &ctx->self->sdes[ctx->rtcp_cycle/3+1]);
-			if(n + 8 > bytes)
-				return n + 8;
+			extra_idx = idx;
+			n += (int)ctx->self->sdes[idx].len + 2;
 		}
 	}
 
+	header.v = 2;
+	header.p = 0;
+	header.pt = RTCP_SDES;
+	header.rc = 1; // self only
+	header.length = (uint16_t)((n + 1 + 4 + 3) / 4); // +1 for RTCP_SDES_END terminator
+	total = (header.length + 1) * 4;
+
+	if(bytes < total)
+		return total;
+
+	n = (int)rtcp_sdes_append_item(ptr + 8, (size_t)(bytes - 8), &ctx->self->sdes[RTCP_SDES_CNAME]);
+	if(extra_idx > 0)
+	{
+		n += (int)rtcp_sdes_append_item(ptr + 8 + n, (size_t)(bytes - 8 - n), &ctx->self->sdes[extra_idx]);
+	}
+
+	// Zero-fill RTCP_SDES_END terminator and 32-bit padding octets
+	memset(ptr + 8 + n, 0, (size_t)(total - (8 + n)));
+
 	ctx->rtcp_cycle = (ctx->rtcp_cycle+1) % 24; // 3 * SDES item number
 
-	header.length = (uint16_t)((n+4+3)/4); // see 6.4.1 SR: Sender Report RTCP Packet
 	nbo_write_rtcp_header(ptr, &header);
 	nbo_w32(ptr+4, ctx->self->ssrc);
 
-	return (header.length+1)*4;
+	return total;
 }

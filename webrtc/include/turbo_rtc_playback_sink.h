@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <playback.h>
+#include <turbomedia/playback.h>
 
 #include "turbo_export.h"
 #include "turbo_rtc_client.h"
@@ -112,7 +112,7 @@ TURBO_MEDIA_C_API turbo_rtc_client_status_t turbo_rtc_playback_sink_snapshot(
 
 /*
  * Destroy is rejected while playback is STARTED. The subscriber producer must
- * already be quiescent before destroy(), matching Salts::Playback ownership.
+ * already be quiescent before destroy(), matching Playback ownership.
  */
 TURBO_MEDIA_C_API turbo_rtc_client_status_t turbo_rtc_playback_sink_destroy(
     turbo_rtc_playback_sink_t *sink);

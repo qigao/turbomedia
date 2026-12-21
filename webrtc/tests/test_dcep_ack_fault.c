@@ -53,7 +53,7 @@ static int tm_test_reset_stream(turbo_dc_peer_t *peer, uint16_t stream_id) {
  * without requiring a private non-exported Windows DLL symbol. */
 #define sctp_send_message tm_test_sctp_send_eagain
 #define sctp_reset_channel_stream tm_test_reset_stream
-#include "../src/dcep_protocol.c"
+#include "../common/datachannel/dcep_protocol.c"
 #undef sctp_reset_channel_stream
 #undef sctp_send_message
 

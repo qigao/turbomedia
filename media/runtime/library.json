@@ -13,8 +13,8 @@
       "install": {
         "headers": [
           {"from": "include/*.h", "to": "include"},
-          {"from": "../mobile/turbo_mobile.h", "to": "include"},
-          {"from": "../mobile/turbo_mobile_codec.h", "to": "include"}
+          {"from": "../../device_io/mobile/turbo_mobile.h", "to": "include"},
+          {"from": "../../device_io/mobile/turbo_mobile_codec.h", "to": "include"}
         ],
         "assets": [
           {"from": "$root/LICENSE", "to": "share/TurboMedia"},
@@ -22,7 +22,10 @@
           {"from": "$root/THIRD_PARTY_NOTICES.md", "to": "share/TurboMedia"}
         ]
       },
-      "variants": [{"when": {"os": ["windows", "linux"]}, "sources": {"files": ["server_runtime.c"]}}]
+      "variants": [
+        {"when": {"os": ["windows", "linux"]}, "sources": {"files": ["server_runtime.c"]}},
+        {"when": {"features": "orbit-sdk"}, "install": {"packageDeps": true}}
+      ]
     }
   }
 }

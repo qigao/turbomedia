@@ -202,6 +202,19 @@ static void copy_json_string(json_value_t *value, char *buffer, size_t buffer_si
   buffer[len] = '\0';
 }
 
+static const char *signal_peer_id(json_value_t *value) {
+  if (!value || json_type(value) != JSON_STRING) return NULL;
+  const char *id = json_string(value);
+  const size_t size = json_string_len(value);
+  return id && size > 0 && size < MAX_PEER_ID_LEN && strlen(id) == size ? id : NULL;
+}
+
+static int signal_matches_peer(const app_state_t *app, json_value_t *root,
+                               const char *key) {
+  const char *id = signal_peer_id(json_object_get(root, key));
+  return id && strcmp(id, app->remote_peer_id) == 0;
+}
+
 static char *escape_json_string(const char *str) {
   size_t len = strlen(str);
   char *escaped = (char *)malloc(len * 2 + 1);
@@ -750,11 +763,11 @@ static void send_answer(app_state_t *app) {
 }
 
 static void handle_joined(app_state_t *app, json_value_t *root) {
-  json_value_t *peer_id = json_object_get(root, "peerId");
-  if (!peer_id || json_type(peer_id) != JSON_STRING) {
+  const char *peer_id = signal_peer_id(json_object_get(root, "peerId"));
+  if (!peer_id || app->peer_id[0] != '\0') {
     return;
   }
-  copy_json_string(peer_id, app->peer_id, sizeof(app->peer_id));
+  memcpy(app->peer_id, peer_id, strlen(peer_id) + 1u);
   TLOG_INFOF("Joined room '{}' as {}", app->room, app->peer_id);
   if (app->is_offerer && app->remote_peer_id[0] == '\0') {
     request_peer_list(app);
@@ -764,7 +777,7 @@ static void handle_joined(app_state_t *app, json_value_t *root) {
 static void handle_peers(app_state_t *app, json_value_t *root) {
   size_t i;
   json_value_t *peers = json_object_get(root, "peers");
-  if (!app->is_offerer || app->remote_peer_id[0] != '\0') {
+  if (!app->is_offerer || app->peer_id[0] == '\0' || app->remote_peer_id[0] != '\0') {
     return;
   }
   if (!peers || json_type(peers) != JSON_ARRAY) {
@@ -772,81 +785,66 @@ static void handle_peers(app_state_t *app, json_value_t *root) {
   }
 
   for (i = 0; i < json_array_size(peers); ++i) {
-    json_value_t *value = json_array_get(peers, i);
-    if (!value || json_type(value) != JSON_STRING) {
-      continue;
-    }
-    copy_json_string(value, app->remote_peer_id, sizeof(app->remote_peer_id));
-    if (strcmp(app->remote_peer_id, app->peer_id) != 0) {
+    const char *peer_id = signal_peer_id(json_array_get(peers, i));
+    if (peer_id && strcmp(peer_id, app->peer_id) != 0) {
+      memcpy(app->remote_peer_id, peer_id, strlen(peer_id) + 1u);
       TLOG_INFOF("Selected remote peer {}", app->remote_peer_id);
       send_offer(app);
       return;
     }
   }
-  app->remote_peer_id[0] = '\0';
 }
 
 static void handle_peer_joined(app_state_t *app, json_value_t *root) {
-  json_value_t *peer_id = json_object_get(root, "peerId");
-  if (!app->is_offerer || app->remote_peer_id[0] != '\0') {
-    return;
-  }
-  if (!peer_id || json_type(peer_id) != JSON_STRING) {
-    return;
-  }
-
-  copy_json_string(peer_id, app->remote_peer_id, sizeof(app->remote_peer_id));
-  if (strcmp(app->remote_peer_id, app->peer_id) == 0) {
-    app->remote_peer_id[0] = '\0';
+  const char *peer_id = signal_peer_id(json_object_get(root, "peerId"));
+  if (!app->is_offerer || app->peer_id[0] == '\0' || app->remote_peer_id[0] != '\0' ||
+      !peer_id || strcmp(peer_id, app->peer_id) == 0) {
     return;
   }
 
+  memcpy(app->remote_peer_id, peer_id, strlen(peer_id) + 1u);
   TLOG_INFOF("Peer joined: {}", app->remote_peer_id);
   send_offer(app);
 }
 
 static void handle_offer(app_state_t *app, json_value_t *root) {
-  char from[MAX_PEER_ID_LEN];
-  char sdp[4096];
-  json_value_t *from_value = json_object_get(root, "from");
+  const char *from = signal_peer_id(json_object_get(root, "from"));
   json_value_t *sdp_value = json_object_get(root, "sdp");
 
-  if (!from_value || !sdp_value) {
-    return;
-  }
-  if (json_type(from_value) != JSON_STRING || json_type(sdp_value) != JSON_STRING) {
+  if (app->is_offerer || app->peer_id[0] == '\0' || app->remote_peer_id[0] != '\0' ||
+      !from || strcmp(from, app->peer_id) == 0 ||
+      !sdp_value || json_type(sdp_value) != JSON_STRING) {
     return;
   }
 
-  copy_json_string(from_value, from, sizeof(from));
-  copy_json_string(sdp_value, sdp, sizeof(sdp));
-  snprintf(app->remote_peer_id, sizeof(app->remote_peer_id), "%s", from);
-
-  if (ensure_media_runtime(app) != 0) {
+  if (ensure_media_runtime(app) != 0 ||
+      apply_remote_sdp(app, "offer", json_string(sdp_value)) != 0) {
+    app_request_stop(app);
     return;
   }
-  if (apply_remote_sdp(app, "offer", sdp) == 0) {
-    if (app->local_gathering_complete) {
-      send_answer(app);
-      maybe_start_checks(app);
-    } else {
-      app->answer_pending = 1;
-    }
+  memcpy(app->remote_peer_id, from, strlen(from) + 1u);
+  if (app->local_gathering_complete) {
+    send_answer(app);
+    maybe_start_checks(app);
+  } else {
+    app->answer_pending = 1;
   }
 }
 
 static void handle_answer(app_state_t *app, json_value_t *root) {
-  char sdp[4096];
   json_value_t *sdp_value = json_object_get(root, "sdp");
 
-  if (!sdp_value || json_type(sdp_value) != JSON_STRING) {
+  if (!app->is_offerer || !app->local_description_sent || app->have_remote_sdp ||
+      !signal_matches_peer(app, root, "from") ||
+      !sdp_value || json_type(sdp_value) != JSON_STRING) {
     return;
   }
 
-  copy_json_string(sdp_value, sdp, sizeof(sdp));
-  tracef_app(app, "handle_answer sdp_len=%zu", strlen(sdp));
-  if (apply_remote_sdp(app, "answer", sdp) == 0) {
+  tracef_app(app, "handle_answer sdp_len=%zu", json_string_len(sdp_value));
+  if (apply_remote_sdp(app, "answer", json_string(sdp_value)) == 0) {
     maybe_start_checks(app);
+  } else {
+    app_request_stop(app);
   }
 }
 
@@ -854,7 +852,9 @@ static void handle_candidate(app_state_t *app, json_value_t *root) {
   char candidate[512];
   json_value_t *candidate_value = json_object_get(root, "candidate");
 
-  if (!candidate_value || json_type(candidate_value) != JSON_STRING) {
+  if (!signal_matches_peer(app, root, "from") ||
+      !candidate_value || json_type(candidate_value) != JSON_STRING ||
+      json_string_len(candidate_value) >= sizeof(candidate)) {
     return;
   }
   if (ensure_media_runtime(app) != 0) {
@@ -873,8 +873,8 @@ static void handle_candidate(app_state_t *app, json_value_t *root) {
   }
 }
 
-static void handle_end_of_candidates(app_state_t *app) {
-  if (ensure_media_runtime(app) != 0) {
+static void handle_end_of_candidates(app_state_t *app, json_value_t *root) {
+  if (!signal_matches_peer(app, root, "from") || ensure_media_runtime(app) != 0) {
     return;
   }
 
@@ -931,10 +931,12 @@ static void process_signaling_message(app_state_t *app, const char *message, siz
   } else if (strcmp(type_name, "candidate") == 0) {
     handle_candidate(app, root);
   } else if (strcmp(type_name, "end-of-candidates") == 0) {
-    handle_end_of_candidates(app);
+    handle_end_of_candidates(app, root);
   } else if (strcmp(type_name, "peer-left") == 0) {
-    TLOG_INFO("Remote peer left room");
-    app->remote_peer_id[0] = '\0';
+    if (signal_matches_peer(app, root, "peerId")) {
+      TLOG_INFO("Remote peer left room");
+      app_request_stop(app);
+    }
   } else if (strcmp(type_name, "error") == 0) {
     TLOG_ERRORF("Signaling server returned an error (payload_bytes={})", len);
   }

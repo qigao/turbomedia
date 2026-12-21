@@ -10,8 +10,6 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <turbo_export.h>
-#include <turbo_recognition.h>
-#include <turbo_speech.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -65,16 +63,6 @@ typedef enum {
   TURBO_CODEC_H265 = 103  /* H.265 video (dynamic PT) */
 } turbo_codec_type_t;
 
-#if defined(TURBO_MEDIA_PRODUCT_CLIENT)
-typedef enum {
-  TURBO_MEDIA_CAPTURE_NONE = 0,
-  TURBO_MEDIA_CAPTURE_MICROPHONE,
-  TURBO_MEDIA_CAPTURE_CAMERA,
-  TURBO_MEDIA_CAPTURE_SCREEN,
-  TURBO_MEDIA_CAPTURE_WINDOW
-} turbo_media_capture_type_t;
-#endif
-
 /* =============================================================================
  * Configuration Structures
  * ============================================================================= */
@@ -126,22 +114,6 @@ typedef struct {
 
   uint32_t jitter_buffer_ms; /* 0 = default */
 } turbo_media_track_config_t;
-
-#if defined(TURBO_MEDIA_PRODUCT_CLIENT)
-/**
- * Capture configuration
- */
-typedef struct {
-  turbo_media_capture_type_t type;
-  int device_index; /* Device index or -1 for default */
-
-  union {
-    turbo_audio_config_t audio;
-    turbo_video_config_t video;
-    turbo_screen_config_t screen;
-  };
-} turbo_capture_config_t;
-#endif
 
 /* =============================================================================
  * Statistics
@@ -330,31 +302,6 @@ TURBO_MEDIA_API turbo_media_track_t *turbo_media_get_track(turbo_media_context_t
 TURBO_MEDIA_API turbo_media_track_t *turbo_media_add_track(turbo_media_context_t *ctx,
                                                      const turbo_media_track_config_t *config);
 
-#if defined(TURBO_MEDIA_PRODUCT_CLIENT)
-/**
- * Add screen sharing track (convenience)
- *
- * @param ctx           Media context
- * @param screen_index  Screen index (-1 for primary)
- * @param fps           Target framerate
- * @return              Track handle, or NULL on error
- */
-TURBO_MEDIA_API turbo_media_track_t *turbo_media_add_screen_track(turbo_media_context_t *ctx,
-                                                            int screen_index, int fps);
-
-/**
- * Add audio track (convenience)
- */
-TURBO_MEDIA_API turbo_media_track_t *turbo_media_add_audio_track(turbo_media_context_t *ctx,
-                                                           int device_index);
-
-/**
- * Add video track (convenience)
- */
-TURBO_MEDIA_API turbo_media_track_t *turbo_media_add_video_track(turbo_media_context_t *ctx,
-                                                           int device_index);
-#endif
-
 /**
  * Remove media track and retire its resources after admitted runtime work
  * drains. The application serializes registry/lifecycle changes on its
@@ -366,52 +313,6 @@ TURBO_MEDIA_API turbo_media_track_t *turbo_media_add_video_track(turbo_media_con
  * Returns 0 on removal.
  */
 TURBO_MEDIA_API int turbo_media_remove_track(turbo_media_track_t *track);
-
-#if defined(TURBO_MEDIA_PRODUCT_CLIENT)
-/**
- * Set capture source on an IDLE or STOPPED send track, on the external
- * control owner. The device type must match the track type. Active device
- * replacement is not supported; stop the track first. A failed replacement
- * returns an error and leaves no capture device. Never call from a media
- * or transport callback.
- *
- * @param track     Media track
- * @param config    Capture configuration
- * @return          0 on success, -1 on error
- */
-TURBO_MEDIA_API int turbo_media_track_set_capture(turbo_media_track_t *track,
-                                            const turbo_capture_config_t *config);
-#endif
-
-/**
- * Attach a running ASR session to the raw microphone PCM path.
- *
- * The track keeps a borrowed ASR pointer and does not destroy it. The formats
- * must match. Attach and detach are control-plane operations allowed only
- * while the track is IDLE or STOPPED. ASR rejection never interrupts the
- * WebRTC send path. A synchronous provider callback from the capture write
- * borrows the media context until return; Stop, Remove and Destroy return
- * -1 rather than waiting for that same capture lease. Schedule retirement
- * on the external control owner after returning. Asynchronous provider
- * callbacks retain the provider's own lifecycle/serialization contract.
- */
-TURBO_MEDIA_API int turbo_media_track_attach_asr(turbo_media_track_t *track, turbo_asr_t *asr);
-TURBO_MEDIA_API int turbo_media_track_detach_asr(turbo_media_track_t *track, turbo_asr_t *asr);
-
-/**
- * Attach real-time voice activity and voiceprint analysis to microphone PCM.
- * The track borrows both handles. Attach/detach is allowed only while the
- * track is IDLE or STOPPED and exact PCM formats must match. The same
- * capture-write borrowing contract as ASR applies to synchronous callbacks.
- */
-TURBO_MEDIA_API int turbo_media_track_attach_voice_detector(turbo_media_track_t *track,
-                                                      turbo_voice_detector_t *detector);
-TURBO_MEDIA_API int turbo_media_track_detach_voice_detector(turbo_media_track_t *track,
-                                                      turbo_voice_detector_t *detector);
-TURBO_MEDIA_API int turbo_media_track_attach_voice_fingerprint(
-    turbo_media_track_t *track, turbo_fingerprint_extractor_t *extractor);
-TURBO_MEDIA_API int turbo_media_track_detach_voice_fingerprint(
-    turbo_media_track_t *track, turbo_fingerprint_extractor_t *extractor);
 
 /**
  * Set frame callback for received frames. Callback/user-data registration
@@ -505,16 +406,6 @@ TURBO_MEDIA_API int turbo_media_track_send_frame(turbo_media_track_t *track, con
                                            size_t len, uint64_t timestamp);
 
 /**
- * Send a TTS/provider PCM frame through an active audio track.
- *
- * The frame is borrowed for this call. Its format and sample count must match
- * the track's configured PCM input and frame_size_ms. RTP timestamp generation
- * remains owned by the track. Same synchronous owner contract as send_frame.
- */
-TURBO_MEDIA_API int turbo_media_track_send_speech_frame(turbo_media_track_t *track,
-                                                  const turbo_speech_audio_frame_t *frame);
-
-/**
  * Relay a pre-packetized RTP packet through a local send track.
  *
  * The input packet must be
@@ -545,6 +436,11 @@ TURBO_MEDIA_API int turbo_media_track_send_rtp_packet(turbo_media_track_t *track
  * Sends RTCP PLI to remote
  */
 TURBO_MEDIA_API void turbo_media_track_request_keyframe(turbo_media_track_t *track);
+
+/**
+ * Force local video encoder to produce a keyframe on the next sent frame.
+ */
+TURBO_MEDIA_API int turbo_media_track_force_keyframe(turbo_media_track_t *track);
 
 /**
  * Get a coherent runtime snapshot on the DataChannel owner. Output is
@@ -634,39 +530,6 @@ TURBO_MEDIA_API void turbo_media_track_set_transport_cc_ext_id(turbo_media_track
  * Get RTP header extension ID used for transport-wide congestion control.
  */
 TURBO_MEDIA_API int turbo_media_track_get_transport_cc_ext_id(turbo_media_track_t *track);
-
-#if defined(TURBO_MEDIA_PRODUCT_CLIENT)
-/* =============================================================================
- * Device
- * Enumeration
- * ============================================================================= */
-
-typedef struct {
-  int index;
-  char name[256];
-  char id[64];
-  int is_default;
-} turbo_media_device_t;
-
-/**
- * List audio input devices (microphones)
- *
- * @param devices   Output array
- * @param max_count Maximum devices to return
- * @return          Number of devices found
- */
-TURBO_MEDIA_API int turbo_media_list_audio_inputs(turbo_media_device_t *devices, int max_count);
-
-/**
- * List video input devices (cameras)
- */
-TURBO_MEDIA_API int turbo_media_list_video_inputs(turbo_media_device_t *devices, int max_count);
-
-/**
- * List screens/monitors
- */
-TURBO_MEDIA_API int turbo_media_list_screens(turbo_media_device_t *devices, int max_count);
-#endif
 
 #ifdef __cplusplus
 }

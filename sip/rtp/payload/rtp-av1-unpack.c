@@ -46,12 +46,14 @@ struct rtp_decode_av1_t
 static inline const uint8_t* leb128(const uint8_t* data, size_t bytes, int64_t* size)
 {
 	size_t i;
-	for (*size = i = 0; i * 7 < 64 && i < bytes;)
+	uint64_t v = 0;
+	for (i = 0; i * 7 < 64 && i < bytes;)
 	{
-		*size |= ((int64_t)(data[i] & 0x7F)) << (i * 7);
+		v |= ((uint64_t)(data[i] & 0x7F)) << (i * 7);
 		if (0 == (data[i++] & 0x80))
 			break;
 	}
+	*size = (v > (uint64_t)INT64_MAX) ? -1 : (int64_t)v;
 	return data + i;
 }
 
@@ -118,9 +120,12 @@ static int rtp_av1_unpack_obu_append(struct rtp_decode_av1_t* unpacker, const ui
 	uint8_t head;
 	const uint8_t* pend;
 
+	if (!start && unpacker->obu.num == 0)
+		return -EINVAL;
+
 	pend = data + bytes;
 	size = unpacker->ptr.len + bytes + 9 /*obu_size*/ + 2 /*obu temporal delimiter*/;
-	if (size > RTP_PAYLOAD_MAX_SIZE || size < 0 || bytes < 2)
+	if (size > RTP_PAYLOAD_MAX_SIZE || size < 0 || bytes < (start ? 2 : 1))
 		return -EINVAL;
 
 	if (size >= unpacker->ptr.cap)
@@ -198,41 +203,61 @@ int rtp_av1_unpack_onframe(struct rtp_decode_av1_t* unpacker)
 	int64_t len;
 	r = 0;
 
-	if (unpacker->obu.num < unpacker->obu.cap && unpacker->obu.arr[0].len > 0
+	if (unpacker->obu.num > 0 && unpacker->obu.num <= unpacker->obu.cap &&
+	    unpacker->obu.arr && unpacker->obu.arr[0].len > 0
 #if !defined(RTP_ENABLE_COURRUPT_PACKET)
 		&& 0 == unpacker->lost
 #endif
 		)
 	{
+		int ok = 1;
 		// write obu length
 		for (i = 0; i < unpacker->obu.num; i++)
 		{
 			obu = unpacker->ptr.ptr + unpacker->obu.arr[i].off;
 			data = obu + ((0x04 & obu[0]) ? 2 : 1);
 			if (0x02 & obu[0]) { // obu_has_size_field
-				assert(unpacker->lost || (leb128(data, 9, &len) && len == unpacker->obu.arr[i].len));
+				(void)len;
 				continue;
 			}
 
 			obu[0] |= 0x02; // obu_has_size_field
 			n = leb128_write(unpacker->obu.arr[i].len, obu_size_field, sizeof(obu_size_field));
 			if (n != N_RESERVED_OBU_SIZE_FIELD) {
+				int delta = n - N_RESERVED_OBU_SIZE_FIELD;
+				if (delta > 0 && unpacker->ptr.len + delta > unpacker->ptr.cap)
+				{
+					int new_cap = unpacker->ptr.len + delta;
+					void* p = realloc(unpacker->ptr.ptr, (size_t)new_cap);
+					if (!p)
+					{
+						unpacker->lost = 1;
+						ok = 0;
+						break;
+					}
+					unpacker->ptr.ptr = (uint8_t*)p;
+					unpacker->ptr.cap = new_cap;
+					obu = unpacker->ptr.ptr + unpacker->obu.arr[i].off;
+					data = obu + ((0x04 & obu[0]) ? 2 : 1);
+				}
 				memmove(data + n, data + N_RESERVED_OBU_SIZE_FIELD, unpacker->ptr.ptr + unpacker->ptr.len - (data + N_RESERVED_OBU_SIZE_FIELD));
-				unpacker->ptr.len -= N_RESERVED_OBU_SIZE_FIELD - n;
+				unpacker->ptr.len += delta;
 				for (j = i + 1; j < unpacker->obu.num; j++)
 				{
-					assert(unpacker->obu.arr[j].off + n > N_RESERVED_OBU_SIZE_FIELD);
-					unpacker->obu.arr[j].off = unpacker->obu.arr[j].off + n - N_RESERVED_OBU_SIZE_FIELD;
+					unpacker->obu.arr[j].off = unpacker->obu.arr[j].off + delta;
 				}
 			}
 			memcpy(data, obu_size_field, n);
 		}
 
-		// previous packet done
-		r = unpacker->handler.packet(unpacker->cbparam, unpacker->ptr.ptr, unpacker->ptr.len, unpacker->timestamp, unpacker->flags | (unpacker->lost ? RTP_PAYLOAD_FLAG_PACKET_CORRUPT : 0));
+		if (ok)
+		{
+			// previous packet done
+			r = unpacker->handler.packet(unpacker->cbparam, unpacker->ptr.ptr, unpacker->ptr.len, unpacker->timestamp, unpacker->flags | (unpacker->lost ? RTP_PAYLOAD_FLAG_PACKET_CORRUPT : 0));
 
-		// RTP_PAYLOAD_FLAG_PACKET_LOST: miss
-		unpacker->flags &= ~RTP_PAYLOAD_FLAG_PACKET_LOST; // clear packet lost flag
+			// RTP_PAYLOAD_FLAG_PACKET_LOST: miss
+			unpacker->flags &= ~RTP_PAYLOAD_FLAG_PACKET_LOST; // clear packet lost flag
+		}
 	}
 
 	// set packet lost flag on next frame
@@ -243,7 +268,8 @@ int rtp_av1_unpack_onframe(struct rtp_decode_av1_t* unpacker)
 	unpacker->lost = 0;
 	unpacker->ptr.len = 0;
 	unpacker->obu.num = 0;
-	memset(unpacker->obu.arr, 0, sizeof(struct rtp_decode_av1_obu_t) * unpacker->obu.cap);
+	if (unpacker->obu.arr)
+		memset(unpacker->obu.arr, 0, sizeof(struct rtp_decode_av1_obu_t) * unpacker->obu.cap);
 	return r;
 }
 
@@ -337,8 +363,11 @@ static int rtp_av1_unpack_input(void* p, const void* packet, int bytes)
 	(void)y;
 
 	// if N equals 1 then Z must equal 0.
-	assert(!n || 0 == z);
-	if (0 == z && 1 == n) {
+	if (n && 0 != z) {
+		unpacker->lost = 1;
+		return -1;
+	}
+	if (0 == z && 0 != n) {
 		// new video codec sequence
 		rtp_av1_unpack_onframe(unpacker);
 	}
@@ -355,16 +384,19 @@ static int rtp_av1_unpack_input(void* p, const void* packet, int bytes)
 		}
 
 		// skip fragment frame OBU size
-		if (ptr + size > pend)
+		if (size < 0 || (size_t)size > (size_t)(pend - ptr))
 		{
-			//assert(0);
 			//unpacker->size = 0;
 			unpacker->lost = 1;
 			//unpacker->flags |= RTP_PAYLOAD_FLAG_PACKET_LOST;
 			return -1; // invalid packet
 		}
 
-		rtp_av1_unpack_obu_append(unpacker, ptr, (int)size, (1 != i || 0 == z) ? 1 : 0);
+		if (rtp_av1_unpack_obu_append(unpacker, ptr, (int)size, (1 != i || 0 == z) ? 1 : 0) < 0)
+		{
+			unpacker->lost = 1;
+			return -1;
+		}
 	}
 
 	// The RTP header Marker bit MUST be set equal to 0 

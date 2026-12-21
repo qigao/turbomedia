@@ -2,6 +2,7 @@
 #include "sip-internal.h"
 
 #include "core/platform.h"
+#include "core/tlog.h"
 #include "threads/threads.h"
 
 #include <stdatomic.h>
@@ -34,6 +35,8 @@ static void sip_timer_destroy_after_callback(void* param)
 static void sip_timer_on_timeout(native_timer_t* native_timer)
 {
 	int expected;
+	sip_timer_handle handler;
+	void* usrptr;
 	sync_thread_t cleanup_thread;
 	struct sip_timer_impl_t* timer;
 
@@ -46,15 +49,20 @@ static void sip_timer_on_timeout(native_timer_t* native_timer)
 		memory_order_acq_rel, memory_order_acquire))
 		return;
 
+	/* Run the callback before spawning cleanup so timer remains alive while
+	 * handler executes and clears any transaction timer references under lock. */
+	handler = timer->handler;
+	usrptr = timer->usrptr;
+	handler(usrptr);
+
 	/* native_timer_destroy waits for an in-flight callback on POSIX. Destroying
 	 * from a detached worker preserves the SIP timer callback lifecycle on all
 	 * Salts platforms without a platform-specific branch here. */
 	cleanup_thread = NULL;
-	if (0 != sync_thread_create(&cleanup_thread, sip_timer_destroy_after_callback, timer))
-		abort();
-	sync_thread_destroy(&cleanup_thread);
-
-	timer->handler(timer->usrptr);
+	if (0 == sync_thread_create(&cleanup_thread, sip_timer_destroy_after_callback, timer))
+		sync_thread_destroy(&cleanup_thread);
+	else
+		TLOG_ERROR("sip_timer: failed to create cleanup thread for fired timer");
 }
 
 sip_timer_t sip_timer_start(int timeout, sip_timer_handle handler, void* usrptr)
@@ -141,9 +149,11 @@ int sip_agent_timer_stop(struct sip_agent_t* sip, sip_timer_t* id)
 {
 	if (!sip->owner_timers)
 		return sip_timer_stop(id);
+	if (!id || !*id)
+		return -1;
 	struct sip_owner_timer* timer = *id;
 	*id = NULL;
-	if (!timer || timer->firing)
+	if (timer->firing)
 		return -1;
 	struct sip_owner_timer** next = &sip->deadlines;
 	while (*next != timer)

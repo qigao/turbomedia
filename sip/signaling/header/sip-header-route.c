@@ -87,11 +87,13 @@ int sip_route_write(const struct sip_uri_t* route, char* data, const char* end)
 	char* p;
 
 	p = data;
-	if (p < end) *p++ = '<';
+	if (!data || p >= end) return 0;
+	*p++ = '<';
 	n = sip_uri_write(route, p, end);
 	if (n < 0) return n;
 	p += n;
-	if (p < end) *p++ = '>';
+	if (p >= end) return (int)(end - data);
+	*p++ = '>';
 
 	if (p < end) *p = '\0';
 	return (int)(p - data);

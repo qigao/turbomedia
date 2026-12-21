@@ -354,7 +354,230 @@ void test_generate_ice_credentials(void) {
     check_equal(first_pwd, "");
 }
 
+void test_parse_non_nul_terminated_and_re2c_helpers(void) {
+    /* Exact-length buffer filled with non-NUL sentinel bytes right after len */
+    char raw[512];
+    const size_t sdp_len = strlen(SIMPLE_AUDIO_SDP);
+    memset(raw, 'X', sizeof(raw));
+    memcpy(raw, SIMPLE_AUDIO_SDP, sdp_len);
+
+    sdp_session_t sdp;
+    check_equal((int)sdp_parse(raw, sdp_len, &sdp), 0);
+    check_equal(sdp.media_count, 1);
+    check_equal(sdp.media[0].mid, "0");
+
+    /* Exact-length non-NUL buffers for the 4 *_re2c helpers */
+    char dir_buf[4] = {'s', 'e', 'n', 'd'};
+    check_equal((int)sdp_parse_direction_re2c(dir_buf, sizeof(dir_buf)), (int)SDP_DIRECTION_SENDRECV);
+    char dir_ok[8] = {'r', 'e', 'c', 'v', 'o', 'n', 'l', 'y'};
+    check_equal((int)sdp_parse_direction_re2c(dir_ok, sizeof(dir_ok)), (int)SDP_DIRECTION_RECVONLY);
+
+    char mt_buf[5] = {'v', 'i', 'd', 'e', 'o'};
+    check_equal((int)sdp_parse_media_type_re2c(mt_buf, sizeof(mt_buf)), (int)SDP_MEDIA_VIDEO);
+    char mt_part[3] = {'a', 'u', 'd'};
+    check_equal((int)sdp_parse_media_type_re2c(mt_part, sizeof(mt_part)), (int)SDP_MEDIA_UNKNOWN);
+
+    char role_buf[6] = {'a', 'c', 't', 'i', 'v', 'e'};
+    check_equal((int)sdp_parse_setup_role_re2c(role_buf, sizeof(role_buf)), (int)SDP_ROLE_ACTIVE);
+
+    char codec_buf[4] = {'O', 'p', 'u', 's'};
+    check_equal(sdp_match_codec_name_re2c(codec_buf, sizeof(codec_buf)), 1);
+}
+
+void test_parse_rejects_cross_line_smuggling_and_invalid_version(void) {
+    sdp_session_t sdp;
+
+    /* Empty SDP and invalid version */
+    check_equal(sdp_parse("", 0, &sdp), -1);
+    check_equal(sdp_parse("\r\n\r\n", 4, &sdp), -1);
+    static const char bad_ver[] = "v=999\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n";
+    check_equal(sdp_parse(bad_ver, sizeof(bad_ver) - 1, &sdp), -1);
+
+    /* Cross-line rtpmap / fingerprint smuggling */
+    static const char smuggled_rtpmap[] =
+        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        "a=rtpmap:111\r\nopus/48000/2\r\n";
+    check_equal(sdp_parse(smuggled_rtpmap, sizeof(smuggled_rtpmap) - 1, &sdp), -1);
+
+    static const char smuggled_fp[] =
+        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        "a=fingerprint:sha-256\r\nAA:BB:CC\r\n";
+    check_equal(sdp_parse(smuggled_fp, sizeof(smuggled_fp) - 1, &sdp), -1);
+
+    /* Bare CR smuggling inside a line */
+    static const char bare_cr[] =
+        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        "a=mid:0\ra=sendonly\n";
+    check_equal(sdp_parse(bare_cr, sizeof(bare_cr) - 1, &sdp), -1);
+
+    /* rtcp-fb must stay strictly within its own line and not bleed from later lines */
+    static const char rtcp_fb_isolated[] =
+        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+        "a=rtpmap:96 VP8/90000\r\n"
+        "a=rtcp-fb:96 nack\r\n"
+        "a=fmtp:96 comment=pli_fir_goog-remb_transport-cc\r\n";
+    check_equal(sdp_parse(rtcp_fb_isolated, sizeof(rtcp_fb_isolated) - 1, &sdp), 0);
+    check_equal(sdp.media[0].codecs[0].supports_nack, 1);
+    check_equal(sdp.media[0].codecs[0].supports_pli, 0);
+    check_equal(sdp.media[0].codecs[0].supports_fir, 0);
+    check_equal(sdp.media[0].codecs[0].supports_remb, 0);
+    check_equal(sdp.media[0].codecs[0].supports_transport_cc, 0);
+}
+
+void test_serialize_rejects_crlf_injection_and_bad_counts(void) {
+    sdp_session_t sdp;
+    char out[4096];
+
+    sdp_session_init(&sdp);
+    check_null(sdp_add_audio(&sdp, "0\r\na=evil", SDP_DIRECTION_SENDRECV));
+    check_equal(sdp.media_count, 0);
+
+    sdp_media_t *m = sdp_add_audio(&sdp, "0", SDP_DIRECTION_SENDRECV);
+    check_not_null(m);
+    check_equal(sdp_media_add_extension(m, 1, "urn:bad\r\nline"), -1);
+    check_equal(sdp_media_add_ssrc(m, 42, "bad\ncname", NULL), -1);
+    sdp_media_set_ice(m, "bad\r\nufrag", "bad\npwd");
+    check_equal(m->ice_ufrag, "");
+    check_equal(m->ice_pwd, "");
+
+    /* Direct struct tampering with CRLF must be rejected by sdp_generate */
+    sdp_media_set_ice(m, "goodufrag", "goodpwd");
+    strcpy(m->ice_ufrag, "ok\r\na=injected");
+    check_equal(sdp_generate(&sdp, out, sizeof(out)), -1);
+    check_equal(out, "");
+
+    /* Out-of-bounds media_count must be rejected */
+    sdp_session_init(&sdp);
+    sdp.media_count = SDP_MAX_MEDIA_SECTIONS + 1;
+    check_equal(sdp_generate(&sdp, out, sizeof(out)), -1);
+}
+
+void test_parse_more_than_max_codecs_and_validation(void) {
+    static const char many_pts[] =
+        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 96 97 98 99 100 101 102 103 104 105 106 107 108 109 110 111 112 113\r\n"
+        "a=rtpmap:96 VP8/90000\r\n"
+        "a=rtpmap:112 H264/90000\r\n"
+        "a=rtpmap:113 rtx/90000\r\n";
+    sdp_session_t sdp;
+    check_equal(sdp_parse(many_pts, sizeof(many_pts) - 1, &sdp), 0);
+    check_equal(sdp.media[0].codec_count, SDP_MAX_CODECS);
+    check_equal(sdp.media[0].codecs[0].name, "VP8");
+
+    /* Invalid clock rate / channels */
+    static const char bad_rate[] =
+        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        "a=rtpmap:111 opus/0/2\r\n";
+    check_equal(sdp_parse(bad_rate, sizeof(bad_rate) - 1, &sdp), -1);
+
+    /* Invalid media port */
+    static const char bad_port[] =
+        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+        "m=audio 70000 UDP/TLS/RTP/SAVPF 111\r\n";
+    check_equal(sdp_parse(bad_port, sizeof(bad_port) - 1, &sdp), -1);
+}
+
+void test_parse_keywords_ssrc_merge_and_session_direction(void) {
+    static const char sdp_text[] =
+        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+        "a=recvonly\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        "a=mid:0\r\n"
+        "a=rtcp-mux-only\r\n"
+        "a=sendonly-ext\r\n"
+        "a=setup:active-extra\r\n"
+        "a=rtpmap:111 opus/48000/2\r\n"
+        "a=ssrc:12345 cname:alice@host\r\n"
+        "a=ssrc:12345 msid:streamA trackA\r\n"
+        "a=ssrc:67890 cname:bob@host\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+        "a=mid:1\r\n"
+        "a=sendonly\r\n"
+        "a=rtpmap:96 VP8/90000\r\n";
+    sdp_session_t sdp;
+    check_equal(sdp_parse(sdp_text, sizeof(sdp_text) - 1, &sdp), 0);
+    check_equal(sdp.media_count, 2);
+
+    /* Media 0 inherits session recvonly, rejects prefix-matched keywords */
+    check_equal((int)sdp.media[0].direction, (int)SDP_DIRECTION_RECVONLY);
+    check_equal(sdp.media[0].rtcp_mux, 0);
+    check_equal((int)sdp.media[0].setup, (int)SDP_ROLE_ACTPASS);
+
+    /* SSRC 12345 merged cname + msid into single slot */
+    check_equal(sdp.media[0].ssrc_count, 2);
+    check_equal(sdp.media[0].ssrcs[0].ssrc, 12345u);
+    check_equal(sdp.media[0].ssrcs[0].cname, "alice@host");
+    check_equal(sdp.media[0].ssrcs[0].msid, "streamA");
+    check_equal(sdp.media[0].ssrcs[0].track_id, "trackA");
+    check_equal(sdp.media[0].ssrcs[1].ssrc, 67890u);
+    check_equal(sdp.media[0].ssrcs[1].cname, "bob@host");
+
+    /* Media 1 explicitly overrides inherited direction */
+    check_equal((int)sdp.media[1].direction, (int)SDP_DIRECTION_SENDONLY);
+}
+
+void test_build_answer_negotiates_dtls_setup_role(void) {
+    sdp_session_t local, remote, answer;
+    const sdp_codec_t opus = {.payload_type = 111, .name = "opus", .clock_rate = 48000, .channels = 2};
+
+    /* Offer actpass + local actpass -> answer active */
+    sdp_session_init(&local);
+    sdp_session_init(&remote);
+    sdp_media_t *lm = sdp_add_audio(&local, "0", SDP_DIRECTION_SENDRECV);
+    sdp_media_t *rm = sdp_add_audio(&remote, "0", SDP_DIRECTION_SENDRECV);
+    sdp_media_add_codec(lm, &opus);
+    sdp_media_add_codec(rm, &opus);
+    sdp_media_set_fingerprint(lm, "sha-256", "AA:BB");
+    sdp_media_set_fingerprint(rm, "sha-256", "CC:DD");
+    lm->setup = SDP_ROLE_ACTPASS;
+    rm->setup = SDP_ROLE_ACTPASS;
+    check_equal(sdp_build_answer(&local, &remote, &answer), 0);
+    check_equal((int)answer.media[0].setup, (int)SDP_ROLE_ACTIVE);
+
+    /* Offer actpass + local passive -> answer passive */
+    lm->setup = SDP_ROLE_PASSIVE;
+    rm->setup = SDP_ROLE_ACTPASS;
+    check_equal(sdp_build_answer(&local, &remote, &answer), 0);
+    check_equal((int)answer.media[0].setup, (int)SDP_ROLE_PASSIVE);
+
+    /* Offer active -> answer passive */
+    lm->setup = SDP_ROLE_ACTPASS;
+    rm->setup = SDP_ROLE_ACTIVE;
+    check_equal(sdp_build_answer(&local, &remote, &answer), 0);
+    check_equal((int)answer.media[0].setup, (int)SDP_ROLE_PASSIVE);
+
+    /* Offer passive -> answer active */
+    rm->setup = SDP_ROLE_PASSIVE;
+    check_equal(sdp_build_answer(&local, &remote, &answer), 0);
+    check_equal((int)answer.media[0].setup, (int)SDP_ROLE_ACTIVE);
+}
+
 spec("test_sdp_parser") {
+  it("round-trips an explicit RTCP port alongside RTP") {
+    static const char offer[] =
+        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\n"
+        "c=IN IP4 127.0.0.1\r\nt=0 0\r\n"
+        "m=audio 5000 RTP/AVP 8\r\na=rtcp:6020 IN IP4 127.0.0.1\r\n"
+        "m=video 7000 RTP/AVP 96\r\na=rtcp:65536\r\n";
+    static sdp_session_t parsed;
+    check_equal(sdp_parse(offer, sizeof(offer) - 1, &parsed), 0);
+    check_equal((int)parsed.media[0].port, 5000);
+    check_equal((int)parsed.media[0].rtcp_port, 6020);
+    check_equal((int)parsed.media[1].rtcp_port, 0);
+
+    char wire[1024];
+    int bytes = sdp_generate(&parsed, wire, sizeof(wire));
+    check(bytes > 0);
+    check_not_null(strstr(wire, "a=rtcp:6020\r\n"));
+    check_null(strstr(wire, "a=rtcp:65536"));
+    check_equal(sdp_parse(wire, (size_t)bytes, &parsed), 0);
+    check_equal((int)parsed.media[0].rtcp_port, 6020);
+  }
   it("answers in offer order with static payloads, directions, and rejected formats") {
     static const char offer[] =
         "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
@@ -403,4 +626,10 @@ spec("test_sdp_parser") {
   it("test_roundtrip") { test_roundtrip(); };
   it("test_find_functions") { test_find_functions(); };
   it("test_generate_ice_credentials") { test_generate_ice_credentials(); };
+  it("test_parse_non_nul_terminated_and_re2c_helpers") { test_parse_non_nul_terminated_and_re2c_helpers(); };
+  it("test_parse_rejects_cross_line_smuggling_and_invalid_version") { test_parse_rejects_cross_line_smuggling_and_invalid_version(); };
+  it("test_serialize_rejects_crlf_injection_and_bad_counts") { test_serialize_rejects_crlf_injection_and_bad_counts(); };
+  it("test_parse_more_than_max_codecs_and_validation") { test_parse_more_than_max_codecs_and_validation(); };
+  it("test_parse_keywords_ssrc_merge_and_session_direction") { test_parse_keywords_ssrc_merge_and_session_direction(); };
+  it("test_build_answer_negotiates_dtls_setup_role") { test_build_answer_negotiates_dtls_setup_role(); };
 }

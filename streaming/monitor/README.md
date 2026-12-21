@@ -44,7 +44,7 @@
 本机需有 Python 3.8 或更高版本以运行端到端测试。
 
 ```powershell
-slate test --preset tests --filter turbo_monitor_console_e2e
+slate test --preset release --filter turbo_monitor_console_e2e
 ```
 
 [综合监控台设计](../../docs/design/monitoring-console-zh.md)

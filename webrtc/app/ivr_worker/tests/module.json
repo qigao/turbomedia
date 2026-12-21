@@ -1,0 +1,135 @@
+{
+  "targets": {
+    "test_ivr_worker_control": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "executable",
+      "sources": {
+        "files": ["../test_ivr_worker_control.c", "../ivr_worker_control.c"]
+      },
+      "private": {
+        "deps": ["tinytest", "salts"],
+        "includeDirs": ["..", "../../../tests"]
+      },
+      "test": {}
+    },
+    "test_ivr_worker_health": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "executable",
+      "sources": {
+        "files": ["../test_ivr_worker_health.c", "../ivr_worker_health.c"]
+      },
+      "private": {
+        "deps": ["tinytest", "salts"],
+        "includeDirs": ["..", "../../../tests"]
+      },
+      "test": {}
+    },
+    "test_ivr_worker_http": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "../test_ivr_worker_http.c",
+          "../ivr_worker_health.c",
+          "../ivr_worker_metrics.c",
+          "../ivr_worker_http.c"
+        ]
+      },
+      "private": {
+        "deps": ["cmeta_cmeta",
+          "turbo_media_http_media_client",
+          "tinytest",
+          "salts",
+          "chttp_client",
+          "chttp_app",
+          "cnet"
+        ],
+        "includeDirs": ["..", "../../ivr/src", "../../../tests"]
+      },
+      "test": {}
+    },
+    "turbo_media_test_ivr_worker_dry_run": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "header_only",
+      "runtimeDeps": ["ivr_worker"],
+      "test": {
+        "program": "${artifact:ivr_worker}",
+        "timeout": 30,
+        "args": ["--dry-run", "--assign", "session-42,dialog-42,room-42,call-42"]
+      }
+    },
+    "turbo_media_test_ivr_worker_rejects_partial_linnet": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "header_only",
+      "runtimeDeps": ["ivr_worker"],
+      "test": {
+        "timeout": 30,
+        "tool": "check-process",
+        "environment": ["IVR_LINNET_WEIGHTS=missing.safetensors"],
+        "args": ["--expect-failure", "--require", "ivr_worker: Linnet requires",
+                 "--", "${artifact:ivr_worker}", "--dry-run"]
+      }
+    },
+    "turbo_media_test_ivr_worker_rejects_unreadable_linnet": {
+      "when": {"os": ["windows", "linux"], "features": "linnet-tts"},
+      "kind": "header_only",
+      "runtimeDeps": ["ivr_worker"],
+      "test": {
+        "timeout": 30,
+        "tool": "check-process",
+        "environment": [
+          "IVR_CONTROL_USE_TLS=1", "IVR_CONTROL_SERVER_NAME=localhost",
+          "IVR_CONTROL_CA_FILE=$root/webrtc/tests/fixtures/tls/ivr-test-ca.pem",
+          "IVR_CONTROL_CERT_FILE=$root/webrtc/tests/fixtures/tls/ivr-test-worker.pem",
+          "IVR_CONTROL_KEY_FILE=$root/webrtc/tests/fixtures/tls/ivr-test-worker-key.pem",
+          "IVR_SFU_BASE_URL=https://localhost", "IVR_PROMPT_DIR=$root/webrtc/app/room_service/tests/fixtures",
+          "IVR_LINNET_WEIGHTS=missing.safetensors", "IVR_LINNET_TOKENIZER=tokenizer.model",
+          "IVR_LINNET_VOICE=linnet-en-f1.npy"
+        ],
+        "args": ["--expect-failure", "--require", "failed to load Linnet model or prepare voice",
+                 "--", "${artifact:ivr_worker}", "--dry-run"]
+      }
+    },
+    "turbo_media_test_ivr_worker_media_input_timeout_max": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "header_only",
+      "runtimeDeps": ["ivr_worker"],
+      "test": {
+        "program": "${artifact:ivr_worker}",
+        "timeout": 30,
+        "environment": ["IVR_MEDIA_INPUT_INACTIVITY_TIMEOUT_MS=3600000"],
+        "args": ["--dry-run"]
+      }
+    },
+    "turbo_media_test_ivr_worker_rejects_media_input_timeout_over_max": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "header_only",
+      "runtimeDeps": ["ivr_worker"],
+      "test": {
+        "timeout": 30,
+        "tool": "check-process",
+        "environment": ["IVR_MEDIA_INPUT_INACTIVITY_TIMEOUT_MS=3600001"],
+        "args": [
+          "--expect-failure",
+          "--",
+          "${artifact:ivr_worker}",
+          "--dry-run"
+        ]
+      }
+    },
+    "turbo_media_test_ivr_worker_rejects_active_plaintext": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "header_only",
+      "runtimeDeps": ["ivr_worker"],
+      "test": {
+        "timeout": 30,
+        "tool": "check-process",
+        "args": [
+          "--expect-failure",
+          "--require", "active mode requires CHTTP H1 WebSocket mTLS",
+          "--", "${artifact:ivr_worker}", "--router-port", "17731"
+        ]
+      }
+    }
+  }
+}

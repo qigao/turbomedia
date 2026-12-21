@@ -3,6 +3,7 @@
 ###############################
 
 * text=auto eol=lf
+vcpkg-overlays/libsrtp/external-crypto.patch whitespace=-blank-at-eol
 *.{cmd,[cC][mM][dD]} text eol=crlf
 *.{bat,[bB][aA][tT]} text eol=crlf
 *.{vcxproj,vcxproj.filters} text eol=crlf

@@ -74,7 +74,7 @@ static int sip_uac_write_ack(struct sip_uac_transaction_t* invite, struct sip_ua
     if (result == 0)
         result = sip_uac_ack_credentials(ack, invite->req);
 
-    char via[1024], contact[1024];
+    char via[1024] = {0}, contact[1024] = {0};
     if (result == 0)
         result = sip_uac_next_hop(ack, branch->next_hop);
     if (result == 0)
@@ -137,19 +137,24 @@ int sip_uac_ack_dialog(struct sip_uac_transaction_t* invite, const struct sip_di
 struct sip_uac_transaction_t* sip_uac_prack(struct sip_agent_t* sip, const struct sip_message_t* req100rel, struct sip_dialog_t* dialog, sip_uac_onreply onreply, void* param)
 {
 	char rack[64];
+	int n;
 	struct sip_message_t* req;
 	struct sip_uac_transaction_t* t;
 	const vstr* rseq;
 
+	if (!sip || !req100rel || !dialog)
+		return NULL;
 	rseq = sip_message_get_header_by_name(req100rel, SIP_HEADER_RSEQ);
-	if (!sip || !dialog || !rseq)
+	if (!rseq)
 		return NULL;
 
-	snprintf(rack, sizeof(rack), "%u %u %.*s", (unsigned int)req100rel->rseq, (unsigned int)req100rel->cseq.id, (int)req100rel->cseq.method.len, req100rel->cseq.method.data);
+	n = snprintf(rack, sizeof(rack), "%u %u %.*s", (unsigned int)req100rel->rseq, (unsigned int)req100rel->cseq.id, (int)req100rel->cseq.method.len, req100rel->cseq.method.data);
+	if (n < 0 || (size_t)n >= sizeof(rack))
+		return NULL;
 
 	++dialog->local.id;
 	req = sip_message_create(SIP_MESSAGE_REQUEST);
-	if (0 != sip_message_init2(req, SIP_METHOD_INFO, dialog)
+	if (!req || 0 != sip_message_init2(req, SIP_METHOD_PRACK, dialog)
 		|| 0 != sip_message_add_header(req, SIP_HEADER_RACK, rack))
 	{
 		--dialog->local.id;
@@ -158,6 +163,12 @@ struct sip_uac_transaction_t* sip_uac_prack(struct sip_agent_t* sip, const struc
 	}
 
 	t = sip_uac_transaction_create(sip, req);
+	if (!t)
+	{
+		--dialog->local.id;
+		sip_message_destroy(req);
+		return NULL;
+	}
 	t->onreply = onreply;
 	t->param = param;
 	return t;
@@ -173,7 +184,7 @@ struct sip_uac_transaction_t* sip_uac_update(struct sip_agent_t* sip, struct sip
 
 	++dialog->local.id;
 	req = sip_message_create(SIP_MESSAGE_REQUEST);
-	if (0 != sip_message_init2(req, SIP_METHOD_UPDATE, dialog))
+	if (!req || 0 != sip_message_init2(req, SIP_METHOD_UPDATE, dialog))
 	{
 		--dialog->local.id;
 		sip_message_destroy(req);
@@ -181,6 +192,12 @@ struct sip_uac_transaction_t* sip_uac_update(struct sip_agent_t* sip, struct sip
 	}
 
 	t = sip_uac_transaction_create(sip, req);
+	if (!t)
+	{
+		--dialog->local.id;
+		sip_message_destroy(req);
+		return NULL;
+	}
 	t->onreply = onreply;
 	t->param = param;
 	return t;

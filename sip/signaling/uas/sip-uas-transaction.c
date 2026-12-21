@@ -1,6 +1,7 @@
 #include "sip-uas-transaction.h"
 #include "sip-transport.h"
 #include "sip-internal.h"
+#include <crypto/symmetric.h>
 
 int sip_uas_link_transaction(struct sip_agent_t* sip, struct sip_uas_transaction_t* t);
 int sip_uas_unlink_transaction(struct sip_agent_t* sip, struct sip_uas_transaction_t* t);
@@ -81,6 +82,7 @@ int sip_uas_transaction_release(struct sip_uas_transaction_t* t)
     
 	sync_mutex_destroy(&t->locker);
 	sip_agent_destroy(t->agent);
+	salts_crypto_clear(t->data, sizeof(t->data));
 	free(t);
 	sip_atomic_decrement(&s_gc.uas);
 	return 0;
@@ -166,6 +168,8 @@ int sip_uas_transaction_dosend(struct sip_uas_transaction_t* t, void* param)
 	const struct sip_via_t *via;
 
 	assert(t->size > 0);
+	if (t->reply_route)
+		return t->agent->send_stream_reply(param, t->reply_route, t->data, t->size);
 
 	// 18.2.2 Sending Responses (p146)
 	// The server transport uses the value of the top Via header field in

@@ -1,8 +1,9 @@
 {
   "name": "turbomedia",
-  "version-semver": "2.0.0",
+  "version-semver": "2.1.0",
   "dependencies": [
     "stb",
+    "miniaudio",
     "libyuv",
     {
       "name": "libjpeg-turbo",
@@ -22,7 +23,6 @@
         "xml2"
       ]
     },
-    "gmssl",
     "libsrtp",
     "usrsctp",
     "roaring"

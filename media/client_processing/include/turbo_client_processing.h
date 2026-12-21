@@ -3,8 +3,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include <capture.h>
-#include <playback.h>
+#include <turbomedia/capture.h>
+#include <turbomedia/playback.h>
 #include <turbo_export.h>
 
 #ifdef __cplusplus

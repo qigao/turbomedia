@@ -128,6 +128,10 @@ int turbo_rtp_ice_write_local(turbo_rtp_ice_t *transport, sdp_media_t *media)
         ++used;
     }
     if (used == 0) return SALTS_EPROTO;
+    const char *ip_end = memchr(default_candidate.ip, '\0', sizeof(default_candidate.ip));
+    size_t ip_len = ip_end ? (size_t)(ip_end - default_candidate.ip) : sizeof(default_candidate.ip);
+    if (!ip_end || ip_len == 0 || ip_len >= sizeof(media->connection_addr))
+        return SALTS_EPROTO;
     ice_agent_get_local_credentials(transport->agent, media->ice_ufrag, sizeof(media->ice_ufrag),
                                      media->ice_pwd, sizeof(media->ice_pwd));
     memcpy(media->candidates, candidates, (size_t)used * sizeof(candidates[0]));
@@ -135,7 +139,8 @@ int turbo_rtp_ice_write_local(turbo_rtp_ice_t *transport, sdp_media_t *media)
     media->end_of_candidates = 1;
     media->rtcp_mux = 1;
     media->port = default_candidate.port;
-    memcpy(media->connection_addr, default_candidate.ip, sizeof(media->connection_addr));
+    memcpy(media->connection_addr, default_candidate.ip, ip_len);
+    media->connection_addr[ip_len] = '\0';
     return SALTS_OK;
 }
 

@@ -8,6 +8,7 @@ const http = require('node:http');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const JANUS_WS = process.env.PUBLIC_JANUS_WS || 'wss://janus.conf.meetecho.com/ws';
+const JANUS_PEER_ID = 'public-janus-echotest';
 const NATIVE_BIN = process.env.WEBRTC_SIGNALLED_PEER_BIN || process.argv[2] ||
   path.join(process.cwd(), 'build', 'platform-Linux', 'bin', 'rtc_signaled_peer');
 const TIMEOUT = Number(process.env.PUBLIC_WEBRTC_TIMEOUT_MS || 90000);
@@ -217,7 +218,7 @@ async function main() {
       if (m.type === 'join') {
         peer.send({ type: 'joined', peerId: 'native-public-janus-test' });
       } else if (m.type === 'list-peers') {
-        peer.send({ type: 'peers', peers: ['public-janus-echotest'] });
+        peer.send({ type: 'peers', peers: [JANUS_PEER_ID] });
       } else if (m.type === 'offer') {
         if (offerSeen) throw new Error('native peer sent more than one SDP offer');
         if (typeof m.sdp !== 'string' || !m.sdp.includes('m=application')) {
@@ -289,14 +290,14 @@ async function main() {
       const peer = local && local.getPeer();
       if (!peer || peer.closed) return;
       if (m.janus === 'event' && m.jsep && m.jsep.type === 'answer' && typeof m.jsep.sdp === 'string') {
-        peer.send({ type: 'answer', sdp: m.jsep.sdp });
+        peer.send({ type: 'answer', from: JANUS_PEER_ID, sdp: m.jsep.sdp });
         answerSent = true;
         console.log('[public-webrtc] received public Janus SDP answer: bytes=' +
           Buffer.byteLength(m.jsep.sdp) + ' candidates=' +
           ((m.jsep.sdp.match(/^a=candidate:/gm) || []).length) +
           ' end_of_candidates=' + /^a=end-of-candidates\s*$/m.test(m.jsep.sdp));
-        for (const candidate of queuedCandidates.splice(0)) peer.send({ type: 'candidate', candidate });
-        if (queuedEnd.value) peer.send({ type: 'end-of-candidates' });
+        for (const candidate of queuedCandidates.splice(0)) peer.send({ type: 'candidate', from: JANUS_PEER_ID, candidate });
+        if (queuedEnd.value) peer.send({ type: 'end-of-candidates', from: JANUS_PEER_ID });
         void (async () => {
           for (const candidate of localCandidatesPending.splice(0)) {
             await janus.request({
@@ -318,10 +319,10 @@ async function main() {
         });
       } else if (m.janus === 'trickle' && m.candidate) {
         if (m.candidate.completed) {
-          if (answerSent) peer.send({ type: 'end-of-candidates' });
+          if (answerSent) peer.send({ type: 'end-of-candidates', from: JANUS_PEER_ID });
           else queuedEnd.value = true;
         } else if (typeof m.candidate.candidate === 'string') {
-          if (answerSent) peer.send({ type: 'candidate', candidate: m.candidate.candidate });
+          if (answerSent) peer.send({ type: 'candidate', from: JANUS_PEER_ID, candidate: m.candidate.candidate });
           else queuedCandidates.push(m.candidate.candidate);
         }
       } else if (m.janus === 'error') {

@@ -6,7 +6,7 @@
  * Parsing is handled by turbo_sdp_parser.re (re2c generated).
  */
 
-#include "turbo_sdp.h"
+#include "turbo_sdp_internal.h"
 #include "core/platform.h"
 #include <limits.h>
 #include <stdarg.h>
@@ -26,10 +26,39 @@ extern sdp_setup_role_t sdp_parse_setup_role_re2c(const char *str, size_t len);
 extern int sdp_match_codec_name_re2c(const char *name, size_t len);
 
 /* =============================================================================
+ * Input Validation Helpers
+ * ============================================================================= */
+
+/* Validate a fixed-capacity string buffer: must be NUL-terminated within cap
+ * and contain no CR, LF, or ASCII control characters (< 0x20 or 0x7f). */
+static int sdp_token_safe(const char *s, size_t cap) {
+  if (!s || cap == 0)
+    return 0;
+  for (size_t i = 0; i < cap; i++) {
+    unsigned char c = (unsigned char)s[i];
+    if (c == '\0')
+      return 1;
+    if (c < 0x20 || c == 0x7f)
+      return 0;
+  }
+  return 0;
+}
+
+static int sdp_copy_safe(char *dst, size_t cap, const char *src) {
+  if (!dst || !src || !sdp_token_safe(src, cap))
+    return -1;
+  size_t len = strlen(src);
+  memcpy(dst, src, len + 1u);
+  return 0;
+}
+
+/* =============================================================================
  * Session Initialization
  * ============================================================================= */
 
 void sdp_session_init(sdp_session_t *sdp) {
+  if (!sdp)
+    return;
   memset(sdp, 0, sizeof(*sdp));
 
   /* Generate default session ID */
@@ -44,7 +73,9 @@ void sdp_session_init(sdp_session_t *sdp) {
  * ============================================================================= */
 
 sdp_media_t *sdp_add_audio(sdp_session_t *sdp, const char *mid, sdp_direction_t direction) {
-  if (sdp->media_count >= SDP_MAX_MEDIA_SECTIONS)
+  if (!sdp || sdp->media_count < 0 || sdp->media_count >= SDP_MAX_MEDIA_SECTIONS)
+    return NULL;
+  if (mid && !sdp_token_safe(mid, sizeof(sdp->media[0].mid)))
     return NULL;
 
   sdp_media_t *media = &sdp->media[sdp->media_count++];
@@ -57,9 +88,9 @@ sdp_media_t *sdp_add_audio(sdp_session_t *sdp, const char *mid, sdp_direction_t 
   media->rtcp_mux = 1;
 
   if (mid) {
-    strncpy(media->mid, mid, sizeof(media->mid) - 1);
-    if (sdp->bundle_count < SDP_MAX_MEDIA_SECTIONS) {
-      strncpy(sdp->bundle_mids[sdp->bundle_count++], mid, 15);
+    sdp_copy_safe(media->mid, sizeof(media->mid), mid);
+    if (sdp->bundle_count >= 0 && sdp->bundle_count < SDP_MAX_MEDIA_SECTIONS) {
+      sdp_copy_safe(sdp->bundle_mids[sdp->bundle_count++], sizeof(sdp->bundle_mids[0]), mid);
     }
   }
 
@@ -67,7 +98,9 @@ sdp_media_t *sdp_add_audio(sdp_session_t *sdp, const char *mid, sdp_direction_t 
 }
 
 sdp_media_t *sdp_add_video(sdp_session_t *sdp, const char *mid, sdp_direction_t direction) {
-  if (sdp->media_count >= SDP_MAX_MEDIA_SECTIONS)
+  if (!sdp || sdp->media_count < 0 || sdp->media_count >= SDP_MAX_MEDIA_SECTIONS)
+    return NULL;
+  if (mid && !sdp_token_safe(mid, sizeof(sdp->media[0].mid)))
     return NULL;
 
   sdp_media_t *media = &sdp->media[sdp->media_count++];
@@ -80,9 +113,9 @@ sdp_media_t *sdp_add_video(sdp_session_t *sdp, const char *mid, sdp_direction_t 
   media->rtcp_mux = 1;
 
   if (mid) {
-    strncpy(media->mid, mid, sizeof(media->mid) - 1);
-    if (sdp->bundle_count < SDP_MAX_MEDIA_SECTIONS) {
-      strncpy(sdp->bundle_mids[sdp->bundle_count++], mid, 15);
+    sdp_copy_safe(media->mid, sizeof(media->mid), mid);
+    if (sdp->bundle_count >= 0 && sdp->bundle_count < SDP_MAX_MEDIA_SECTIONS) {
+      sdp_copy_safe(sdp->bundle_mids[sdp->bundle_count++], sizeof(sdp->bundle_mids[0]), mid);
     }
   }
 
@@ -90,7 +123,9 @@ sdp_media_t *sdp_add_video(sdp_session_t *sdp, const char *mid, sdp_direction_t 
 }
 
 sdp_media_t *sdp_add_datachannel(sdp_session_t *sdp, const char *mid, int sctp_port) {
-  if (sdp->media_count >= SDP_MAX_MEDIA_SECTIONS)
+  if (!sdp || sdp->media_count < 0 || sdp->media_count >= SDP_MAX_MEDIA_SECTIONS)
+    return NULL;
+  if (mid && !sdp_token_safe(mid, sizeof(sdp->media[0].mid)))
     return NULL;
 
   sdp_media_t *media = &sdp->media[sdp->media_count++];
@@ -103,9 +138,9 @@ sdp_media_t *sdp_add_datachannel(sdp_session_t *sdp, const char *mid, int sctp_p
   media->max_message_size = 262144;
 
   if (mid) {
-    strncpy(media->mid, mid, sizeof(media->mid) - 1);
-    if (sdp->bundle_count < SDP_MAX_MEDIA_SECTIONS) {
-      strncpy(sdp->bundle_mids[sdp->bundle_count++], mid, 15);
+    sdp_copy_safe(media->mid, sizeof(media->mid), mid);
+    if (sdp->bundle_count >= 0 && sdp->bundle_count < SDP_MAX_MEDIA_SECTIONS) {
+      sdp_copy_safe(sdp->bundle_mids[sdp->bundle_count++], sizeof(sdp->bundle_mids[0]), mid);
     }
   }
 
@@ -117,7 +152,10 @@ sdp_media_t *sdp_add_datachannel(sdp_session_t *sdp, const char *mid, int sctp_p
  * ============================================================================= */
 
 int sdp_media_add_codec(sdp_media_t *media, const sdp_codec_t *codec) {
-  if (media->codec_count >= SDP_MAX_CODECS)
+  if (!media || !codec || media->codec_count < 0 || media->codec_count >= SDP_MAX_CODECS)
+    return -1;
+  if (!sdp_token_safe(codec->name, sizeof(codec->name)) ||
+      !sdp_token_safe(codec->fmtp, sizeof(codec->fmtp)))
     return -1;
 
   media->codecs[media->codec_count++] = *codec;
@@ -125,54 +163,69 @@ int sdp_media_add_codec(sdp_media_t *media, const sdp_codec_t *codec) {
 }
 
 int sdp_media_add_ssrc(sdp_media_t *media, uint32_t ssrc, const char *cname, const char *msid) {
-  if (media->ssrc_count >= SDP_MAX_SSRCS)
+  if (!media || media->ssrc_count < 0 || media->ssrc_count >= SDP_MAX_SSRCS)
+    return -1;
+  if (cname && !sdp_token_safe(cname, sizeof(media->ssrcs[0].cname)))
+    return -1;
+  if (msid && !sdp_token_safe(msid, sizeof(media->ssrcs[0].msid)))
     return -1;
 
   sdp_ssrc_t *s = &media->ssrcs[media->ssrc_count++];
+  memset(s, 0, sizeof(*s));
   s->ssrc = ssrc;
   if (cname)
-    strncpy(s->cname, cname, sizeof(s->cname) - 1);
+    sdp_copy_safe(s->cname, sizeof(s->cname), cname);
   if (msid)
-    strncpy(s->msid, msid, sizeof(s->msid) - 1);
+    sdp_copy_safe(s->msid, sizeof(s->msid), msid);
 
   return 0;
 }
 
 int sdp_media_add_extension(sdp_media_t *media, int id, const char *uri) {
-  if (!media || !uri || id <= 0 || id > 14 || media->extension_count >= SDP_MAX_EXTENSIONS)
+  if (!media || !uri || !uri[0] || id <= 0 || id > 14 || media->extension_count < 0 ||
+      media->extension_count >= SDP_MAX_EXTENSIONS)
+    return -1;
+  if (!sdp_token_safe(uri, sizeof(media->extensions[0].uri)))
     return -1;
 
   sdp_extension_t *ext = &media->extensions[media->extension_count++];
   memset(ext, 0, sizeof(*ext));
   ext->id = id;
-  strncpy(ext->uri, uri, sizeof(ext->uri) - 1);
+  sdp_copy_safe(ext->uri, sizeof(ext->uri), uri);
 
   return 0;
 }
 
 int sdp_media_add_candidate(sdp_media_t *media, const char *candidate) {
-  if (!media || !candidate || media->candidate_count >= SDP_MAX_CANDIDATES ||
-      media->end_of_candidates || strncmp(candidate, "candidate:", 10) != 0)
+  if (!media || !candidate || media->candidate_count < 0 ||
+      media->candidate_count >= SDP_MAX_CANDIDATES || media->end_of_candidates ||
+      strncmp(candidate, "candidate:", 10) != 0)
     return -1;
-  size_t length = strcspn(candidate, "\r\n");
-  if (length <= 10 || length >= SDP_CANDIDATE_CAPACITY || candidate[length])
+  if (!sdp_token_safe(candidate, SDP_CANDIDATE_CAPACITY))
+    return -1;
+  size_t length = strlen(candidate);
+  if (length <= 10)
     return -1;
   memcpy(media->candidates[media->candidate_count++], candidate, length + 1u);
   return 0;
 }
 
 void sdp_media_set_ice(sdp_media_t *media, const char *ufrag, const char *pwd) {
+  if (!media)
+    return;
   if (ufrag)
-    strncpy(media->ice_ufrag, ufrag, sizeof(media->ice_ufrag) - 1);
+    sdp_copy_safe(media->ice_ufrag, sizeof(media->ice_ufrag), ufrag);
   if (pwd)
-    strncpy(media->ice_pwd, pwd, sizeof(media->ice_pwd) - 1);
+    sdp_copy_safe(media->ice_pwd, sizeof(media->ice_pwd), pwd);
 }
 
 void sdp_media_set_fingerprint(sdp_media_t *media, const char *hash, const char *fingerprint) {
+  if (!media)
+    return;
   if (hash)
-    strncpy(media->fingerprint_hash, hash, sizeof(media->fingerprint_hash) - 1);
+    sdp_copy_safe(media->fingerprint_hash, sizeof(media->fingerprint_hash), hash);
   if (fingerprint)
-    strncpy(media->fingerprint, fingerprint, sizeof(media->fingerprint) - 1);
+    sdp_copy_safe(media->fingerprint, sizeof(media->fingerprint), fingerprint);
 }
 
 /* =============================================================================
@@ -198,12 +251,22 @@ static int sdp_appendf(char *buffer, size_t size, size_t *written, const char *f
   return 0;
 }
 
-int sdp_generate(const sdp_session_t *sdp, char *buffer, size_t size) {
+int sdp_generate_attributes(const sdp_session_t *sdp, char *buffer, size_t size,
+                            sdp_write_attributes write, void *context) {
   size_t written = 0;
 
   if (!sdp || !buffer || size == 0)
     return -1;
   buffer[0] = '\0';
+
+  if (sdp->media_count < 0 || sdp->media_count > SDP_MAX_MEDIA_SECTIONS ||
+      sdp->bundle_count < 0 || sdp->bundle_count > SDP_MAX_MEDIA_SECTIONS)
+    goto fail;
+
+  if (!sdp_token_safe(sdp->username, sizeof(sdp->username)) ||
+      !sdp_token_safe(sdp->session_id, sizeof(sdp->session_id)) ||
+      !sdp_token_safe(sdp->origin_addr, sizeof(sdp->origin_addr)))
+    goto fail;
 
 #define SDP_APPEND(...)                                                        \
   do {                                                                         \
@@ -226,6 +289,8 @@ int sdp_generate(const sdp_session_t *sdp, char *buffer, size_t size) {
   if (sdp->bundle_count > 0) {
     SDP_APPEND("a=group:BUNDLE");
     for (int i = 0; i < sdp->bundle_count; i++) {
+      if (!sdp_token_safe(sdp->bundle_mids[i], sizeof(sdp->bundle_mids[i])))
+        goto fail;
       SDP_APPEND(" %s", sdp->bundle_mids[i]);
     }
     SDP_APPEND("\r\n");
@@ -234,6 +299,21 @@ int sdp_generate(const sdp_session_t *sdp, char *buffer, size_t size) {
   /* Media sections */
   for (int m = 0; m < sdp->media_count; m++) {
     const sdp_media_t *media = &sdp->media[m];
+
+    if (media->codec_count < 0 || media->codec_count > SDP_MAX_CODECS ||
+        media->extension_count < 0 || media->extension_count > SDP_MAX_EXTENSIONS ||
+        media->candidate_count < 0 || media->candidate_count > SDP_MAX_CANDIDATES ||
+        media->ssrc_count < 0 || media->ssrc_count > SDP_MAX_SSRCS)
+      goto fail;
+
+    if (!sdp_token_safe(media->protocol, sizeof(media->protocol)) ||
+        !sdp_token_safe(media->connection_addr, sizeof(media->connection_addr)) ||
+        !sdp_token_safe(media->ice_ufrag, sizeof(media->ice_ufrag)) ||
+        !sdp_token_safe(media->ice_pwd, sizeof(media->ice_pwd)) ||
+        !sdp_token_safe(media->fingerprint_hash, sizeof(media->fingerprint_hash)) ||
+        !sdp_token_safe(media->fingerprint, sizeof(media->fingerprint)) ||
+        !sdp_token_safe(media->mid, sizeof(media->mid)))
+      goto fail;
 
     /* m= line */
     SDP_APPEND("m=%s %d %s", sdp_media_type_str(media->type), media->port, media->protocol);
@@ -250,6 +330,13 @@ int sdp_generate(const sdp_session_t *sdp, char *buffer, size_t size) {
     /* c= line */
     const char *address = media->connection_addr[0] ? media->connection_addr : "0.0.0.0";
     SDP_APPEND("c=IN %s %s\r\n", strchr(address, ':') ? "IP6" : "IP4", address);
+
+    if (write && media->port) {
+      int bytes = write(context, m, buffer + written, size - written);
+      if (bytes < 0 || (size_t)bytes >= size - written)
+        goto fail;
+      written += (size_t)bytes;
+    }
 
     /* ICE */
     if (media->ice_ufrag[0]) {
@@ -283,11 +370,15 @@ int sdp_generate(const sdp_session_t *sdp, char *buffer, size_t size) {
     /* RTCP-mux */
     if (media->rtcp_mux) {
       SDP_APPEND("a=rtcp-mux\r\n");
+    } else if (media->port && media->rtcp_port) {
+      SDP_APPEND("a=rtcp:%u\r\n", (unsigned)media->rtcp_port);
     }
 
     /* RTP header extensions */
     for (int i = 0; i < media->extension_count; i++) {
       const sdp_extension_t *ext = &media->extensions[i];
+      if (!sdp_token_safe(ext->uri, sizeof(ext->uri)))
+        goto fail;
       if (ext->id > 0 && ext->uri[0]) {
         SDP_APPEND("a=extmap:%d %s\r\n", ext->id, ext->uri);
       }
@@ -296,6 +387,9 @@ int sdp_generate(const sdp_session_t *sdp, char *buffer, size_t size) {
     /* Codecs */
     for (int i = 0; i < media->codec_count; i++) {
       const sdp_codec_t *codec = &media->codecs[i];
+      if (!sdp_token_safe(codec->name, sizeof(codec->name)) ||
+          !sdp_token_safe(codec->fmtp, sizeof(codec->fmtp)))
+        goto fail;
       if (!codec->name[0] || codec->clock_rate <= 0)
         continue;
       SDP_APPEND("a=rtpmap:%d %s/%d", codec->payload_type, codec->name, codec->clock_rate);
@@ -335,6 +429,8 @@ int sdp_generate(const sdp_session_t *sdp, char *buffer, size_t size) {
 
     /* ICE candidates: preserve extensions, including generation ufrag. */
     for (int i = 0; i < media->candidate_count; i++) {
+      if (!sdp_token_safe(media->candidates[i], sizeof(media->candidates[i])))
+        goto fail;
       SDP_APPEND("a=%s\r\n", media->candidates[i]);
     }
     if (media->end_of_candidates) {
@@ -343,6 +439,11 @@ int sdp_generate(const sdp_session_t *sdp, char *buffer, size_t size) {
 
     for (int i = 0; i < media->ssrc_count; i++) {
       const sdp_ssrc_t *ssrc = &media->ssrcs[i];
+
+      if (!sdp_token_safe(ssrc->cname, sizeof(ssrc->cname)) ||
+          !sdp_token_safe(ssrc->msid, sizeof(ssrc->msid)) ||
+          !sdp_token_safe(ssrc->track_id, sizeof(ssrc->track_id)))
+        goto fail;
 
       if (ssrc->cname[0]) {
         SDP_APPEND("a=ssrc:%u cname:%s\r\n", ssrc->ssrc, ssrc->cname);
@@ -364,6 +465,10 @@ fail:
   return -1;
 }
 
+int sdp_generate(const sdp_session_t *sdp, char *buffer, size_t size) {
+  return sdp_generate_attributes(sdp, buffer, size, NULL, NULL);
+}
+
 int sdp_generate_offer(const sdp_session_t *sdp, char *buffer, size_t size) {
   return sdp_generate(sdp, buffer, size);
 }
@@ -375,6 +480,18 @@ static sdp_direction_t sdp_answer_direction(sdp_direction_t local, sdp_direction
              (remote == SDP_DIRECTION_SENDRECV || remote == SDP_DIRECTION_SENDONLY);
   return send ? (recv ? SDP_DIRECTION_SENDRECV : SDP_DIRECTION_SENDONLY)
               : (recv ? SDP_DIRECTION_RECVONLY : SDP_DIRECTION_INACTIVE);
+}
+
+static sdp_setup_role_t sdp_answer_setup(sdp_setup_role_t local, sdp_setup_role_t remote) {
+  switch (remote) {
+  case SDP_ROLE_ACTIVE:
+    return SDP_ROLE_PASSIVE;
+  case SDP_ROLE_PASSIVE:
+    return SDP_ROLE_ACTIVE;
+  case SDP_ROLE_ACTPASS:
+  default:
+    return (local == SDP_ROLE_ACTIVE || local == SDP_ROLE_PASSIVE) ? local : SDP_ROLE_ACTIVE;
+  }
 }
 
 int sdp_build_answer(const sdp_session_t *local, const sdp_session_t *remote, sdp_session_t *answer) {
@@ -405,6 +522,10 @@ int sdp_build_answer(const sdp_session_t *local, const sdp_session_t *remote, sd
       }
       media->direction = sdp_answer_direction(capability->direction, offer->direction);
       media->rtcp_mux = capability->rtcp_mux && offer->rtcp_mux;
+      if (offer->fingerprint[0] || capability->fingerprint[0] ||
+          strncmp(media->protocol, "RTP/", 4) != 0) {
+        media->setup = sdp_answer_setup(capability->setup, offer->setup);
+      }
       memcpy(media->mid, offer->mid, sizeof(media->mid));
       used |= 1u << j;
       accepted = 1;
@@ -426,7 +547,7 @@ int sdp_build_answer(const sdp_session_t *local, const sdp_session_t *remote, sd
       if (strcmp(local->bundle_mids[i], remote->bundle_mids[j]) != 0)
         continue;
       sdp_media_t *media = sdp_find_media_by_mid(answer, remote->bundle_mids[j]);
-      if (media && media->port)
+      if (media && media->port && answer->bundle_count < SDP_MAX_MEDIA_SECTIONS)
         memcpy(answer->bundle_mids[answer->bundle_count++], media->mid, sizeof(media->mid));
       break;
     }
@@ -451,6 +572,8 @@ int sdp_generate_answer(const sdp_session_t *local, const sdp_session_t *remote,
  * ============================================================================= */
 
 sdp_media_t *sdp_find_media_by_mid(sdp_session_t *sdp, const char *mid) {
+  if (!sdp || !mid || sdp->media_count < 0 || sdp->media_count > SDP_MAX_MEDIA_SECTIONS)
+    return NULL;
   for (int i = 0; i < sdp->media_count; i++) {
     if (strcmp(sdp->media[i].mid, mid) == 0)
       return &sdp->media[i];
@@ -459,6 +582,8 @@ sdp_media_t *sdp_find_media_by_mid(sdp_session_t *sdp, const char *mid) {
 }
 
 sdp_media_t *sdp_find_media_by_type(sdp_session_t *sdp, sdp_media_type_t type) {
+  if (!sdp || sdp->media_count < 0 || sdp->media_count > SDP_MAX_MEDIA_SECTIONS)
+    return NULL;
   for (int i = 0; i < sdp->media_count; i++) {
     if (sdp->media[i].type == type)
       return &sdp->media[i];
@@ -467,6 +592,8 @@ sdp_media_t *sdp_find_media_by_type(sdp_session_t *sdp, sdp_media_type_t type) {
 }
 
 sdp_codec_t *sdp_find_codec_by_pt(sdp_media_t *media, int payload_type) {
+  if (!media || media->codec_count < 0 || media->codec_count > SDP_MAX_CODECS)
+    return NULL;
   for (int i = 0; i < media->codec_count; i++) {
     if (media->codecs[i].payload_type == payload_type)
       return &media->codecs[i];
@@ -475,7 +602,7 @@ sdp_codec_t *sdp_find_codec_by_pt(sdp_media_t *media, int payload_type) {
 }
 
 sdp_codec_t *sdp_find_codec_by_name(sdp_media_t *media, const char *name) {
-  if (!media || !name)
+  if (!media || !name || media->codec_count < 0 || media->codec_count > SDP_MAX_CODECS)
     return NULL;
 
   size_t name_len = strlen(name);
@@ -630,7 +757,7 @@ int sdp_negotiate_codecs(const sdp_media_t *local, const sdp_media_t *remote, sd
 }
 
 int sdp_media_compatible(const sdp_media_t *local, const sdp_media_t *remote) {
-  if (local->type != remote->type)
+  if (!local || !remote || local->type != remote->type)
     return 0;
 
   sdp_codec_t negotiated[SDP_MAX_CODECS];

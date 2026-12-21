@@ -1,5 +1,5 @@
 #include "http_api.h"
-#include "signaling/signaling_tenant_quota_internal.h"
+#include "signaling_tenant_quota_internal.h"
 #include "turbo_transport.h"
 #include "turbo_media_auth.h"
 #include "tinytest.h"

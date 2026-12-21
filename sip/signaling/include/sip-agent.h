@@ -53,6 +53,11 @@ struct sip_uas_handler_t
 };
 
 struct sip_agent_t* sip_agent_create(struct sip_uas_handler_t* handler);
+/* Also admit REGISTER addressed to this exact Request-URI user. The agent
+ * copies the user and never rewrites the request. The REGISTER callback
+ * still authenticates, authorizes and checks the destination domain. */
+struct sip_agent_t* sip_agent_create_with_registrar_user(struct sip_uas_handler_t* handler,
+                                                         vstr registrar_user);
 int sip_agent_destroy(struct sip_agent_t* sip);
 
 /// @param[in] msg sip request/response message

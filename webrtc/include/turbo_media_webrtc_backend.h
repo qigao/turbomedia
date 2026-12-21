@@ -61,8 +61,11 @@ typedef struct {
 } turbo_media_webrtc_backend_config_t;
 
 typedef struct {
+    /* The config and its ICE server strings are borrowed during create.
+     * Copy any values needed after create returns. */
     turbo_media_webrtc_backend_peer_t *(*create)(
         const turbo_media_webrtc_backend_config_t *config);
+    /* Destroy the peer and quiesce its callbacks before returning. */
     void (*destroy)(turbo_media_webrtc_backend_peer_t *peer);
     int (*add_send_track)(turbo_media_webrtc_backend_peer_t *peer,
                           const turbo_media_webrtc_backend_track_info_t *info,
@@ -94,6 +97,12 @@ typedef struct {
 TURBO_MEDIA_C_API const turbo_media_webrtc_backend_ops_t *
 turbo_media_webrtc_internal_backend(void);
 
+/**
+ * Create a session using the same ownership rules as
+ * turbo_media_webrtc_session_create(). The session copies the backend table
+ * during this call. Keep the callback implementations available until the
+ * session is destroyed.
+ */
 TURBO_MEDIA_C_API int turbo_media_webrtc_session_create_with_backend(
     const turbo_media_webrtc_session_config_t *config,
     const turbo_media_webrtc_backend_ops_t *backend,

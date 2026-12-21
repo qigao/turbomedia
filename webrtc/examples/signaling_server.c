@@ -35,9 +35,9 @@ int main(int argc, char *argv[]) {
 
     TLOG_INFO("=== TurboMedia WebRTC Signaling Server ===");
 
-    /* Configure signaling server */
+    /* Configure signaling server (loopback default for plaintext ws://) */
     webrtc_signaling_config_t config = {
-        .host = "0.0.0.0",
+        .host = "127.0.0.1",
         .port = port,
         .use_tls = 0,
         .connection_capacity = 128,
@@ -71,7 +71,7 @@ int main(int argc, char *argv[]) {
     }
 
     TLOG_INFO("Signaling server started successfully!");
-    TLOG_INFOF("WebSocket URL: ws://0.0.0.0:{}", port);
+    TLOG_INFOF("WebSocket URL: ws://{}:{}", config.host, port);
     TLOG_INFO("Protocol: webrtc-signaling");
     TLOG_INFO("Press Ctrl+C to stop...");
 

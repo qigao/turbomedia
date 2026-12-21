@@ -306,6 +306,17 @@ async function runLab(t, inject = {}) {
   });
 
   const result = await runManifest({ lab, run_identity: runIdentity }, manifest);
+  if (result.outcome === 'ERROR' && (!inject.cleanup_residue || result.primary || result.cases.some(c => c.primary))) {
+    // The controller projects these fields to safe codes. Keep request bodies,
+    // credentials and browser state out of test output.
+    for (const step of [result, ...result.cases]) {
+      const reason = step.primary?.reason;
+      if (reason) t.diagnostic(`Controller ${reason.stage} ${reason.code}`);
+      for (const failure of step.cleanup_failures || []) {
+        t.diagnostic(`Cleanup ${failure.step} ${failure.code}`);
+      }
+    }
+  }
   return { result, manifest, runIdentity, state: readState(statePath), sfu, grid, root };
 }
 
@@ -388,7 +399,16 @@ test('contract lab classifies accepted stale ETag as FAIL', async (t) => {
 test('contract lab classifies post-delete cleanup residue as ERROR', async (t) => {
   const lab = await runLab(t, { cleanup_residue: true });
   assert.equal(lab.result.outcome, 'ERROR');
-  assert.ok(lab.result.cases[0].cleanup_failures.some((entry) =>
-    entry.step === 'waitCaseResourcesZero' || entry.step === 'waitGlobalBaseline' ||
-    entry.step === 'waitTurnBaseline'));
+  // The TURN probe alone can report residue even when setup timed out before
+  // any media existed. Require a completed case and both injected failures.
+  assert.equal(lab.result.cases.length, 1);
+  const [result] = lab.result.cases;
+  assert.equal(result.primary, null);
+  const deleted = lab.sfu.requests.filter(request => request.method === 'DELETE');
+  assert.ok(deleted.some(request => request.url.startsWith('/whip/')));
+  assert.ok(deleted.some(request => request.url.startsWith('/whep/')));
+  assert.ok(result.cleanup_failures.some(entry =>
+    entry.step === 'waitCaseResourcesZero' && entry.code === 'SFU_CASE_RESOURCES_REMAIN'));
+  assert.ok(result.cleanup_failures.some(entry =>
+    entry.step === 'waitTurnBaseline' && entry.code === 'TURN_BASELINE_NOT_RESTORED'));
 });

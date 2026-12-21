@@ -18,8 +18,8 @@ extern "C" {
  * Constants
  * ============================================================================= */
 
-#define TURBO_CODEC_MAX_FRAME_SIZE      65536
-#define TURBO_CODEC_MAX_PACKETS         64
+#define TURBO_CODEC_MAX_FRAME_SIZE      262144
+#define TURBO_CODEC_MAX_PACKETS         256
 
 /* Audio constants */
 #define TURBO_AUDIO_SAMPLE_RATE_8K      8000

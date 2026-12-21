@@ -58,7 +58,10 @@
           {"from": "parser/turbo_rtsp_sdp.h", "to": "include"}
         ]
       },
-      "variants": [{"when": {"os": "windows"}, "private": {"libs": ["ws2_32"]}}]
+      "variants": [
+        {"when": {"os": "windows"}, "private": {"libs": ["ws2_32"]}},
+        {"when": {"features": "orbit-sdk"}, "install": {"packageDeps": true}}
+      ]
     },
     "turbo_media_server_rtsp": {
       "when": {"os": ["windows", "linux"]},
@@ -72,7 +75,8 @@
         "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter"],
         "deps": ["salts", "turbo_media_rtp"]
       },
-      "install": {}
+      "install": {},
+      "variants": [{"when": {"features": "orbit-sdk"}, "install": {"packageDeps": true}}]
     }
   }
 }

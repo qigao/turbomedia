@@ -33,6 +33,7 @@ extern "C" {
 
 #define SIP_VEC_IMPLEMENT(name, initial_capacity)                                                 \
   void name##s_init(struct name##s_t *items) {                                                    \
+    memset(items, 0, sizeof(*items));                                                             \
     if (vec_init_bytes(&items->items, sizeof(struct name##_t), CMETA_ALIGNOF(struct name##_t), SIZE_MAX / sizeof(struct name##_t)) != STL_OK ||                    \
         vec_reserve(&items->items, (initial_capacity)) != STL_OK)                         \
       abort();                                                                                    \

@@ -1,8 +1,12 @@
-# IVR 媒体服务生产就绪设计
+# IVR 媒体服务生产就绪设计（历史外部 Iris Provider 设计归档）
 
-## 不变量
+> **架构状态说明（重要）**：本文记录的是早期外部 Iris 工作流运行时（`iris_control_provider_t` / 外部 Iris provider 通道）的**历史/已退役设计**与迁移证据，其中提及的 **Iris** 指外部 XML/JS 工作流运行时，并非 HTTP 服务器（所有 HTTP/HTTPS 与 WebSocket 服务端均由 Salts **CHTTP** 的 `chttp_server` / `chttp_app` 提供）。
+>
+> 当前仓库检出（checkout）的实际架构以 [`ivr-worker-architecture-zh.md`](./ivr-worker-architecture-zh.md) 为准：工作流宿主直接集成 TurboSCXML（CCXML / VoiceXML / SCXML）于 RoomService 应用中，通过内部 CHTTP H1 WebSocket 控制面与 `ivr_worker` 通信。阅读当前实现时请以 [`ivr-worker-architecture-zh.md`](./ivr-worker-architecture-zh.md) 为事实源，下文仅保留作为历史设计、容量边界与恢复语义参考。
 
-1. Iris 是 XML/JS、业务 session 和 provider outbox 的唯一事实源。
+## 历史设计不变量（已退役 Iris Provider 阶段）
+
+1. （历史）外部 Iris 工作流运行时是 XML/JS、业务 session 和 provider outbox 的唯一事实源。
 2. Room/IVR/SFU 只拥有媒体资源和必要的 generation/route/lease 派生状态。
 3. media result/event 只回传事实，不能在 TurboMedia 内选择下一条业务 command。
 4. CHTTP H1 WebSocket 不承载 RTP/PCM，不承载 archive/XML/JS，不提供 exactly-once 声明。
@@ -38,7 +42,7 @@ provider contract，不能承载 Iris 或 RoomService command。旧 H2 文档已
   再与 worker inventory 收敛，READY 前拒绝 CHTTP H1 WebSocket command。
 - 确定性生产媒体核心进程 E2E 已串联真实 Iris process、RoomService process、独立 IVR worker、PostgreSQL
   TurboDB ORM RecordStore 与双向 CHTTP H1 WebSocket，验证 VoiceXML `dialog.start`、`dialog.terminate`、completion ACK 与 session 完成；
-  真实 SIP/WebRTC/SFU/RTP 和远端 speech 仍属于独立 live-media gate。
+  真实 SIP/WebRTC/SFU/RTP 仍属于独立 live-media gate。
 
 ## 已实现基线
 
@@ -48,8 +52,7 @@ provider contract，不能承载 Iris 或 RoomService command。旧 H2 文档已
   result、event、inventory 全路径传播，event 携带 source-local 非零 sequence。
 - worker target、tenant/room/call scope、generation、TTL/deadline 校验。
 - bounded media event queue 和明确的 full/shutdown 语义。
-- media bot 只在显式 input window 内启动 ASR，`asr.final` 保留 `inputId`；TTS
-  终态生成 `playback.finished`，cancel/close 会结束 ASR 与 DTMF input 状态。
+- IVR worker 只在活动 input window 内交付 DTMF，cancel/close 会结束输入状态。
 - Room bridge 对 result/event 做 DataBind decode、live route fence 和 owner-thread callback。
 - RoomService adapter 只接受带已验证 peer identity、稳定 `message_id` 和 dispatch fence 的
   typed CHTTP H1 WebSocket provider command；不存在 HTTP provider fallback。
@@ -89,7 +92,7 @@ flowchart LR
   CommandLedger[Durable command ledger]
   RoomCore[Room control-plane]
   Worker[IVR worker]
-  Media[SFU / RTP / ASR / TTS / DTMF]
+  Media[SFU / RTP / DTMF]
   EventOutbox[RoomService durable event outbox]
   ORM[(TurboDB ORM<br/>PostgreSQL RecordStore)]
 
@@ -118,7 +121,7 @@ flowchart LR
 | HIGH | Media event retry exhaustion | TurboDB ORM durable fact source；CAS 状态迁移；启动恢复；terminal dead letter；dangerous-scope 单条/有界批量重放；容量与拒绝指标；重复/冲突/背压/重启及真实 PostgreSQL backend 测试 |
 | HIGH | Dead-letter archive/retention | 同一 durable RecordStore 上的 `dead -> archived -> delete` revision-CAS；双 TTL；自动与手动有界 sweep；归档只读列表；删除审计日志/指标；CAS 失败保留；重启恢复测试 |
 | MED | Observability | dispatcher/outbox queue 与 drain、HTTP retry/fence、backlog/capacity、retained payload 当前值/峰值、persist/conflict/recovery/replay、durable decode failure、stale settlement，以及 provider auth missing/invalid 分类均已导出 |
-| MED | Deterministic media-core process E2E | 真实 RoomService 进程与独立 worker 进程串联生产 `ivr_worker_t`、media bot、RFC 4733 parser 和 typed CHTTP H1 WebSocket；仅 TTS/ASR provider 与 audio transport 为确定性 fixture；PostgreSQL outbox、provider auth、CHTTP TLS listener、start/play/input/cancel/close、completion 与 playback/ASR/DTMF event 均由显式 live-test gate 验证 |
+| MED | Deterministic media-core process E2E | RoomService 与 worker 进程验证媒体命令、DTMF、完成事件和关闭。 |
 | MED | Live worker transport recovery slice | 真实 caller WHIP 与 worker WHIP/WHEP 通过 `sfu_node` 建立 ICE/DTLS/SRTP，按 caller 实际 SSRC 注册/订阅并发送 RTP；删除活动 WHEP participant 后，supervisor 各产生一次 `rtc.disconnected`/`rtc.reconnected`，generation 递增，Iris 只接收一次对应事件；Iris↔RoomService 连接级分区期间 event 先 durable 落盘、恢复后重投，dialog/caller 关闭后 SFU 资源归零 |
 
 ## 尚未完成的生产 gate
@@ -126,11 +129,11 @@ flowchart LR
 | 级别 | Gate | 验收条件 |
 | --- | --- | --- |
 | HIGH | First-call live ingress integration | `call_offer/session_bound` codec、独立 single-flight lane、Iris 原子 bootstrap 及 ACK 丢失/断线/capacity/shutdown 组件矩阵已完成；还需让真实 SIP/WebRTC request-table owner 调用该 API、持久化可重建派生 binding，并覆盖 CANCEL/BYE/DELETE 与 crash-point 进程测试 |
-| HIGH | Live media-plane E2E | Iris XML/JS→CHTTP H1 WebSocket→TurboMedia/worker→真实 SIP/WebRTC/SFU/RTP 与远端 speech provider→event→CHTTP H1 WebSocket→Iris，覆盖网络失败、媒体重连、超时和资源 reconcile |
+| HIGH | Live media-plane E2E | Iris XML/JS→CHTTP H1 WebSocket→TurboMedia/worker→真实 SIP/WebRTC/SFU/RTP →event→CHTTP H1 WebSocket→Iris，覆盖网络失败、媒体重连、超时和资源 reconcile |
 
 当前代码已经建立确定性的生产媒体核心多进程链路，并补上真实 caller、worker、SFU 与 Iris 串联的
 transport recovery 子切片；这证明架构边界、组件协议、worker supervisor 以及局部真实 RTP 恢复成立，
-不等于 SIP ingress、整个 SFU 的 expected/inventory reconcile 或远端 speech 生产 E2E 已完成。
+不等于 SIP ingress、整个 SFU 的 expected/inventory reconcile 或生产 E2E 已完成。
 在上述 HIGH gate 完成前，不应宣称
 “XML+JS 已可完整管理生产 IVR/conference”。
 
@@ -576,7 +579,7 @@ TurboDB ORM 恢复。dispatcher 关闭回调与 bridge restore 均在 dispatcher
 - process E2E：真实 RoomService 进程与独立 worker 进程运行生产 `ivr_worker_t`、media bot、
   RFC 4733 parser 和固定容量 Disruptor reply queue；CHTTP H1 WebSocket `on_reply` 只复制/发布，不重入
   CHTTP H1 WebSocket。provider 场景串联真实 SQLite TurboDB ORM 与 Iris typed CHTTP H1 WebSocket adapter，按 completion
-  顺序验证 start/play/input/cancel/close，以及 `playback.finished`、`asr.final`、DTMF event 的
+  顺序验证 start/input/cancel/close 和 DTMF event 的
   `inputId/inputValue`、peer auth、durable receipt/application ACK、指标和清理。测试先保持 Iris
   query/observation 不可用，验证 provider ingress 拒绝；再提供带 pending resource 的 authenticated
   lease/page，验证 ready gate 后才允许 dispatch。
@@ -631,7 +634,7 @@ TurboDB ORM 恢复。dispatcher 关闭回调与 bridge restore 均在 dispatcher
   恢复以及 retry-wait shutdown。RoomService 重启/rebind 已在确定性媒体核心进程测试中覆盖，但不包含
   live RTP。SFU/RTP transport restart、worker transport recovery 与 active-dialog whole-SFU supervisor
   recovery 与 whole-SFU expected/inventory rebind terminal fact 已有真实媒体层/控制面组合证据；
-  live RTP shutdown deadline、SIP ingress 与远端 speech 仍属于 REC-05/06。orphan close reconcile
+  live RTP shutdown deadline、SIP ingress 仍属于 REC-05/06。orphan close reconcile
   action 已改用稳定资源/fence 事实的 SHA-256 派生 canonical UUIDv8；
   真实进程测试分别在副作用前、media destroy 后/result 前强杀 RoomService；同一 fence 使用相同 ID，
   CHTTP H1 WebSocket reconnect 推进 worker epoch 后使用新 fence ID，或从空 inventory 收敛，最终 READY 且 destroy
@@ -647,7 +650,7 @@ TurboDB ORM 恢复。dispatcher 关闭回调与 bridge restore 均在 dispatcher
 - outbox component：CAS fake store 验证 persist-before-send、duplicate/conflict、单条/批量 replay、
   batch backpressure、record capacity rejection、queue rejection、in-flight restart 和 recovery
   fail-fast；真实 SQLite TurboDB ORM 验证关闭后重开与重投。
-- live media-plane E2E：真实 Iris HTTP API、SIP/WebRTC/SFU/RTP attachment 和远端 speech
+- live media-plane E2E：真实 Iris HTTP API、SIP/WebRTC/SFU/RTP attachment
   provider，覆盖网络失败与资源 reconcile；确定性 provider/loopback transport 不能替代该 gate。
 - 2026-08-25 CHTTP H1 WebSocket/TurboDB/WebRTC 收敛验证：MSVC Release 全量构建通过，CTest 83/83 通过
   （包含约 130 秒 WHIP/WHEP live transport 与约 182 秒跨进程故障恢复）；TurboDB ORM 相关测试

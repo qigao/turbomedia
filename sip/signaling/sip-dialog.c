@@ -67,7 +67,7 @@ int sip_dialog_init_uac(struct sip_dialog_t* dialog, const struct sip_message_t*
 		}
 	}
 
-	dialog->secure = sip_sv_starts_with(&dialog->remote.target.host, "sips");
+	dialog->secure = sip_sv_compare_cstr_ci(&dialog->remote.target.scheme, "sips") == 0;
 	return dialog->ptr < end ? 0 : -1;
 }
 
@@ -107,14 +107,20 @@ int sip_dialog_init_uas(struct sip_dialog_t* dialog, const struct sip_message_t*
 	// parameters. If no Record-Route header field is present in the
 	// request, the route set MUST be set to the empty set.
     sip_uris_init(&dialog->routers);
+    if (dialog->ptr >= end)
+        return -1;
     for (i = 0; i < sip_uris_count(&msg->record_routers); i++)
     {
         dialog->ptr = sip_uri_clone(dialog->ptr, end, &uri, sip_uris_get(&msg->record_routers, i));
-        sip_uris_push(&dialog->routers, &uri);
+        if (dialog->ptr == end || sip_uris_push(&dialog->routers, &uri) != 0)
+        {
+            sip_uri_free(&uri);
+            return -1;
+        }
     }
     
-    dialog->secure = sip_sv_starts_with(&dialog->remote.target.host, "sips");
-    return 0;
+    dialog->secure = sip_sv_compare_cstr_ci(&dialog->remote.target.scheme, "sips") == 0;
+    return dialog->ptr < end ? 0 : -1;
 }
 
 int sip_dialog_release(struct sip_dialog_t* dialog)

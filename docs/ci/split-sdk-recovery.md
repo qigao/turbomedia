@@ -1,18 +1,17 @@
 # Split SDK native build recovery (#280)
 
-The current native product graph uses released SaltsBase, CMeta, SaltsCNet,
-SaltsUtils, SaltsNetUtils and CHttp. The new Platform Build restores the
-architecture-matched releases using the shared vcpkg-cache toolchain and
-generator actions. The SDK lock retains the exact published Base/CMeta/Utils/CHttp
-asset identities reused from the qualified ecosystem. SaltsCNet 0.1.21
-(qigao/salts-cnet#306) and SaltsNetUtils 0.1.1 (qigao/salts-netutils#65)
-are required release contracts, not invented published assets. Missing releases
-fail explicitly; no upstream source checkout or older SDK fallback is admitted.
+Native platform CI restores the split SDKs selected by
+[the SDK lock](../../ci/sdk-lock.json). The infrastructure checkout follows
+`qigao/vcpkg-cache` on `master`. It supplies the compiler setup, host tools,
+vcpkg bootstrap and shared overlays. The historical qualification notes below
+describe earlier SDK combinations.
 
-The media ports are product-owned and include several overlays. Their exact
-vcpkg-cache 0.1.9 ABI closure must be published and restored before the full
-build can pass. The native workflow uses only-binarycaching; cache misses are
-release blockers, never implicit source builds.
+The platform and FFmpeg jobs install the product manifest through
+[setup-native-deps](../../.github/actions/setup-native-deps/action.yml).
+The RTSP TSan job uses that same action with the foundation manifest.
+A fresh install can reuse compatible ABI ZIPs and compiles missing ports.
+The install must complete before Slate exports the media SDK. Old media and
+foundation Release archives are no longer required.
 
 The separate M15d and legacy ComponentPlugin qualification workflows still
 refer to retired Salts.Native SDKs, and are not qualified by the new native
@@ -71,16 +70,7 @@ instrumented Codec for in-send/flush cancellation. This exact scope uses
 published CNet 0.1.20 (fixed digest in `ace_codec_qualification`) because
 it needs only the established CNet wake API, not the SNMPv3 crypto extension.
 It is a separately named qualification, not a release fallback: full
-TurboMedia still requires CNet 0.1.21, NetUtils 0.1.1 and the media supplement.
-
-The media producer is qigao/vcpkg-cache#320. Full native CI now selects
-`turbomedia-media-v0.1.9-1`, a separate immutable installed-closure release
-with the same recipe Git object identities and v0.1.9 foundation. This avoids
-runner ABI drift and removes vcpkg bootstrap/resolve/build from native product
-CI. The release must include seven qualified profiles and verified archive and
-index digests. The current producer Linux x64 #2 staged 23 ABI packages
-(10 reused, 13 built); the new matrix and supplement are not qualified or
-published yet. An absent supplement is a hard build blocker, not a fallback.
+TurboMedia uses the full split SDK lock and its own media manifest.
 
 ## Native RTSP + instrumented codec gate
 
@@ -90,8 +80,7 @@ RTSP qualification graph (Linux Release and ASan/UBSan). It restores the
 already-published Base/CMeta/CNet 0.1.20/Utils/CHttp pins and host re2c/Lemon,
 with no ICE or media-cache dependency. The original RTSP/CNet suite, MPEG-2
 DSO fault cleanup, and combined real RTSP callback + in-libavcodec flush
-cancellation remain runtime gates. The full product still uses CNet 0.1.21
-and the new media supplement; this scoped gate never substitutes them.
+cancellation remain runtime gates. The full product uses its separate SDK lock and media manifest.
 The exact published upstream libraries are not source-sanitized. Separate
 NativeIO private kernel and full-source TSan evidence remain outstanding.
 
@@ -125,8 +114,8 @@ obsolete released-SDK sanitizer workflow; those actual ASan/UBSan tests remain
 required in the native RTSP/ACE workflow. Replace the monolithic source TSan
 workflow with strict instrumentation of the exact split first-party release
 sources (Base, CNet, CMeta, Utils, CHttp) and the native TurboMedia RTSP/ACE
-runtime, without an installed product consumer. Third-party foundation bytes
-remain the published v0.1.9 dependency tree; the FFmpeg test source retains
+runtime, without an installed product consumer. Third-party foundation ports
+come from the `master` checkout of vcpkg-cache; the FFmpeg test source retains
 its actual in-function instrumentation and is not compiled with TSan. This
 qualification is separate from the full production release SDK closure. No
 TSan failure is treated as acceptance; pending actual runtime CI.

@@ -25,8 +25,7 @@ This guide covers deploying TurboNet WebRTC in production environments.
 ### System Requirements
 
 - Linux/Windows/macOS
-- libuv >= 1.40
-- SaltsCNet SDK with DTLS-SRTP support
+- Salts CNet SDK (native IOCP/epoll I/O and DTLS-SRTP support) and CHTTP (`chttp_server` / `chttp_app` / `chttp_client`)
 - usrsctp >= 0.9.5
 - libSRTP >= 2.3 (for media)
 
@@ -246,7 +245,7 @@ const char *stun_servers[] = {
 };
 
 ice_integration_ctx_t *ice = ice_integration_create(
-    peer, loop,
+    peer, NULL,
     stun_servers, 3,
     NULL, NULL, NULL, 0
 );
@@ -321,7 +320,7 @@ const char *turn_credentials[] = {
 };
 
 ice_integration_ctx_t *ice = ice_integration_create(
-    peer, loop,
+    peer, NULL,
     stun_servers, 1,
     turn_servers, turn_usernames, turn_credentials, 1
 );
@@ -431,16 +430,18 @@ typedef struct {
     int attempt;
     int base_delay_ms;
     int max_delay_ms;
+    uint64_t next_retry_ms;
 } reconnect_state_t;
 
-void schedule_reconnect(reconnect_state_t *state) {
-    int delay = state->base_delay_ms * (1 << state->attempt);
-    if (delay > state->max_delay_ms) {
+void schedule_reconnect(reconnect_state_t *state, uint64_t now_ms) {
+    int shift = state->attempt < 16 ? state->attempt : 16;
+    int delay = state->base_delay_ms << shift;
+    if (delay <= 0 || delay > state->max_delay_ms) {
         delay = state->max_delay_ms;
     }
-    
-    // Schedule reconnection after delay
-    salts_timer_start(timer, on_reconnect, delay, 0);
+
+    // Check monotonic_ms() >= state->next_retry_ms on the owner polling loop
+    state->next_retry_ms = now_ms + (uint64_t)delay;
     state->attempt++;
 }
 ```
@@ -521,7 +522,7 @@ turbo_dc_context_get_local_fingerprint(ctx, fp_hash, sizeof(fp_hash),
 
 The signaling server loads an explicit certificate chain and private key for
 WSS through CHTTP/CNet. Its management API, the SFU WHIP/WHEP/control listener,
-and the room-service listener use Iris HTTPS with the same explicit identity
+and the room-service listener use CHTTP (`chttp_server` / `chttp_app`) HTTPS with the same explicit identity
 contract. Set `use_tls = true` and both `cert_file` and `key_file` in the
 corresponding `[server]` or `[http_api]` section. Startup fails before serving
 traffic if either identity file is missing or cannot be loaded.
@@ -630,19 +631,12 @@ zero and restart. The production defaults remain enabled.
 ### Enable Logging
 
 ```c
-#include "tlog.h"
+#include <core/tlog.h>
 
-// Set log level
-tlog_set_level(TURBO_LOG_DEBUG);
-
-// Custom log handler
-void my_log_handler(turbo_log_level_t level, const char *module,
-                    const char *message, void *user_data) {
-    // Send to monitoring system
-    send_to_monitoring(level, module, message);
-}
-
-tlog_set_handler(my_log_handler, NULL);
+// Emit structured diagnostics via Salts TLOG macros
+TLOG_INFOF("Peer {} connected on room {}", peer_id, room_id);
+TLOG_WARNF("ICE restart requested for peer {}", peer_id);
+TLOG_ERROR("DTLS handshake failed");
 ```
 
 ### Monitor ICE Statistics
@@ -650,30 +644,29 @@ tlog_set_handler(my_log_handler, NULL);
 ```c
 void on_ice_state(ice_state_t state, void *user_data) {
     // Log state transitions
-    log_metric("ice.state", state);
-    
+    TLOG_INFOF("ICE state transition: {}", (int)state);
+
     if (state == ICE_STATE_CONNECTED) {
-        // Get selected candidate pair
-        ice_candidate_t local, remote;
-        ice_agent_get_selected_pair(agent, &local, &remote);
-        
-        log_info("ICE", "Selected pair: %s:%d -> %s:%d",
-                 local.ip, local.port, remote.ip, remote.port);
+        // Query selected ICE path RTT from the media context when available
+        uint32_t rtt_ms = 0, age_ms = 0;
+        uint64_t generation = 0;
+        if (turbo_media_get_path_rtt(media_ctx, &rtt_ms, &age_ms, &generation) == 0) {
+            TLOG_INFOF("Selected ICE path RTT: {} ms (age {} ms)", rtt_ms, age_ms);
+        }
     }
 }
 ```
 
-### Monitor DataChannel Statistics
+### Monitor Media Track Statistics
 
 ```c
 turbo_media_stats_t stats;
 turbo_media_track_get_stats(track, &stats);
 
-printf("Packets sent: %lu\n", stats.packets_sent);
-printf("Packets received: %lu\n", stats.packets_received);
-printf("Bytes sent: %lu\n", stats.bytes_sent);
-printf("Bytes received: %lu\n", stats.bytes_received);
-printf("Packet loss: %.2f%%\n", stats.packet_loss_rate * 100);
+TLOG_INFOF("Packets sent={} recv={} bytes sent={} recv={} loss={}",
+           stats.packets_sent, stats.packets_recv,
+           stats.bytes_sent, stats.bytes_recv,
+           stats.fraction_lost);
 ```
 
 ### Health Checks
@@ -741,22 +734,13 @@ turbo_video_codec_config_t video_cfg = {
 };
 ```
 
-### 4. Use Connection Pooling
+### 4. Bound Concurrent PeerConnections
 
-```c
-// Reuse ICE agents for multiple connections
-typedef struct {
-    turbo_ice_agent_t *agents[MAX_CONNECTIONS];
-    int count;
-} ice_pool_t;
-
-turbo_ice_agent_t *get_ice_agent(ice_pool_t *pool) {
-    if (pool->count > 0) {
-        return pool->agents[--pool->count];
-    }
-    return ice_agent_create(&config);
-}
-```
+Create a fresh `turbo_peer_connection_t` per session and enforce explicit
+per-node session limits (`max_peers`, `call_capacity`, etc.) rather than
+reusing ICE credentials or DTLS state across unrelated calls. Always drive
+`turbo_peer_connection_destroy()` from the session's control owner after
+draining callbacks so sockets and SRTP sessions return cleanly to the OS.
 
 ### 5. Monitor Memory Usage
 
@@ -800,7 +784,7 @@ void run_load_test(load_test_t *test) {
         
         // Create ICE integration
         test->ice_contexts[i] = ice_integration_create(
-            test->peers[i], loop,
+            test->peers[i], NULL,
             stun_servers, 1,
             NULL, NULL, NULL, 0
         );
@@ -866,7 +850,6 @@ void run_load_test(load_test_t *test) {
 
 ## Support
 
-For production support:
-- GitHub Issues: https://github.com/your-repo/turbonet/issues
-- Documentation: https://docs.turbonet.io
-- Email: support@turbonet.io
+See [Production Readiness](./PRODUCTION_READY_SUMMARY.md) and the repository
+documentation under `webrtc/docs/` for current implementation scope, release
+gates, and operational checklists.

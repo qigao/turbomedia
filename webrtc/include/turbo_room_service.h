@@ -4,6 +4,7 @@
 #ifndef TURBO_ROOM_SERVICE_H
 #define TURBO_ROOM_SERVICE_H
 
+#include "turbo_media_ids.h"
 #include <turbo_export.h>
 #include <stdint.h>
 
@@ -11,16 +12,6 @@
 extern "C" {
 #endif
 
-#define TURBO_ROOM_ID_MAX 64
-#define TURBO_PARTICIPANT_ID_MAX 64
-#define TURBO_TRACK_ID_MAX 64
-#define TURBO_USER_ID_MAX 64
-#define TURBO_DISPLAY_NAME_MAX 128
-#define TURBO_NODE_ID_MAX 64
-#define TURBO_CODEC_NAME_MAX 32
-#define TURBO_POLICY_SOURCE_MAX 32
-#define TURBO_RECORDING_ID_MAX 64
-#define TURBO_RECORDING_MODE_MAX 32
 #define TURBO_CALL_CENTER_QUEUE_ID_MAX 64
 #define TURBO_CALL_CENTER_QUEUE_ENTRY_ID_MAX 64
 #define TURBO_CALL_CENTER_ENDPOINT_ID_MAX 64
@@ -71,22 +62,10 @@ typedef enum {
 } turbo_participant_session_state_t;
 
 typedef enum {
-    TURBO_ROOM_TRACK_AUDIO = 1,
-    TURBO_ROOM_TRACK_VIDEO = 2
-} turbo_room_track_kind_t;
-
-typedef enum {
     TURBO_ROOM_SOURCE_MIC = 1,
     TURBO_ROOM_SOURCE_CAMERA = 2,
     TURBO_ROOM_SOURCE_SCREEN = 3
 } turbo_room_track_source_t;
-
-typedef enum {
-    TURBO_ROOM_VIDEO_LAYER_NONE = 0,
-    TURBO_ROOM_VIDEO_LAYER_LOW = 1,
-    TURBO_ROOM_VIDEO_LAYER_MEDIUM = 2,
-    TURBO_ROOM_VIDEO_LAYER_HIGH = 3
-} turbo_room_video_layer_t;
 
 typedef enum {
     TURBO_ROOM_RECORDING_STOPPED = 1,
@@ -385,6 +364,10 @@ TURBO_MEDIA_API int turbo_room_service_rollback_call_center_queue_match(
 TURBO_MEDIA_API int turbo_room_service_recover_stale_call_center_queue_claims(
     turbo_room_service_t *service, const char *queue_id,
     uint64_t lease_ms, int *recovered);
+enum { TURBO_CALL_CENTER_AGENT_MANAGED = -2 };
+/* Returns 0 on success, TURBO_CALL_CENTER_AGENT_MANAGED for a signed desk
+   reservation, call, pause or wrap-up, and -1 on invalid input or allocation
+   failure. Only the owning desk may release a managed state. */
 TURBO_MEDIA_API int turbo_room_service_set_call_center_agent_state(
     turbo_room_service_t *service, const char *endpoint_id,
     turbo_call_center_agent_state_t state);

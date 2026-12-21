@@ -7,9 +7,8 @@ const test = require('node:test');
 
 const contracts = require('../src/contracts');
 const { LIMITS: CONSTANT_LIMITS } = require('../src/constants');
-const { createContractValidator, validateContract } = contracts;
-
-const validator = createContractValidator(path.join(__dirname, '..', 'schemas'));
+const { validateContract } = contracts;
+const validator = require('../src/bundled_contracts');
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -217,6 +216,19 @@ test('contracts reject legacy manifest and hook receipt v1 without fallback', ()
 test('contracts accepts a legal minimum manifest', () => {
   const result = validateContract(validator, 'manifest', validManifest());
   assert.deepEqual(result, { valid: true, errors: [] });
+});
+
+test('bundled validation keeps errors isolated across documents and schema types', () => {
+  const invalid = validManifest();
+  delete invalid.topologies;
+  const first = validateContract(validator, 'manifest', invalid);
+  assert.equal(first.valid, false);
+  assert.ok(first.errors.some(error => error.params.missingProperty === 'topologies'));
+  const saved = structuredClone(first.errors);
+  assert.equal(validateContract(validator, 'hook-receipt', validHookReceipt()).valid, true);
+  assert.equal(validateContract(validator, 'manifest', {}).valid, false);
+  assert.deepEqual(validateContract(validator, 'manifest', validManifest()), { valid: true, errors: [] });
+  assert.deepEqual(first.errors, saved);
 });
 
 test('contracts require an explicit versioned relay contract for every topology', () => {

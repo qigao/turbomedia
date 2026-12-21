@@ -30,6 +30,7 @@ struct sip_registration {
     char callid[SALTS_UUID_STRING_SIZE];
     int cseq;
     int requested_expires;
+    int named_register;
     int retried_interval;
     int unregistering;
     struct sip_register_digest auth[SIP_REGISTRATION_AUTH_COUNT];
@@ -93,6 +94,13 @@ sip_registration_t* sip_registration_create(const sip_registration_config_t* con
     return reg;
 }
 
+sip_registration_t* sip_registration_create_named(const sip_registration_config_t* config)
+{
+    sip_registration_t* registration = sip_registration_create(config);
+    if (registration) registration->named_register = 1;
+    return registration;
+}
+
 static int registration_seconds(const vstr* field)
 {
     if (!field) return 0;
@@ -116,9 +124,8 @@ static const struct sip_contact_t* registration_find_contact(const struct sip_me
     return NULL;
 }
 
-/* A registrar can advertise the observed UDP contact instead of the local
- * address. Require the returned Via mapping of this request, and compare the
- * complete translated URI so another device on the same account cannot match. */
+/* A registrar can advertise the observed contact instead of the local address.
+ * Only accept the complete translated URI for this transaction's Via mapping. */
 static const struct sip_contact_t* registration_find_mapped_contact(
     const struct sip_message_t* response, const struct sip_message_t* request,
     const struct sip_uri_t* uri)
@@ -127,8 +134,9 @@ static const struct sip_contact_t* registration_find_mapped_contact(
     const struct sip_via_t* seen = sip_vias_get(&response->vias, 0);
     const char* at = sip_sv_find_char(&uri->host, '@');
     if (!sent || !seen || !at ||
-        sip_sv_compare_cstr_ci(&sent->transport, "UDP") ||
-        sip_sv_compare_cstr_ci(&seen->transport, "UDP") ||
+        (sip_sv_compare_cstr_ci(&sent->transport, "UDP") &&
+         sip_sv_compare_cstr_ci(&sent->transport, "TLS")) ||
+        !vstr_ieq(sent->transport, seen->transport) ||
         !sip_params_find(&sent->params, "rport", 5) ||
         !vstr_ieq(sent->host, seen->host)) return NULL;
 
@@ -190,7 +198,8 @@ static int registration_add_auth(sip_registration_t* reg, struct sip_uac_transac
     if (!reg->auth[SIP_REGISTRAR_AUTH].algorithm && !reg->auth[SIP_PROXY_AUTH].algorithm) return 0;
 
     char uri[1024];
-    int size = sip_message_write_target(transaction->req, uri, uri + sizeof(uri));
+    int size = sip_message_write_target_policy(transaction->req, uri, uri + sizeof(uri),
+                                                transaction->named_register);
     if (size < 0 || (size_t)size >= sizeof(uri)) return -E2BIG;
     uri[size] = '\0';
     for (unsigned i = 0; i < SIP_REGISTRATION_AUTH_COUNT; ++i) {
@@ -218,6 +227,7 @@ static int registration_send(sip_registration_t* reg)
     struct sip_uac_transaction_t* t = sip_uac_register(reg->agent, reg->address_of_record,
         reg->registrar, reg->unregistering ? 0 : reg->requested_expires, registration_on_reply, reg);
     if (!t) return -ENOMEM;
+    t->named_register = reg->named_register;
 
     int r = sip_uac_add_header(t, "Call-ID", reg->callid);
     if (r == 0 && reg->contact) {
@@ -285,6 +295,7 @@ static int registration_handle_reply(sip_registration_t* reg)
         const struct sip_register_digest* challenge = &reply->challenge;
         if (!auth->algorithm ||
             (challenge->stale && !reg->renewed_nonce[i] && challenge->algorithm >= auth->algorithm &&
+             challenge->qop >= auth->qop &&
              strcmp(challenge->realm, auth->realm) == 0 && strcmp(challenge->nonce, auth->nonce) != 0)) {
             reg->renewed_nonce[i] |= auth->algorithm != SIP_DIGEST_NONE;
             *auth = *challenge;

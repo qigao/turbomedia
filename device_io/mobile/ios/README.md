@@ -1,0 +1,62 @@
+# TurboMedia iOS mobile layer
+
+This directory contains the iOS-specific native/mobile adapters currently owned
+by TurboMedia.
+
+## Current build boundary
+
+The parent Slate graph selects `turbo_media_ios` for ios targets. See [the mobile build guide](../README.md).
+
+It currently contains:
+
+- VideoToolbox hardware codec helpers;
+- battery/network mobile optimization helpers;
+- a dependency on [Capture/Playback](../../capture_playback/README.md) for native devices.
+
+The Swift wrapper currently exposes only `TurboMobileOptimizer`. There is no
+supported Swift `MediaEngine`, RTC session, simulcast, or recorder facade.
+
+`Package.swift` is staging metadata only and intentionally exports no product
+or target yet.
+
+## RTCClient lifecycle work
+
+WebRTC publish/subscribe uses the same C `TurboMedia::RTCClient` core as
+desktop. Swift owns UI, permission, `AVAudioSession`, foreground/background,
+and network-path policy only.
+
+Tracked by **#129**:
+
+```
+SwiftUI/UIKit / permission / AVAudioSession / NWPath
+                      |
+                      v
+             serial RTC owner queue
+                      |
+                      +--> RTCClient C core
+                      |
+Capture callback -> bounded CaptureSource queue -> owner poll
+```
+
+All mutating RTCClient calls execute on one serial owner queue. The platform
+layer must not introduce a second session state machine.
+
+## Lifecycle rules
+
+- microphone permission denial/revocation stops and quiesces CaptureSource;
+- AVAudioSession interruption/background policy is resolved before restarting
+  the capture/playback device;
+- foreground/network migration uses in-place ICE restart while the existing
+  WHIP/WHEP resource is still live;
+- if the OS/process destroys the session, recreation is explicit and is not
+  reported as reconnect;
+- subscriber shutdown quiesces WHEP production before bounded Playback
+  drain/stop/clear and destroy.
+
+## Fail-fast rules
+
+- unsupported/missing iOS SDK, toolchain, Salts packages, entitlements,
+  permissions, devices, or formats fail in the normal build/runtime path;
+- no fallback to a removed Swift media engine;
+- no fallback to another device, transport, or hidden session recreation;
+- credentials, complete SDP, and media payloads are not logged.

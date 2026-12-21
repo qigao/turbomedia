@@ -1,0 +1,119 @@
+{
+  "include": ["tests/module.json"],
+  "targets": {
+    "ivr_linnet_sdk": {
+      "kind": "header_only",
+      "when": {"os": ["windows", "linux"], "features": "linnet-tts"},
+      "public": {"includeDirs": ["${envPath:LINNET_ROOT}/include"]},
+      "variants": [
+        {"when": {"os": "windows"},
+         "public": {"libDirs": ["${envPath:LINNET_ROOT}/lib"], "libs": [":linnet_tts.dll.lib"]},
+         "runtimeBins": ["${envPath:LINNET_ROOT}/bin/linnet_tts.dll"]},
+        {"when": {"os": "linux"},
+         "public": {"libDirs": ["${envPath:LINNET_ROOT}/lib"], "libs": ["linnet_tts", "pthread", "dl", "m"]},
+         "runtimeBins": ["${envPath:LINNET_ROOT}/lib/liblinnet_tts.so"]}
+      ]
+    },
+    "turbo_media_ivr": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "static",
+      "sources": {
+        "files": [
+          "src/ivr_acl.c",
+          "src/ivr_certificate_identity.c",
+          "src/ivr_dtmf_rtp.c",
+          "src/ivr_frame.c",
+          "src/ivr_protocol.c",
+          "src/ivr_media_reconnect.c",
+          "src/ivr_media_supervisor.c",
+          "src/ivr_thread.c",
+          "src/ivr_util.c",
+          "src/ivr_worker.c",
+          "src/ivr_control_ws.c",
+          "src/ivr_control_gateway.c",
+          "src/ivr_room_bridge.c"
+        ]
+      },
+      "public": {
+        "deps": [
+          "data_bind",
+          "salts",
+          "chttp_client",
+          "chttp_server",
+          "turbo_media_ivr_schema"
+        ],
+        "includeDirs": ["include"]
+      },
+      "private": {
+        "deps": ["json_parser", "platform_threads", "chttp_app"],
+        "includeDirs": [
+          "src",
+          "../../../media/codec/include",
+          "$builddir/webrtc/app/ivr/generated"
+        ]
+      }
+    },
+    "turbo_media_ivr_rtc": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "static",
+      "variants": [
+        {"when": {"features": "linnet-tts"},
+         "sources": {"files": ["src/ivr_linnet.c"]},
+         "public": {"defines": {"IVR_WITH_LINNET": null}},
+         "private": {"deps": ["ivr_linnet_sdk"]}}
+      ],
+      "sources": {
+        "files": ["src/ivr_whep_transport.c", "src/ivr_whip_transport.c", "src/ivr_prompt_player.c"]
+      },
+      "public": {
+        "deps": ["turbo_media_ivr", "turbo_media_rtc"],
+        "includeDirs": ["src"]
+      },
+      "private": {
+        "deps": ["turbo_media_http_media_client", "chttp_client", "turbo_media_capture_playback"],
+        "includeDirs": [
+          "$vcpkg/include",
+          "include",
+          "../../../media/codec/include",
+          "$builddir/webrtc/app/ivr/generated",
+          "../../include",
+          "../../../sip/sdp/include",
+          "../../../sip/rtp/include",
+          "../../../media/containers/demuxer/include",
+          "../../../media/containers/muxer/include"
+        ]
+      }
+    },
+    "turbo_media_ivr_schema": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "static",
+      "sources": {
+        "files": ["$builddir/webrtc/app/ivr/generated/turbomedia_ivr_v2.c"]
+      },
+      "public": {
+        "deps": ["data_bind", "cmeta_cmeta", "cserde", "salts"],
+        "includeDirs": ["$builddir/webrtc/app/ivr/generated"]
+      },
+      "preTasks": [
+        {
+          "name": "ivr_schema",
+          "tool": "salts-idlc",
+          "inputs": ["schema/turbomedia_ivr_v2.schema", "${envPath:SALTS_UTILS_ROOT}/bin/salts-idlc${host:exe}"],
+          "outputs": [
+            "$builddir/webrtc/app/ivr/generated/turbomedia_ivr_v2.h",
+            "$builddir/webrtc/app/ivr/generated/turbomedia_ivr_v2.c"
+          ],
+          "args": [
+            "$moduledir/schema/turbomedia_ivr_v2.schema",
+            "--lang",
+            "c",
+            "--output",
+            "$builddir/webrtc/app/ivr/generated/turbomedia_ivr_v2.h",
+            "--source-output",
+            "$builddir/webrtc/app/ivr/generated/turbomedia_ivr_v2.c"
+          ]
+        }
+      ]
+    }
+  }
+}

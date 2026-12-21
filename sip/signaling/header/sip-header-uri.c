@@ -115,22 +115,24 @@ int sip_uri_write(const struct sip_uri_t* uri, char* data, const char* end)
 		return -1; // error
 
 	p = data;
-	if (p == end) return 0;
-	n = snprintf(p, end - p, "%.*s:%.*s", (int)uri->scheme.len, uri->scheme.data, (int)uri->host.len, uri->host.data);
+	if (!data || p >= end) return 0;
+	n = snprintf(p, (size_t)(end - p), "%.*s:%.*s", (int)uri->scheme.len, uri->scheme.data, (int)uri->host.len, uri->host.data);
 	if (n < 0) return n;
 	if (n >= end - p) return (int)(end - data);
 	p += n;
 
 	if (sip_params_count(&uri->parameters) > 0)
 	{
+		if (p >= end) return (int)(end - data);
 		*p++ = ';';
 		n = sip_params_write(&uri->parameters, p, end, ';');
 		if (n < 0) return n;
 		p += n;
 	}
 
-	if (p < end && sip_params_count(&uri->headers) > 0)
+	if (sip_params_count(&uri->headers) > 0)
 	{
+		if (p >= end) return (int)(end - data);
 		*p++ = '?';
 		n = sip_params_write(&uri->headers, p, end, '&');
 		if (n < 0) return n;
@@ -189,10 +191,22 @@ int sip_request_uri_write(const struct sip_uri_t* uri, char* data, const char* e
 	return r;
 }
 
+static const struct sip_param_t* sip_params_find_ci(const struct sip_params_t* params, const char* name, size_t len)
+{
+	const vstr needle = vstr_from_buf(name, len);
+	for (int i = 0; i < sip_params_count(params); i++)
+	{
+		const struct sip_param_t* p = sip_params_get(params, i);
+		if (vstr_ieq(p->name, needle))
+			return p;
+	}
+	return NULL;
+}
+
 // 19.1.4 URI Comparison (p153)
 int sip_uri_equal(const struct sip_uri_t* l, const struct sip_uri_t* r)
 {
-	static const char* uriparameters[] = { "user", "ttl", "method", "transport" };
+	static const char* uriparameters[] = { "user", "ttl", "method", "transport", "maddr" };
 
 	int i;
 	const char* p1;
@@ -200,7 +214,7 @@ int sip_uri_equal(const struct sip_uri_t* l, const struct sip_uri_t* r)
 	const struct sip_param_t* param1;
 	const struct sip_param_t* param2;
 
-	if (!sip_sv_equal(&l->scheme, &r->scheme))
+	if (!l || !r || !vstr_ieq(l->scheme, r->scheme))
 		return 0;
 
 	p1 = sip_sv_find_char(&l->host, '@');
@@ -209,7 +223,8 @@ int sip_uri_equal(const struct sip_uri_t* l, const struct sip_uri_t* r)
 	p2 = p2 ? p2 : r->host.data;
 
 	// Comparison of the userinfo of SIP and SIPS URIs is case-sensitive
-	if (p1 - l->host.data != p2 - r->host.data || 0 != strncmp(l->host.data, r->host.data, p1 - l->host.data))
+	if (p1 - l->host.data != p2 - r->host.data ||
+		(p1 > l->host.data && 0 != memcmp(l->host.data, r->host.data, (size_t)(p1 - l->host.data))))
 		return 0;
 
 	// Comparison of all other components of the URI is case-insensitive
@@ -223,33 +238,25 @@ int sip_uri_equal(const struct sip_uri_t* l, const struct sip_uri_t* r)
 	// Characters other than those in the "reserved" set (see RFC 2396 [5]) 
 	// are equivalent to their ""%" HEX HEX" encoding.
 
-	// Any uri-parameter appearing in both URIs must match.
+	// Any uri-parameter appearing in both URIs must match (case-insensitive).
 	for (i = 0; i < sip_params_count(&l->parameters); i++)
 	{
 		param1 = sip_params_get(&l->parameters, i);
-		if(0 == sip_sv_compare_cstr(&param1->name, "maddr"))
-			continue;
-		param2 = sip_params_find(&r->parameters, param1->name.data, (int)param1->name.len);
-		if (param2 && !sip_sv_equal(&param1->value, &param2->value))
+		param2 = sip_params_find_ci(&r->parameters, param1->name.data, param1->name.len);
+		if (param2 && !vstr_ieq(param1->value, param2->value))
 			return 0;
 	}
 
-	// A user, ttl, or method uri-parameter appearing in only one URI 
-	// never matches, even if it contains the default value
-	for (i = 0; i < sizeof(uriparameters) / sizeof(uriparameters[0]); i++)
+	// A user, ttl, method, transport, or maddr uri-parameter appearing in only one URI
+	// never matches, even if it contains the default value.
+	for (i = 0; i < (int)(sizeof(uriparameters) / sizeof(uriparameters[0])); i++)
 	{
-		param1 = sip_params_find(&l->parameters, uriparameters[i], (int)strlen(uriparameters[i]));
-		param2 = sip_params_find(&r->parameters, uriparameters[i], (int)strlen(uriparameters[i]));
-		if (param2 && !param1) // eq(param1, param2) already checked
+		size_t len = strlen(uriparameters[i]);
+		param1 = sip_params_find_ci(&l->parameters, uriparameters[i], len);
+		param2 = sip_params_find_ci(&r->parameters, uriparameters[i], len);
+		if ((param1 != NULL) != (param2 != NULL))
 			return 0;
 	}
-
-	// A URI that includes an maddr parameter will not match a URI
-	// that contains no maddr parameter
-	param1 = sip_params_find(&l->parameters, "maddr", 5);
-	param2 = sip_params_find(&r->parameters, "maddr", 5);
-	if ((param1 && !param2) || (!param1 && param2) || (param1 && param2 && 0==sip_sv_equal(&param1->value, &param2->value)))
-		return 0;
 
 	// URI header components are never ignored.
 	if (sip_params_count(&l->headers) != sip_params_count(&r->headers))
@@ -259,7 +266,7 @@ int sip_uri_equal(const struct sip_uri_t* l, const struct sip_uri_t* r)
 	for (i = 0; i < sip_params_count(&l->headers); i++)
 	{
 		param1 = sip_params_get(&l->headers, i);
-		param2 = sip_params_find(&r->headers, param1->name.data, (int)param1->name.len);
+		param2 = sip_params_find_ci(&r->headers, param1->name.data, param1->name.len);
 		if (!param2 || !sip_sv_equal(&param1->value, &param2->value))
 			return 0;
 	}
@@ -270,14 +277,17 @@ int sip_uri_equal(const struct sip_uri_t* l, const struct sip_uri_t* r)
 int sip_uri_username(const struct sip_uri_t* uri, vstr* user)
 {
 	const char *p1, *p2;
+	if (!uri || !user) return -1;
 	p1 = sip_sv_find_char(&uri->host, '@');
 	if (!p1) return -1;
 	p2 = sip_sv_find_char(&uri->host, ':');
 	if (!p2 || p2 > p1)
 		p2 = p1;
+	if (p2 == uri->host.data)
+		return -1;
 
 	user->data = uri->host.data;
-	user->len = p2 - uri->host.data;
+	user->len = (size_t)(p2 - uri->host.data);
 	return 0;
 }
 

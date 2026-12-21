@@ -37,8 +37,8 @@ flowchart TB
   SDP["TurboMedia::SDP"]
   HTTP["CHttp::Client"]
   CNet["Salts::CNet"]
-  Capture["Salts::Capture"]
-  Playback["Salts::Playback"]
+  Capture["Capture"]
+  Playback["Playback"]
 
   App --> RTCClient
   App --> SIPClient
@@ -59,7 +59,7 @@ flowchart TB
 ```
 
 Neither target may depend on `TurboMedia::MediaRuntime`,
-`TurboMedia::Pipeline`, `TurboMedia::Streamer`, RulesForge, TurboDB, or
+`turbo_media_streamgraph_media`, `TurboMedia::Streamer`, RulesForge, TurboDB, or
 server applications.
 
 ## Why two targets
@@ -275,13 +275,13 @@ Capture/Playback remain owned by Salts.
 
 ```mermaid
 flowchart LR
-  Cap["Salts Capture"]
+  Cap["TurboMedia Capture"]
   CP["ClientProcessing bounded adapter"]
   Codec["Codec / negotiated media"]
   RTCPath["RTCClient: PeerConnection"]
   SIPPath["SIPClient: RTP/SRTP"]
   Decode["decode / jitter"]
-  Play["Salts Playback / preview"]
+  Play["TurboMedia Playback / preview"]
 
   Cap --> CP --> Codec
   Codec --> RTCPath
@@ -330,7 +330,7 @@ allowed.
 The first RTCClient vertical slice is:
 
 ```text
-Salts Capture
+TurboMedia Capture
   -> ClientProcessing bounded adapter
   -> negotiated Opus/H.264 track
   -> PeerConnection
@@ -344,7 +344,7 @@ and the receive path:
 WHEP
   -> PeerConnection
   -> jitter/decode
-  -> Salts Playback / explicit video preview binding
+  -> TurboMedia Playback / explicit video preview binding
 ```
 
 v1 signaling uses CHttp Client and explicit WHIP/WHEP endpoint URLs.

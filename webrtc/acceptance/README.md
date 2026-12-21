@@ -19,6 +19,13 @@ npm run audit:deps
 npm run audit:delivery
 ```
 
+The suite runs two test files at a time to bound process startup contention on high-core hosts.
+The manifest loader, providers, SFU adapter and report writer share one compiled set of
+bundled schemas per Node process or worker. Restart the runner after editing these schemas.
+Explicit schema directories still use independent validators.
+The CLI fixture dispatches Node signal events on Windows because self-signalling terminates the
+process there. POSIX hosts exercise OS delivery. Both paths verify a single drain and the exit code.
+
 The GitHub acceptance gate uses the locked dependency graph and npm cache, runs the full Node test suite,
 checks high/critical dependency advisories, and runs the delivery/example secret audit.
 
@@ -84,6 +91,12 @@ Hook commands are also argv arrays with stdin/stdout JSON. Hook receipts use sch
 run/case, topology, action, controller-owned generation/sequence, effective status, evidence ID, and the
 canonical relay-contract SHA-256. Topology names never imply relay behavior. See [CONTRACTS.md](CONTRACTS.md).
 
+The browser waits for the new gathering completion on each ICE restart.
+The previous generation can still report `complete` while the new local
+description has no candidates. A completed generation without a relay
+candidate reports `RELAY_CANDIDATE_MISSING` before PATCH. Confirm recovery
+from the selected pair and new media samples after the restart.
+
 ## Contract lab
 
 The contract lab uses real external boundaries while staying local:
@@ -120,7 +133,7 @@ The delivery audit follows the root Slate manifest and its included modules. The
 
 ```sh
 slate build --preset release --platform linux-x64
-slate test --preset tests --platform linux-x64
+slate test --preset release --platform linux-x64
 ```
 
 ## Release gate

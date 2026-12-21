@@ -6,9 +6,8 @@ const path = require('node:path');
 
 const { canonicalStringify } = require('./canonical_json');
 const { LIMITS } = require('./constants');
-const { createContractValidator, validateContract } = require('./contracts');
+const { validateContract } = require('./contracts');
 
-const SCHEMA_DIRECTORY = path.join(__dirname, '..', 'schemas');
 const OUTCOMES = Object.freeze(['PASS', 'FAIL', 'INCOMPLETE', 'ERROR']);
 const OUTCOME_PRIORITY = Object.freeze({ PASS: 0, FAIL: 1, INCOMPLETE: 2, ERROR: 3 });
 const OUTPUTS = Object.freeze([
@@ -20,7 +19,6 @@ const PUBLICATION_LOCK = '.report-publish.lock';
 const COMPLETION_MARKER = '.report-complete.json';
 const MAX_CLEANUP_EVIDENCE = 8;
 const FINAL_REPORTS = new WeakSet();
-let contractValidator = null;
 
 class ReportError extends Error {
   constructor(code, message) {
@@ -219,8 +217,7 @@ function requireArtifactHashes(artifactHashes) {
 }
 
 function validateReport(report) {
-  contractValidator ??= createContractValidator(SCHEMA_DIRECTORY);
-  const validation = validateContract(contractValidator, 'report', report);
+  const validation = validateContract(require('./bundled_contracts'), 'report', report);
   if (!validation.valid) {
     throw new ReportError('REPORT_SCHEMA_INVALID', 'redacted report does not satisfy report schema v1');
   }

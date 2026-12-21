@@ -46,6 +46,7 @@ struct sip_uas_transaction_t
     struct sip_dialog_t* dialog;
 	struct sip_uas_handler_t* handler;
 	void* initparam; // for retransmission/timeout
+	uint64_t reply_route; // reliable connection identity, or zero for Via routing
     
     sip_transaction_ondestroy ondestroy;
     void* ondestroyparam;

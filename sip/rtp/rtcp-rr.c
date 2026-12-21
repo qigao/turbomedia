@@ -11,18 +11,16 @@ void rtcp_rr_unpack(struct rtp_context *ctx, const rtcp_header_t *header, const 
 	struct rtp_member *receiver;
 
 	assert(24 == sizeof(rtcp_rb_t) && 4 == sizeof(rtcp_rr_t));
-	if (bytes < 4/*sizeof(rtcp_rr_t)*/ + header->rc * 24/*sizeof(rtcp_rb_t)*/) // RR SSRC + Report Block
+	if (bytes < 4/*sizeof(rtcp_rr_t)*/ + (size_t)header->rc * 24/*sizeof(rtcp_rb_t)*/) // RR SSRC + Report Block
 	{
-		assert(0);
 		return;
 	}
 	msg.ssrc = nbo_r32(ptr);
 	msg.type = RTCP_RR;
 
 	receiver = rtp_member_fetch(ctx, msg.ssrc);
-	if(!receiver) return; // error
+	if(!receiver || receiver == ctx->self) return; // error
 
-	assert(receiver != ctx->self);
 	assert(receiver->rtcp_sr.ssrc == msg.ssrc);
 	//assert(receiver->rtcp_rb.ssrc == msg.ssrc);
 	receiver->rtcp_clock = rtpclock(); // last received clock, for keep-alive
@@ -54,19 +52,28 @@ int rtcp_rr_pack(struct rtp_context *ctx, uint8_t* ptr, int bytes)
 	// An individual RTP participant should send only one compound RTCP packet per report interval
 	// in order for the RTCP bandwidth per participant to be estimated correctly (see Section 6.2), 
 	// except when the compound RTCP packet is split for partial encryption as described in Section 9.1.
-	uint32_t i;
+	uint32_t i, count, rc;
 	rtcp_header_t header;
 
 	assert(4 == sizeof(rtcp_rr_t));
 	assert(24 == sizeof(rtcp_rb_t));
-	assert(rtp_member_list_count(ctx->senders) < 32);
+	count = rtp_member_list_count(ctx->senders);
+	rc = 0;
+	for (i = 0; i < count && rc < 31; i++)
+	{
+		struct rtp_member *sender = rtp_member_list_get(ctx->senders, i);
+		if (0 == sender->rtp_packets || sender->ssrc == ctx->self->ssrc)
+			continue;
+		rc++;
+	}
+
 	header.v = 2;
 	header.p = 0;
 	header.pt = RTCP_RR;
-	header.rc = MIN(31, rtp_member_list_count(ctx->senders));
-	header.length = (4/*sizeof(rtcp_rr_t)*/ + header.rc*24/*sizeof(rtcp_rb_t)*/) / 4;
+	header.rc = rc;
+	header.length = (uint16_t)((4/*sizeof(rtcp_rr_t)*/ + header.rc*24/*sizeof(rtcp_rb_t)*/) / 4);
 
-	if((uint32_t)bytes < 4 + header.length * 4)
+	if (bytes < 0 || (uint32_t)bytes < 4 + header.length * 4)
 		return 4 + header.length * 4;
 
 	nbo_write_rtcp_header(ptr, &header);
@@ -76,7 +83,7 @@ int rtcp_rr_pack(struct rtp_context *ctx, uint8_t* ptr, int bytes)
 
 	ptr += 8;
 	// report block
-	for(i = 0; i < header.rc; i++)
+	for (i = 0, rc = 0; i < count && rc < header.rc; i++)
 	{
 		struct rtp_member *sender;
 
@@ -85,6 +92,7 @@ int rtcp_rr_pack(struct rtp_context *ctx, uint8_t* ptr, int bytes)
 			continue; // don't receive any packet
 
 		ptr += rtcp_report_block(sender, ptr, 24);
+		rc++;
 	}
 
 	return (header.length+1) * 4;

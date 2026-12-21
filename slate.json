@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "include": [
     "slates/Platforms.json",
     "slates/Tools.json"
@@ -14,6 +14,8 @@
     "SALTS_UTILS_ROOT",
     "SALTSNET_ROOT",
     "CHTTP_ROOT",
+    "TURBOSCXML_ROOT",
+    "LINNET_ROOT",
     "RE2C_ROOT",
     "LEMON_ROOT",
     "NDK_LLVM_ROOT",
@@ -22,8 +24,8 @@
   ],
   "modules": [
     "third_party",
-    "streamgraph",
     "media",
+    "device_io",
     "sip",
     "streaming",
     "webrtc",
@@ -31,27 +33,42 @@
   ],
   "defaultPreset": "release",
   "presets": {
-    "base": {"cStd": "gnu11", "cxxStd": "c++17", "tests": false},
-    "release": {"inherits": "base", "config": "release", "options": {"optimization": "speed"}, "defines": {"NDEBUG": null}},
-    "debug": {"inherits": "base", "config": "debug", "options": {"optimization": "none", "debugInfo": "full"}},
-    "tests": {"inherits": "release", "tests": true},
-    "debug-tests": {"inherits": "debug", "tests": true},
+    "release": {
+      "config": "release",
+      "cStd": "gnu11",
+      "cxxStd": "c++17",
+      "tests": false,
+      "options": {"optimization": "speed"},
+      "defines": {"NDEBUG": null}
+    },
+    "debug": {
+      "config": "debug",
+      "cStd": "gnu11",
+      "cxxStd": "c++17",
+      "tests": false,
+      "options": {"optimization": "none", "debugInfo": "full"}
+    },
     "benchmark": {"inherits": "release", "config": "benchmark", "tests": true},
-    "sctp": {"inherits": "debug-tests", "config": "sctp"},
-    "sctp-tsan": {"inherits": "debug-tests", "config": "sctp-tsan"},
     "asan-ubsan": {
-      "inherits": "debug-tests",
+      "inherits": "debug",
+      "tests": true,
       "options": {"sanitizers": "address,undefined"},
       "flags": ["-fno-omit-frame-pointer"]
     },
-    "tsan": {"inherits": "debug-tests", "options": {"sanitizers": "thread"}, "flags": ["-fno-omit-frame-pointer"]},
-    "ffmpeg-sdk": {"inherits": "release", "config": "ffmpeg"}
+    "tsan": {
+      "inherits": "debug",
+      "config": "tsan",
+      "tests": true,
+      "options": {"sanitizers": "thread"},
+      "flags": ["-fno-omit-frame-pointer"]
+    },
+    "rtc-xml": {"inherits": "release", "features": ["rtc-xml"]},
+    "rtc-xml-linnet": {"inherits": "release", "features": ["rtc-xml", "linnet-tts"]},
+    "orbit-sdk": {"inherits": "release", "features": ["orbit-sdk"]},
+    "sctp": {"inherits": "debug", "config": "sctp", "tests": true}
   },
   "moduleFiles": [
     "slates/platform-threads.json",
-    "streamgraph/tests/installed_salts/codec.json",
-    "streamgraph/adapters/ffmpeg/product-tests.json",
-    "webrtc/tests/sctp.json",
-    "streamgraph/adapters/ffmpeg/module.json"
+    "webrtc/tests/sctp.json"
   ]
 }

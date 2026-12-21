@@ -1,5 +1,6 @@
 {
   "targets": {
+    "vcpkg_libxml2": {"provider": {"path": "${envPath:MEDIA_SLATE_ROOT}/share/slate/vcpkg_libxml2/pkg.json"}},
     "vcpkg_ffmpeg": {"provider": {"path": "${envPath:MEDIA_SLATE_ROOT}/share/slate/vcpkg_ffmpeg/pkg.json"}},
     "vcpkg_opus": {"provider": {"path": "${envPath:MEDIA_SLATE_ROOT}/share/slate/vcpkg_opus/pkg.json"}},
     "vcpkg_vpx": {"provider": {"path": "${envPath:MEDIA_SLATE_ROOT}/share/slate/vcpkg_vpx/pkg.json"}},

@@ -257,41 +257,31 @@ void on_dtls_data(dtls_session_t *dtls, const void *data, size_t len, void *ud) 
 
 ### 直连传输 (UDP/TCP/KCP)
 
+DataChannel 内部通过 `dc_transport_ops_t` 策略表封装 Salts CNet 传输（`cnet_datagram` / `cnet_client` / KCP packet session），由上下文专属的 CNet owner 线程驱动 I/O 回调，并将入站密文送入 DTLS 会话：
+
 ```c
-// 创建异步客户端 - 传输类型由 URL 前缀决定
-async_client_t *client = async_client_create(on_event, NULL);
-
-// TCP 连接
-async_client_connect(client, "tcp://remote_host:port");
-
-// UDP 连接
-async_client_connect(client, "udp://remote_host:port");
-
-// KCP 连接 (可靠 UDP)
-async_client_connect(client, "kcp://remote_host:port");
-
-void on_event(async_client_t *client, const async_client_event_t *event, void *ud) {
-    if (event->type == ASYNC_CLIENT_EVENT_DATA) {
-        // 网络数据 → DTLS
-        dtls_feed_data(peer->dtls, event->data, event->length);
-    }
-}
+// 由 turbo_dc_config_t.transport 选择底层传输（UDP / TCP / KCP / ICE）
+turbo_dc_config_t config = {
+    .is_server = 0,
+    .transport = TURBO_DC_TRANSPORT_UDP
+};
+turbo_dc_context_t *ctx = turbo_dc_context_create(&config);
+turbo_dc_peer_t *peer = turbo_dc_peer_create(ctx, "127.0.0.1", 5000, user_data);
+turbo_dc_peer_connect(peer);
 ```
 
 ### ICE 传输
 
+ICE 模式下，外部 ICE 所有者通过 `turbo_dc_peer_set_external_transport()` 注入发送回调，并在收到远端数据报时通过 `turbo_dc_peer_feed_data()` 喂入 DataChannel 管线（HTTP/WebSocket 信令层由 Salts CHTTP `chttp_server` / `chttp_app` / `chttp_client` 提供）：
+
 ```c
-// 设置 ICE 代理
-turbo_dc_peer_set_ice_agent(peer, ice_agent);
+// 安装外部 ICE 数据报发送回调
+turbo_dc_peer_set_external_transport(peer, ice_send_cb, ice_ctx);
 
-// ICE 代理在数据到达时调用：
-void on_ice_data(ice_agent_t *agent, const void *data, size_t len, void *ud) {
-    turbo_dc_peer_feed_ice_data(peer, data, len);
-}
-
-// DataChannel 通过以下方式写回：
-void ice_send_cb(peer, data, len) {
-    ice_agent_send(peer->ice_agent, data, len);
+// ICE 收到远端数据报后送入 DataChannel / DTLS
+void on_ice_data(const uint8_t *data, size_t len, void *ud) {
+    turbo_dc_peer_t *peer = (turbo_dc_peer_t *)ud;
+    turbo_dc_peer_feed_data(peer, data, len);
 }
 ```
 

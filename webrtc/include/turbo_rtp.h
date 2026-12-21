@@ -533,6 +533,11 @@ TURBO_MEDIA_API int twcc_receiver_register_packet(twcc_receiver_t *receiver, uin
                                             uint64_t arrival_time_us);
 
 /**
+ * Return non-zero if the TWCC receiver has received packets pending feedback.
+ */
+TURBO_MEDIA_API int twcc_receiver_has_pending_packets(const twcc_receiver_t *receiver);
+
+/**
  * Generate TWCC feedback message
  *
  * Should be called periodically (e.g., every 100ms) or when enough packets received

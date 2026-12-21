@@ -3,43 +3,35 @@ name: StreamGraph native FFmpeg decode provider
 'on':
   pull_request:
     paths:
-      - "streamgraph/slate.json"
+      - ".github/actions/checkout-orbit/**"
+      - ".github/actions/setup-native-deps/**"
+      - "ci/setup_vcpkg.py"
       - "slates/media-ports.json"
       - "slates/slate.json"
       - "slates/Platforms.json"
-      - "ci/restore-media-cache.py"
+      - "vcpkg*.json"
+      - "vcpkg-overlays/**"
+      - "vcpkg-triplets/**"
       - "ci/sdk-lock.json"
       - ".github/actions/setup-slate/**"
-      - "streamgraph/adapters/ffmpeg/tests/install_consumer/**"
-      - "streamgraph/adapters/ffmpeg/*.json"
       - ".github/workflows/streamgraph-ffmpeg-provider.yml"
-      - 'streamgraph/src/**/*.[ch]'
-      - 'streamgraph/include/**/*.[ch]'
       - 'media/codec/include/turbo_export.h'
-      - 'streamgraph/adapters/ffmpeg/src/**/*.[ch]'
-      - 'streamgraph/adapters/ffmpeg/include/**/*.[ch]'
-      - 'streamgraph/adapters/ffmpeg/tests/test_*.c'
-      - 'streamgraph/adapters/ffmpeg/tests/*.h'
   push:
     branches: [master]
     paths:
-      - "streamgraph/slate.json"
+      - ".github/actions/checkout-orbit/**"
+      - ".github/actions/setup-native-deps/**"
+      - "ci/setup_vcpkg.py"
       - "slates/media-ports.json"
       - "slates/slate.json"
       - "slates/Platforms.json"
-      - "ci/restore-media-cache.py"
+      - "vcpkg*.json"
+      - "vcpkg-overlays/**"
+      - "vcpkg-triplets/**"
       - "ci/sdk-lock.json"
       - ".github/actions/setup-slate/**"
-      - "streamgraph/adapters/ffmpeg/tests/install_consumer/**"
-      - "streamgraph/adapters/ffmpeg/*.json"
       - ".github/workflows/streamgraph-ffmpeg-provider.yml"
-      - 'streamgraph/src/**/*.[ch]'
-      - 'streamgraph/include/**/*.[ch]'
       - 'media/codec/include/turbo_export.h'
-      - 'streamgraph/adapters/ffmpeg/src/**/*.[ch]'
-      - 'streamgraph/adapters/ffmpeg/include/**/*.[ch]'
-      - 'streamgraph/adapters/ffmpeg/tests/test_*.c'
-      - 'streamgraph/adapters/ffmpeg/tests/*.h'
   workflow_dispatch:
 
 permissions:
@@ -49,28 +41,34 @@ jobs:
   native-decoder:
     name: Real MJPEG decoder into CPU StreamGraph (${{ matrix.mode }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         mode: [native, asan-ubsan, tsan]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: ./.github/actions/checkout-orbit
+        with:
+          token: ${{ secrets.ORBIT_READ_TOKEN || github.token }}
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: qigao/vcpkg-cache
-          ref: ec58174a83d92c8423feeb9d4aac05219bb03424
+          ref: master
           path: build/ci-infrastructure/vcpkg-cache
           persist-credentials: false
       - name: Install native tools and system dependencies
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang llvm pkgconf ninja-build libpipewire-0.3-dev libx11-dev libxext-dev
-      - name: Restore released FFmpeg port
+          sudo apt-get install -y --no-install-recommends clang llvm pkgconf ninja-build nasm autoconf automake libtool bison flex libpipewire-0.3-dev libx11-dev libxext-dev
+      - uses: ./.github/actions/setup-native-deps
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: python ci/restore-media-cache.py x64-linux x64-linux
+          CC: clang
+          CXX: clang++
+        with:
+          triplet: x64-linux
+          host-triplet: x64-linux
       - uses: ./.github/actions/setup-slate
       - name: Export the FFmpeg port with Slate
         run: |
@@ -80,11 +78,11 @@ jobs:
       - name: Build and test the FFmpeg provider
         env:
           ASAN_OPTIONS: detect_leaks=1
-        run: slate test --root streamgraph --preset ffmpeg-${{ matrix.mode }} --compiler gcc --label ffmpeg
+        run: slate test --root "$ORBIT_SOURCE_ROOT" --preset ffmpeg-${{ matrix.mode }} --compiler gcc --label ffmpeg
       - name: Verify the installed FFmpeg SDK from C and C++
         if: matrix.mode == 'native'
         env:
-          TURBOMEDIA_ROOT: ${{ runner.temp }}/sg-sdk
+          ORBIT_ROOT: ${{ runner.temp }}/sg-sdk
         run: |
-          slate install --root streamgraph --preset ffmpeg-native --components runtime,dev --prefix "$TURBOMEDIA_ROOT"
-          slate test --root streamgraph/adapters/ffmpeg/tests/install_consumer
+          slate install --root "$ORBIT_SOURCE_ROOT" --preset ffmpeg-native --components runtime,dev --prefix "$ORBIT_ROOT"
+          slate test --root "$ORBIT_SOURCE_ROOT/streamgraph/adapters/ffmpeg/tests/install_consumer"

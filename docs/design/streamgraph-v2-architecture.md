@@ -1,19 +1,20 @@
 # TurboMedia StreamGraph v2 — unified media execution architecture
 
-**Status:** Review proposal / **not frozen**, **not implemented** (2026-10-12).  
+**Status.** The desktop adapter compiles StreamGraph v2 YAML and uses CFlow for FFmpeg and Runtime/RTP media execution. The finite MPEG-TS remux example uses the same CFlow adapter. The CPU plugin adapter resolves Source, read-only Processor and Sink factories through Salts ServiceHost. General provider negotiation remains a proposal. [Desktop media adapter](https://github.com/qigao/Orbit/blob/master/streamgraph/media/README.md) The CPU plugin adapter and finite remux app live in Orbit.
+
 **Tracking:** [#162](https://github.com/qigao/turbomedia/issues/162) with implementation work [#163](https://github.com/qigao/turbomedia/issues/163)–[#167](https://github.com/qigao/turbomedia/issues/167).  
 **Consumer:** [TurboInteract #4](https://github.com/qigao/turbo-interact/issues/4).
 
-> The real API is still `streaming/pipeline/include/turbo_pipeline.h` and YAML `turbo.media.pipeline/v1`. The C code and YAML below are **API design sketches**, not callable exported symbols or a working configuration. Sources and installed SDKs are the ground truth.
+> The examples below describe the proposed general provider model. The desktop adapter's public header and runnable configurations document the shipped entry points. [C API](https://github.com/qigao/Orbit/blob/master/streamgraph/media/include/turbo_streamgraph_media.h) · [Runnable media graph](https://github.com/qigao/Orbit/blob/master/streamgraph/media/examples/ffmpeg_streamgraph.yml)
 
 ## 1. Why v2, and ownership
 
-TurboMedia already has protocol/media inputs, codecs, filters, HLS, RTP/RTC, capture and playback components. But today's desktop `Pipeline` is a restricted FFmpeg / Runtime-RTP **whole-pipeline** execution mode, while device/RTC/client paths live elsewhere. A general StreamGraph must unify their **typed execution and ownership contracts** rather than copy their implementations into another pipeline.
+TurboMedia has protocol and media inputs, codecs, filters, HLS, RTP/RTC, capture, and playback components. The desktop adapter covers bounded FFmpeg and Runtime/RTP graphs. The general provider model extends their typed execution and ownership contracts to device and client paths.
 
 **One media execution substrate**:
 - `TurboMedia::StreamGraph` **Shared Core**, buildable headlessly where its dependencies exist, without FFmpeg, desktop `ServerRuntime`, OpenCV, Android or Turbo-Flow.
 - Optional `FFmpeg`, `RuntimeRTP`, `RTC`, `Capture`, `Vision`, `Mobile` **providers** register their own capabilities; each backend depends on Core, not vice versa.
-- Existing `TurboMedia::Pipeline` becomes a *client/adapter* compiling into the canonical StreamGraph ExecutionPlan during a deliberate migration; no second permanent graph scheduler or runtime fallback. The v1 public API removal gate must be recorded before release.
+- The desktop media adapter compiles bounded profiles into a StreamGraph program and binds its track processors and sink edges to CFlow execution.
 - `Turbo-Flow`, `TurboSCXML`, and `TurboInteract` are **downstream**, not dependencies of StreamGraph Core. TurboInteract owns GraphBridge and Action Owner.
 
 ### System context
@@ -61,7 +62,7 @@ The arrows represent **logical routing**. No callback may recursively advance th
 
 ## 2. Canonical typed graph and Port negotiation
 
-Graph definition has stable node/port/edge identities, a schema version, immutable provider constraints, explicit budgets and policy. The plan compiler validates DAG topology, type/format compatibility, exact provider binding, track and timebase constraints, security capability and resource ceilings **before** I/O or native resource allocation. A graph that cannot lower into a supported provider topology fails with a structured node/port/reason error.
+Graph definition has stable node/port/edge identities, a schema version, immutable provider constraints, explicit budgets and policy. Compile checks DAG topology, same-kind edges, schemas, declared formats and timebases, provider constraints and resource ceilings before I/O. For unknown inputs, Prepare verifies actual tracks, timebases, codec parameters and framing through bounded, cancellable probing. Graph Owner enables packet admission after required sink headers succeed. A failure reports the node, port and reason. Already-written output is an external effect.
 
 | Port kind | Data semantics | Main contract |
 | --- | --- | --- |
@@ -75,6 +76,10 @@ Graph definition has stable node/port/edge identities, a schema version, immutab
 Mixing Port kinds is invalid unless an **explicit** node consumes and produces the relevant kinds (for example `depacketize`, `decode`, `convert`, `infer`). No anonymous `void*` blob as public Graph payload and no implicit GPU->CPU copy. Format conversion and timebase/clock adjustment must be explicit in the plan and observable.
 
 A typed `Source` may be file/URL/RTC/camera/Android capture, but its presence in today's repo **does not automatically mean** it is a StreamGraph v2 provider. Each source is admitted only after its adapter has tests and a declared capability matrix.
+
+An FFmpeg demux source and mux sink each own an `AVFormatContext`. The source exposes encoded tracks and the sink accepts encoded tracks, keeping protocol setup, container seeks and segment output in the provider that owns them. A separate `ByteStream` edge requires declared transport, framing, seek and EOF capabilities.
+
+Graph Owner binds a stable track ID scoped to the source session generation. A prepared configuration owns immutable codec parameters, bounded extradata, framing and rational timebase. Packets retain their configuration generation until all accepted deliveries settle. A provider that supports reconfiguration must sequence an ordered barrier after old-generation work and reopen, segment or renegotiate affected sinks before admitting packets of the next generation. The first fixed-format profile rejects reported format changes before admitting the affected packet. Timestamp conversion uses the input and output timebases of each transform. A remux rescales separately into each muxer's final stream timebase.
 
 ## 3. Provider/Node ABI and lifecycle
 
@@ -114,7 +119,7 @@ Suggested logical lifecycle:
 6. **drain:** release frame/packet refs, codec flush/trailers and GPU fences; deliver terminal status;
 7. **destroy:** only after all owner callbacks, pin credits and DSO generations quiesce.
 
-Explicit unsupported operations must fail at preflight, not fall back to FFmpeg's synchronous scheduler.
+Compile rejects unsupported topology and declared capabilities. Prepare rejects any unresolved or unsupported discovered format before media admission.
 
 ## 4. FrameStore as the media-data authority
 
@@ -125,6 +130,8 @@ FrameStore is part of TurboMedia, independent of TurboInteract. It owns finite C
 - **Pin ticket:** move-owned *admission credit*, one per asynchronous interested consumer; Store retains backing after valid reservation. Commit transfers obligation; discard or terminal settlement releases it exactly once. A copied numeric ticket does not mint a new credit.
 - **FrameLease:** scoped right to map/read a supported CPU/GPU memory domain; cannot outlive pin/acquisition owner. Mapping an incompatible GPU device returns unsupported or requires an **explicit** scheduled conversion node. A fence/pending GPU operation delays retirement; a timeout does not free still-borrowed storage.
 - Slot reuse increments slot generation; Store reincarnation increments Store generation. Crash/reboot invalidates all in-process refs. No raw runtime-state persistence.
+
+The installed `tm_fs_frame_ref_v1` layout is the compatibility baseline, including `display_generation`. Timestamps belong in delivery metadata. CPU producers use the copy-based publishing API. A direct FFmpeg allocator requires profiling, verified Codec layout and thread capabilities, a unique commit/abort obligation, and an independent typed decoder retain. The Store Owner must settle that retain on final FFmpeg buffer release even for allocations that never yielded a frame. Retention and the DSO lease cover pending release notifications through quiescence.
 
 ```mermaid
 sequenceDiagram
@@ -171,10 +178,18 @@ The **asynchronous request** obtains its pin *before* committing a queued reques
 
 Each sink/processor branch declares whether its failure is isolated or propagates upstream, and whether downstream slowness is allowed to throttle its source. Shared decoder errors affect all dependent branches. A sink crash cannot silently truncate recorded output while reporting success. FFmpeg header/packet/trailer lifecycle remains provider-owned with exact first-error reporting; external streaming effects cannot be transactionally rolled back.
 
-## 6. Proposed declarative plan (NOT currently executable)
+Explicit v2 policies may isolate branches. A full lossless branch can backpressure only a pausable source. If it cannot throttle, overflow settles as branch or graph failure by policy. A dropping encoded-video branch can evict its unclaimed entries and resume at a complete, independently decodable access unit with matching configuration. It must settle taken entries, signal the discontinuity to the affected sink and preserve RTP sequencing within the same SSRC.
+
+The finite remux profile implements sink failure isolation within synchronous ordered delivery. Each branch retains its own failure and successful delivery count. An isolated sink stops taking packets after failure, while the surviving sinks receive the current packet and continue through EOS. The result reports partial completion and preserves the failed branch's error. A shared error or failure of the last surviving sink terminates execution. Independent queues and realtime overflow recovery require their own admission and scheduling contracts.
+
+## 6. Declarative plans
+
+The finite FFmpeg profile follows Praktor's separation of text admission, immutable topology and owner-side runtime state. The YAML front end compiles to `tm_sg_program`. The optional remux profile lowers its ordered sink group to effectful CFlow Graph nodes and drives one packet at a time. StreamGraph and the media provider own the topology constraints, packet lifetime, ordered delivery, trailers and error settlement. [Praktor runtime architecture](https://github.com/qigao/praktor#runtime-architecture) The remux configuration lives in Orbit at `apps/remux/streamgraph_remux.yml`.
+
+The following capture and analysis graph describes the proposed general v2 format.
 
 ```yaml
-api_version: turbo.media.stream/v2 # proposed, unsupported in current SDK
+api_version: turbo.media.stream/v2
 graph:
   id: android-analysis
   budgets:
@@ -203,7 +218,7 @@ Node names/factories are illustrative; `android.screen_source`, `frame.tee` and 
 
 ## 7. Migration, platform matrix and external consumers
 
-Today `ARCHITECTURE.md` places `TurboMedia::Pipeline` in Linux/Windows desktop services, while Capture, RTCClient, Codec and ClientProcessing are shared. Therefore v2 must land as a **platform-neutral Shared Core**. FFmpeg I/O and ServerRuntime remain separately selected capabilities. Android/iOS source providers must integrate without pulling Linux/Windows server dependencies, and some codecs may be unsupported in mobile builds.
+The StreamGraph Core is platform-neutral. Linux and Windows select the desktop media adapter with FFmpeg I/O and ServerRuntime. Android and iOS source providers depend on Core and the capabilities available on those platforms.
 
 Migration dependencies:
 
@@ -217,7 +232,7 @@ Migration dependencies:
 | [#46](https://github.com/qigao/turbomedia/issues/46), [#47](https://github.com/qigao/turbomedia/issues/47), [#48](https://github.com/qigao/turbomedia/issues/48), [#49](https://github.com/qigao/turbomedia/issues/49) | existing | deepening RTP, DAG, output variants, reconfiguration |
 | [TurboInteract #4](https://github.com/qigao/turbo-interact/issues/4) | upstream SDK | installed consumer conformance |
 
-**No legacy scheduler:** if the team retains a v1 authoring parser during transition, it must compile into one canonical v2 execution plan; never run v1 FFmpeg scheduler as fallback. Version cutover/removal, tests and consumers must be explicit.
+For v1 lowering, preserve configured sink order, shared backpressure, successful delivery counts, the first failing output and the observable output prefixes. Preserve v1 stop and trailer behavior. Keep the existing v1 entry point until each migrated topology passes parity. Select the candidate explicitly during validation and record a version rollback path. Once a topology cuts over, the canonical plan executes it and returns its own errors. Introduce independently queued branches through explicit v2 configuration.
 
 ## 8. What “design complete” means
 
@@ -226,7 +241,7 @@ This document is a **review candidate**, not a frozen interface. Design freeze r
 2. FrameStore/Pin/Lease ownership with stop, GPU fences and process-boundary limitations demonstrated by executable fake-store interleavings.
 3. Executor owner topology / credit handoff contract and per-branch QoS/error-drain semantics reviewed.
 4. Versioned configuration with exact preflight error diagnostics and cross-platform capability matrix confirmed.
-5. CMake package/component and FFmpeg migration/retirement steps decided; no forced desktop dependencies for core.
+5. Slate package/component and FFmpeg migration steps validated through independent SDK consumers. Optional desktop dependencies stay in their providers.
 6. Mermaid architecture + lifecycle and negative-tests review accepted, then public ABI code may proceed.
 
 Review this document with [ownership/conformance ledger](streamgraph-v2-ownership-conformance.md); it defines exact failure gates and open decisions.

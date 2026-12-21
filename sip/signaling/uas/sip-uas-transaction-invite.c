@@ -117,10 +117,8 @@ int sip_uas_transaction_invite_input(struct sip_uas_transaction_t* t, const stru
 		// TODO: add timer here, send 100 trying
 		if (0 != r && SIP_UAS_TRANSACTION_TRYING == t->status)
 		{
-			sip_uas_transaction_timewait(t, TIMER_H);
-
 			// user ignore/discard
-			t->status = SIP_UAS_TRANSACTION_TERMINATED;
+			sip_uas_transaction_terminated(t);
 		}
 		break;
 
@@ -215,8 +213,8 @@ int sip_uas_transaction_invite_reply(struct sip_uas_transaction_t* t, int code, 
 	t->reply->payload = data;
 	t->reply->size = bytes;
 	t->size = sip_message_write(t->reply, t->data, sizeof(t->data));
-	if (t->size < 1)
-		return -1;
+	if (t->size < 1 || (size_t)t->size >= sizeof(t->data))
+		return -E2BIG;
 
     // set early dialog local url tag/target
     if(sip_message_isinvite(t->reply) && t->dialog && !sip_sv_valid(&t->dialog->local.uri.tag))
@@ -293,7 +291,10 @@ static void sip_uas_transaction_onretransmission(void* usrptr)
 		}
 
 		assert(!t->reliable);
-		timeout = T1 * (1 << t->retries++);
+		int shift = t->retries < 10 ? t->retries : 10;
+		if (t->retries < 10)
+			++t->retries;
+		timeout = T1 * (1 << shift);
 		t->timerg = sip_uas_start_timer(t->agent, t, sip_int_min(t->t2, sip_int_max(T1, timeout)), sip_uas_transaction_onretransmission);
 	}
 

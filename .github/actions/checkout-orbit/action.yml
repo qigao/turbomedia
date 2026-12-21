@@ -1,0 +1,18 @@
+name: Check out Orbit
+description: Restore the StreamGraph source for SDK builds and integration qualification.
+inputs:
+  token:
+    description: Read token for the Orbit repository
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        repository: ${{ vars.ORBIT_REPOSITORY || format('{0}/Orbit', github.repository_owner) }}
+        ref: ${{ vars.ORBIT_REF }}
+        token: ${{ inputs.token }}
+        path: build/dependencies/orbit-source
+        persist-credentials: false
+    - shell: bash
+      run: printf 'ORBIT_SOURCE_ROOT=%s/build/dependencies/orbit-source\n' "${{ github.workspace }}" >> "$GITHUB_ENV"

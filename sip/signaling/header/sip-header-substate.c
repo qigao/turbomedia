@@ -19,21 +19,39 @@ int sip_header_substate(const char* s, const char* end, struct sip_substate_t* s
 	int r, i;
 	const char* p;
 	const struct sip_param_t* param;
-	memset(substate, 0, sizeof(*substate));
-	sip_params_init(&substate->params);
-
-	r = i = 0;
-	if (sscanf((s && s < end) ? s : "", " %n%*[^ ;\t\r\n]%n", &i, &r) < 0 || r < i)
+	if (!substate)
 		return -1;
-	substate->state.data = s + i;
-	substate->state.len = r - i;
+	memset(substate, 0, sizeof(*substate));
+
+	if (!s || s >= end)
+		return -1;
+	p = s;
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
+		++p;
+	substate->state.data = p;
+	while (p < end && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n' && *p != ';')
+		++p;
+	substate->state.len = (size_t)(p - substate->state.data);
+	if (0 == substate->state.len)
+		return -1;
+
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
+		++p;
+	if (p < end && ';' != *p)
+		return -1;
+
+	sip_params_init(&substate->params);
 
 	// params
 	r = 0;
-	p = substate->state.data + substate->state.len;
-	if (p && p < end && ';' == *p)
+	if (p < end && ';' == *p)
 	{
 		r = sip_header_params(';', p + 1, end, &substate->params);
+		if (0 != r)
+		{
+			sip_substate_free(substate);
+			return r;
+		}
 
 		for (i = 0; i < sip_params_count(&substate->params); i++)
 		{
@@ -54,23 +72,28 @@ int sip_header_substate(const char* s, const char* end, struct sip_substate_t* s
 			}
 		}
 	}
-	return 0;
+	return r;
 }
 
 int sip_substate_write(const struct sip_substate_t* substate, char* data, const char* end)
 {
 	int n;
 	char *p;
-	if (!sip_sv_valid(&substate->state))
+	if (!substate || !sip_sv_valid(&substate->state))
 		return -1;
 
 	p = data;
-	if (p < end)
-		p += snprintf(p, end - p, "%.*s", (int)substate->state.len, substate->state.data);
+	if (!data || p >= end)
+		return 0;
+	n = snprintf(p, (size_t)(end - p), "%.*s", (int)substate->state.len, substate->state.data);
+	if (n < 0) return n;
+	if (n >= end - p) return (int)(end - data);
+	p += n;
 
 	if (sip_params_count(&substate->params) > 0)
 	{
-		if (p < end) *p++ = ';';
+		if (p >= end) return (int)(end - data);
+		*p++ = ';';
 		n = sip_params_write(&substate->params, p, end, ';');
 		if (n < 0) return n;
 		p += n;

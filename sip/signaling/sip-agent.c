@@ -6,6 +6,8 @@
 struct sip_agent_t* sip_agent_create(struct sip_uas_handler_t* handler)
 {
 	struct sip_agent_t* sip;
+	if (NULL == handler)
+		return NULL;
 	sip = (struct sip_agent_t*)calloc(1, sizeof(*sip));
 	if (NULL == sip)
 		return NULL;
@@ -25,6 +27,30 @@ struct sip_agent_t* sip_agent_create(struct sip_uas_handler_t* handler)
 	return sip;
 }
 
+struct sip_agent_t* sip_agent_create_with_registrar_user(struct sip_uas_handler_t* handler,
+                                                         vstr registrar_user)
+{
+	if (!handler || !handler->onregister || !registrar_user.data ||
+		!registrar_user.len || registrar_user.len > 255)
+		return NULL;
+	for (size_t i = 0; i < registrar_user.len; ++i)
+	{
+		unsigned char c = (unsigned char)registrar_user.data[i];
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		      (c >= '0' && c <= '9') || (c && strchr("-._~", c))))
+			return NULL;
+	}
+	struct sip_agent_t* sip = sip_agent_create(handler);
+	if (!sip) return NULL;
+	sip->registrar_user = tstr_from_v(registrar_user);
+	if (!sip->registrar_user)
+	{
+		sip_agent_destroy(sip);
+		return NULL;
+	}
+	return sip;
+}
+
 int sip_agent_destroy(struct sip_agent_t* sip)
 {
     int32_t ref;
@@ -40,13 +66,14 @@ int sip_agent_destroy(struct sip_agent_t* sip)
 	vec_destroy(&sip->uac);
 	vec_destroy(&sip->uas);
 	sync_mutex_destroy(&sip->locker);
+	tstr_free(sip->registrar_user);
 	free(sip);
 	return 0;
 }
 
 int sip_agent_input(struct sip_agent_t* sip, struct sip_message_t* msg, void* param)
 {
-	return SIP_MESSAGE_REPLY == msg->mode ? sip_uac_input(sip, msg) : sip_uas_input(sip, msg, param);
+	return SIP_MESSAGE_REPLY == msg->mode ? sip_uac_input(sip, msg) : sip_uas_input(sip, msg, param, 0);
 }
 
 int sip_agent_input_reply_datagram(struct sip_agent_t* sip, const void* data, size_t bytes)

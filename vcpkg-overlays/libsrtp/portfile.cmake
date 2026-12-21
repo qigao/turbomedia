@@ -1,3 +1,5 @@
+vcpkg_check_linkage(ONLY_STATIC_LIBRARY)
+
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO cisco/libsrtp
@@ -6,12 +8,9 @@ vcpkg_from_github(
     PATCHES
         cmake-config.diff
         fix-runtime-destination.patch
-        mandatory-gmssl.patch
+        external-crypto.patch
         winsock-ssrc-format.patch
 )
-
-file(COPY "${CMAKE_CURRENT_LIST_DIR}/gmssl_crypto.c"
-     DESTINATION "${SOURCE_PATH}/crypto/cipher")
 
 vcpkg_cmake_configure(
     SOURCE_PATH "${SOURCE_PATH}"
@@ -21,6 +20,9 @@ vcpkg_cmake_configure(
 )
 
 vcpkg_cmake_install()
+# Only size_t is needed by the exported allocator declarations.
+vcpkg_replace_string("${CURRENT_PACKAGES_DIR}/include/srtp2/alloc.h"
+    "#include \"datatypes.h\"" "#include <stddef.h>")
 vcpkg_cmake_config_fixup(CONFIG_PATH lib/cmake/libSRTP)
 vcpkg_fixup_pkgconfig()
 

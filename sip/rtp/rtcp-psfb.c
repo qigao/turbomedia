@@ -31,10 +31,8 @@ static int rtcp_psfb_pli_unpack(struct rtp_context* ctx, const rtcp_header_t* he
 {
 	// 1. There MUST be exactly one PLI contained in the FCI field.
 	// 2. PLI does not require parameters.  Therefore, the length field MUST be 2, and there MUST NOT be any Feedback Control Information.
-	assert(0 == bytes);
-
 	ctx->handler.on_rtcp(ctx->cbparam, msg);
-	(void)ctx, (void)header, (void)ptr;
+	(void)ctx, (void)header, (void)ptr, (void)bytes;
 	return 0;
 }
 
@@ -91,7 +89,7 @@ static int rtcp_psfb_sli_pack(const rtcp_sli_t* sli, int count, uint8_t* ptr, ui
 	int i;
 	for (i = 0; i < count && bytes >= 4; i++)
 	{
-		nbo_w32(ptr, ((sli->first & 0x1FFFF) << 19) | ((sli->number & 0x1FFFF) << 6) | (sli->picture_id & 0x3F));
+		nbo_w32(ptr, ((sli[i].first & 0x1FFF) << 19) | ((sli[i].number & 0x1FFF) << 6) | (sli[i].picture_id & 0x3F));
 
 		bytes -= 4;
 		ptr += 4;
@@ -119,9 +117,11 @@ static int rtcp_psfb_rpsi_unpack(struct rtp_context* ctx, const rtcp_header_t* h
 
 	pb = ptr[0];
 	pt = ptr[1] & 0x7F;
+	if (pb > (bytes - 2) * 8)
+		return -1;
 
 	msg->u.psfb.u.rpsi.pt = pt;
-	msg->u.psfb.u.rpsi.len = (uint32_t)bytes * 8 - pb;
+	msg->u.psfb.u.rpsi.len = (uint32_t)((bytes - 2) * 8 - pb);
 	msg->u.psfb.u.rpsi.payload = (uint8_t*)ptr + 2;
 	ctx->handler.on_rtcp(ctx->cbparam, msg);
 	(void)ctx, (void)header;
@@ -320,18 +320,20 @@ static int rtcp_psfb_vbcm_unpack(struct rtp_context* ctx, const rtcp_header_t* h
 {
 	rtcp_vbcm_t vbcm;
 
-	while(bytes > 8)
+	while (bytes >= 8)
 	{
+		size_t padded;
 		vbcm.ssrc = nbo_r32(ptr);
 		vbcm.sn = ptr[4];
 		vbcm.pt = ptr[5] & 0x7F;
 		vbcm.len = nbo_r16(ptr + 6);
-		if (vbcm.len + 8 > bytes)
+		padded = 8 + ((size_t)vbcm.len + 3) / 4 * 4;
+		if (padded > bytes)
 			return -1;
 
 		vbcm.payload = (uint8_t*)ptr + 8;
-		bytes -= 8 + (vbcm.len + 3) / 4 * 4;
-		ptr += 8 + (vbcm.len + 3) / 4 * 4;
+		bytes -= padded;
+		ptr += padded;
 
 		memcpy(&msg->u.psfb.u.vbcm, &vbcm, sizeof(vbcm));
 		ctx->handler.on_rtcp(ctx->cbparam, msg);
@@ -462,8 +464,8 @@ static int rtcp_psfb_lrr_pack(const rtcp_lrr_t* lrr, int count, uint8_t* ptr, ui
 	for (i = 0; i < count && bytes >= 12; i++)
 	{
 		nbo_w32(ptr, lrr[i].ssrc);
-		nbo_w32(ptr, (lrr[i].sn << 24) | ((lrr[i].c & 0x01) << 23) | ((lrr[i].payload & 0x7F) << 16));
-		nbo_w32(ptr, ((lrr[i].ttid & 0x07) << 24) | ((lrr[i].tlid & 0xFF) << 16) | ((lrr[i].ctid & 0x07) << 8) | ((lrr[i].clid & 0xFF) << 0));
+		nbo_w32(ptr + 4, (lrr[i].sn << 24) | ((lrr[i].c & 0x01) << 23) | ((lrr[i].payload & 0x7F) << 16));
+		nbo_w32(ptr + 8, ((lrr[i].ttid & 0x07) << 24) | ((lrr[i].tlid & 0xFF) << 16) | ((lrr[i].ctid & 0x07) << 8) | ((lrr[i].clid & 0xFF) << 0));
 
 		bytes -= 12;
 		ptr += 12;
@@ -624,7 +626,6 @@ void rtcp_psfb_unpack(struct rtp_context* ctx, const rtcp_header_t* header, cons
 
 	if (bytes < 8 /*sizeof(rtcp_fci_t)*/)
 	{
-		assert(0);
 		return;
 	}
 
@@ -633,8 +634,7 @@ void rtcp_psfb_unpack(struct rtp_context* ctx, const rtcp_header_t* header, cons
 	msg.u.psfb.media = nbo_r32(ptr + 4);
 
 	sender = rtp_sender_fetch(ctx, msg.ssrc);
-	if (!sender) return; // error
-	assert(sender != ctx->self);
+	if (!sender || sender == ctx->self) return; // error
 
 	r = 0;
 	switch (header->rc)
@@ -684,11 +684,11 @@ void rtcp_psfb_unpack(struct rtp_context* ctx, const rtcp_header_t* header, cons
 		break;
 
 	default:
-		assert(0);
 		r = 0; // ignore
 		break;
 	}
 
+	(void)r;
 	return;
 }
 
@@ -745,15 +745,17 @@ int rtcp_psfb_pack(struct rtp_context* ctx, uint8_t* data, int bytes, enum rtcp_
 
 	case RTCP_PSFB_ROI:
 	default:
-		assert(0);
 		return -1;
 	}
+
+	if (r < 0)
+		return r;
 
 	header.v = 2;
 	header.p = 0;
 	header.pt = RTCP_PSFB;
 	header.rc = id;
-	header.length = (r + 8 + 3) / 4;
+	header.length = (uint16_t)((r + 8 + 3) / 4);
 	nbo_write_rtcp_header(data, &header);
 
 	nbo_w32(data + 4, ctx->self->ssrc);

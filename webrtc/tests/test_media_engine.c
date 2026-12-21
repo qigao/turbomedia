@@ -1294,6 +1294,139 @@ static void test_peer_connection_applies_trickle_ice_sdpfrag_restart(void) {
   turbo_peer_connection_destroy(peer);
 }
 
+typedef struct {
+  atomic_int state;
+} test_connected_peer_ctx_t;
+
+static void on_connected_peer_state(turbo_peer_connection_t *peer,
+                                    turbo_peer_state_t state,
+                                    void *user_data) {
+  test_connected_peer_ctx_t *ctx = (test_connected_peer_ctx_t *)user_data;
+  (void)peer;
+  atomic_store(&ctx->state, (int)state);
+}
+
+typedef struct {
+  atomic_uint count;
+  turbo_media_track_t *last_track;
+} test_keyframe_cb_ctx_t;
+
+static void on_test_keyframe_request(turbo_media_track_t *track, void *user_data) {
+  test_keyframe_cb_ctx_t *ctx = (test_keyframe_cb_ctx_t *)user_data;
+  ctx->last_track = track;
+  atomic_fetch_add(&ctx->count, 1u);
+}
+
+static void test_media_track_force_keyframe_and_pli_callback(void) {
+  test_connected_peer_ctx_t sender_state = {0};
+  test_connected_peer_ctx_t receiver_state = {0};
+  test_keyframe_cb_ctx_t kf_ctx = {0};
+  atomic_init(&sender_state.state, (int)TURBO_PEER_STATE_NEW);
+  atomic_init(&receiver_state.state, (int)TURBO_PEER_STATE_NEW);
+  atomic_init(&kf_ctx.count, 0u);
+
+  turbo_peer_config_t sender_cfg = {
+      .allow_loopback = 1,
+      .disable_datachannel = 1,
+      .user_data = &sender_state
+  };
+  turbo_peer_config_t receiver_cfg = {
+      .allow_loopback = 1,
+      .disable_datachannel = 1,
+      .user_data = &receiver_state
+  };
+  turbo_peer_callbacks_t peer_cb = {
+      .on_state_change = on_connected_peer_state
+  };
+
+  turbo_peer_connection_t *sender = turbo_peer_connection_create(&sender_cfg, &peer_cb);
+  turbo_peer_connection_t *receiver = turbo_peer_connection_create(&receiver_cfg, &peer_cb);
+  check_not_null(sender);
+  check_not_null(receiver);
+
+  turbo_media_track_config_t audio_cfg = {
+      .type = TURBO_RTC_MEDIA_TRACK_AUDIO,
+      .direction = TURBO_MEDIA_DIRECTION_SENDONLY,
+      .codec = TURBO_CODEC_PCMU,
+      .audio = {.sample_rate = 8000, .channels = 1, .bitrate = 64000, .frame_size_ms = 20}
+  };
+  turbo_media_track_config_t video_send_cfg = {
+      .type = TURBO_RTC_MEDIA_TRACK_VIDEO,
+      .direction = TURBO_MEDIA_DIRECTION_SENDONLY,
+      .codec = TURBO_CODEC_VP8,
+      .video = {.width = 64, .height = 64, .framerate = 15, .bitrate = 150000, .keyframe_interval = 30}
+  };
+  turbo_media_track_config_t video_recv_cfg = {
+      .type = TURBO_RTC_MEDIA_TRACK_VIDEO,
+      .direction = TURBO_MEDIA_DIRECTION_RECVONLY,
+      .codec = TURBO_CODEC_VP8,
+      .video = {.width = 64, .height = 64, .framerate = 15, .bitrate = 150000, .keyframe_interval = 30}
+  };
+
+  turbo_media_track_t *audio_track = turbo_peer_connection_add_track_ex(sender, &audio_cfg);
+  turbo_media_track_t *send_track = turbo_peer_connection_add_track_ex(sender, &video_send_cfg);
+  turbo_media_track_t *recv_track = turbo_peer_connection_add_track_ex(receiver, &video_recv_cfg);
+  check_not_null(audio_track);
+  check_not_null(send_track);
+  check_not_null(recv_track);
+
+  /* Validate force_keyframe contract on invalid/incompatible tracks. */
+  check_equal(turbo_media_track_force_keyframe(NULL), -1);
+  check_equal(turbo_media_track_force_keyframe(audio_track), -1);
+  check_equal(turbo_media_track_force_keyframe(recv_track), -1);
+  check_equal(turbo_media_track_force_keyframe(send_track), 0);
+
+  /* Remove the extra audio track before SDP negotiation so only video is offered. */
+  check_equal(turbo_media_remove_track(audio_track), 0);
+
+  turbo_media_track_set_user_data(send_track, &kf_ctx);
+  turbo_media_track_on_keyframe_request(send_track, on_test_keyframe_request);
+
+  char offer[TEST_SDP_BUFFER_SIZE];
+  char answer[TEST_SDP_BUFFER_SIZE];
+  check_greater(turbo_peer_connection_create_offer(sender, offer, sizeof(offer)), 0);
+  check_equal(turbo_peer_connection_set_remote_description(receiver, "offer", offer), 0);
+  check_greater(turbo_peer_connection_create_answer(receiver, answer, sizeof(answer)), 0);
+  check_equal(turbo_peer_connection_set_remote_description(sender, "answer", answer), 0);
+
+  uint64_t deadline = monotonic_ms() + 5000u;
+  while (monotonic_ms() < deadline) {
+    turbo_peer_connection_poll(sender);
+    turbo_peer_connection_poll(receiver);
+    if (atomic_load(&sender_state.state) == (int)TURBO_PEER_STATE_CONNECTED &&
+        atomic_load(&receiver_state.state) == (int)TURBO_PEER_STATE_CONNECTED) {
+      break;
+    }
+    sleep_ms(2);
+  }
+  check_equal(atomic_load(&sender_state.state), (int)TURBO_PEER_STATE_CONNECTED);
+  check_equal(atomic_load(&receiver_state.state), (int)TURBO_PEER_STATE_CONNECTED);
+
+  check_equal(turbo_media_track_start(send_track), 0);
+  check_equal(turbo_media_track_force_keyframe(send_track), 0);
+
+  uint8_t i420_frame[64 * 64 * 3 / 2];
+  memset(i420_frame, 128, sizeof(i420_frame));
+  check_equal(turbo_media_track_send_frame(send_track, i420_frame, sizeof(i420_frame), 0), 0);
+
+  if (turbo_media_track_get_remote_ssrc(recv_track) == 0) {
+    turbo_media_track_set_remote_ssrc(recv_track, turbo_media_track_get_ssrc(send_track));
+  }
+  turbo_media_track_request_keyframe(recv_track);
+
+  deadline = monotonic_ms() + 3000u;
+  while (monotonic_ms() < deadline && atomic_load(&kf_ctx.count) == 0u) {
+    turbo_peer_connection_poll(sender);
+    turbo_peer_connection_poll(receiver);
+    sleep_ms(2);
+  }
+  check_greater(atomic_load(&kf_ctx.count), 0u);
+  check_true(kf_ctx.last_track == send_track);
+
+  turbo_peer_connection_destroy(receiver);
+  turbo_peer_connection_destroy(sender);
+}
+
 spec("test_media_engine") {
   it("test_media_context_attach_tracks_and_detach") { test_media_context_attach_tracks_and_detach(); };
   it("test_media_track_rejects_invalid_configuration") { test_media_track_rejects_invalid_configuration(); };
@@ -1313,4 +1446,5 @@ spec("test_media_engine") {
   it("test_peer_connection_completes_local_ice_restart_with_new_answer") { test_peer_connection_completes_local_ice_restart_with_new_answer(); };
   it("test_peer_connection_answers_remote_ice_restart") { test_peer_connection_answers_remote_ice_restart(); };
   it("test_peer_connection_applies_trickle_ice_sdpfrag_restart") { test_peer_connection_applies_trickle_ice_sdpfrag_restart(); };
+  it("test_media_track_force_keyframe_and_pli_callback") { test_media_track_force_keyframe_and_pli_callback(); };
 }

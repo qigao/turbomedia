@@ -3,7 +3,7 @@
     "turbo_media_sip_client": {
       "kind": "shared",
       "outputPrefix": "lib",
-      "sources": {"files": ["turbo_sip_client.c"]},
+      "sources": {"files": ["turbo_sip_client.c", "sdes.c"]},
       "public": {
         "deps": ["turbo_media_sip", "turbo_media_sdp"],
         "includeDirs": ["../../media/codec/include", "include"],
@@ -31,7 +31,7 @@
     },
     "turbo_media_sip_client_static": {
       "kind": "static",
-      "sources": {"files": ["turbo_sip_client.c"]},
+      "sources": {"files": ["turbo_sip_client.c", "sdes.c"]},
       "public": {"deps": ["turbo_media_sip", "turbo_media_sdp"], "includeDirs": ["../../media/codec/include", "include"]},
       "private": {
         "deps": ["turbo_media_rtp", "turbo_media_audio_codec", "salts_crypto"],

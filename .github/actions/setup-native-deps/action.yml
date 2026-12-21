@@ -1,47 +1,46 @@
-name: Set up native dependency transport
-description: Bootstrap the locked vcpkg contract and restore host code generators with curl.
+name: Install native vcpkg dependencies
+description: Install the selected manifest with the shared master checkout and local ABI cache.
 inputs:
-  re2c:
-    description: Restore the locked re2c and Lemon host tools
-    default: 'true'
+  manifest-root:
+    description: Path to the vcpkg manifest relative to the workspace
+    default: .
+  triplet:
+    description: Target triplet
+    required: true
+  host-triplet:
+    description: Native build tools triplet
+    required: true
 runs:
   using: composite
   steps:
-    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - id: shared
+      uses: ./build/ci-infrastructure/vcpkg-cache/.github/actions/setup-vcpkg-curl-cache
       with:
-        repository: qigao/vcpkg-cache
-        ref: d4afc8cd2f5ed3585c1e26469e379a087ce9ecf3
-        path: build/ci-vcpkg-infrastructure
-        persist-credentials: false
-    - name: Bootstrap locked vcpkg without managed package clients
-      shell: bash
+        manifest-root: ${{ inputs.manifest-root }}
+        triplet: ${{ inputs.triplet }}
+        host-triplet: ${{ inputs.host-triplet }}
+        restore-packages: 'false'
+    - id: abi
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ env.VCPKG_BINARY_CACHE }}
+        key: native-abi-${{ inputs.manifest-root }}-${{ inputs.triplet }}-${{ inputs.host-triplet }}-${{ steps.shared.outputs.cache_revision }}-${{ hashFiles('vcpkg*.json', 'vcpkg-overlays/**', 'vcpkg-triplets/**') }}
+        restore-keys: |
+          native-abi-${{ inputs.manifest-root }}-${{ inputs.triplet }}-${{ inputs.host-triplet }}-
+    - name: Install the manifest and expose its target tree
+      shell: pwsh
+      env:
+        MANIFEST_ROOT: ${{ inputs.manifest-root }}
+        TARGET_TRIPLET: ${{ inputs.triplet }}
+        HOST_TRIPLET: ${{ inputs.host-triplet }}
       run: |
-        python -m unittest discover -s ci -p 'test_github_packages.py'
-        python ci/setup_vcpkg.py build/ci-vcpkg-infrastructure
-    - uses: qigao/vcpkg-cache/.github/actions/setup-re2c-tools@1e3d7ce6a1a6b7c3257309ea8c2d2e99c23e0eec
-      if: inputs.re2c == 'true'
+        $install = [IO.Path]::GetFullPath('build/vcpkg-installed')
+        python ci/setup_vcpkg.py --manifest-root "$env:MANIFEST_ROOT" --install-root "$install" `
+          --triplet "$env:TARGET_TRIPLET" --host-triplet "$env:HOST_TRIPLET"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        "VCPKG_INSTALLED_DIR=$($install.Replace('\', '/'))" >> $env:GITHUB_ENV
+    - uses: actions/cache/save@v4
+      if: steps.abi.outputs.cache-hit != 'true'
       with:
-        version: '4.6.7'
-        sha256: fe3c64ef3c25a28a9e5143bf2e85e3a7f25691f9bf47bec490f3e6be8e461305
-    - name: Select the Lemon host package
-      id: lemon-host
-      if: inputs.re2c == 'true'
-      shell: bash
-      run: |
-        host="$(printf '%s-%s' "$RUNNER_OS" "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')"
-        executable=lemon
-        if [ "$RUNNER_OS" = Windows ]; then
-          executable=lemon.exe
-        fi
-        printf 'payload=tools/%s\nexecutable=bin/%s\n' "$host" "$executable" >> "$GITHUB_OUTPUT"
-    - uses: qigao/vcpkg-cache/.github/actions/setup-native-dependency@46980b67893391cd4e43d193d00c14631adc7372
-      if: inputs.re2c == 'true'
-      with:
-        package-id: Qigao.Lemon.Binary
-        version: 1.0.0
-        sha256: 92539e4d99c38657fa69f0bdaea73be2b35f6572cb6a9264731ae58a6da073cd
-        destination: ${{ runner.temp }}/turbomedia-lemon
-        payload: ${{ steps.lemon-host.outputs.payload }}
-        required-files: share/lemon/lempar.c
-        executables: ${{ steps.lemon-host.outputs.executable }}
-        env-prefix: LEMON
+        path: ${{ env.VCPKG_BINARY_CACHE }}
+        key: ${{ steps.abi.outputs.cache-primary-key }}

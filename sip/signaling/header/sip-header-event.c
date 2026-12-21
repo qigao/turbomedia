@@ -25,21 +25,39 @@ int sip_header_event(const char* s, const char* end, struct sip_event_t* evt)
 	int r, i;
 	const char* p;
 	const struct sip_param_t* param;
-	memset(evt, 0, sizeof(*evt));
-	sip_params_init(&evt->params);
-
-	r = i = 0;
-	if (sscanf((s && s < end) ? s : "", " %n%*[^ ;\t\r\n]%n", &i, &r) < 0 || r < i)
+	if (!evt)
 		return -1;
-	evt->event.data = s + i;
-	evt->event.len = r - i;
+	memset(evt, 0, sizeof(*evt));
+
+	if (!s || s >= end)
+		return -1;
+	p = s;
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
+		++p;
+	evt->event.data = p;
+	while (p < end && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n' && *p != ';')
+		++p;
+	evt->event.len = (size_t)(p - evt->event.data);
+	if (0 == evt->event.len)
+		return -1;
+
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
+		++p;
+	if (p < end && ';' != *p)
+		return -1;
+
+	sip_params_init(&evt->params);
 
 	// params
 	r = 0;
-	p = evt->event.data + evt->event.len;
-	if (p && p < end && ';' == *p)
+	if (p < end && ';' == *p)
 	{
 		r = sip_header_params(';', p + 1, end, &evt->params);
+		if (0 != r)
+		{
+			sip_event_free(evt);
+			return r;
+		}
 
 		for (i = 0; i < sip_params_count(&evt->params); i++)
 		{
@@ -52,23 +70,28 @@ int sip_header_event(const char* s, const char* end, struct sip_event_t* evt)
 			}
 		}
 	}
-	return 0;
+	return r;
 }
 
 int sip_event_write(const struct sip_event_t* evt, char* data, const char* end)
 {
 	int n;
 	char* p;
-	if (!sip_sv_valid(&evt->event))
+	if (!evt || !sip_sv_valid(&evt->event))
 		return -1;
 
 	p = data;
-	if (p < end)
-		p += snprintf(p, end - p, "%.*s", (int)evt->event.len, evt->event.data);
+	if (!data || p >= end)
+		return 0;
+	n = snprintf(p, (size_t)(end - p), "%.*s", (int)evt->event.len, evt->event.data);
+	if (n < 0) return n;
+	if (n >= end - p) return (int)(end - data);
+	p += n;
 
 	if (sip_params_count(&evt->params) > 0)
 	{
-		if (p < end) *p++ = ';';
+		if (p >= end) return (int)(end - data);
+		*p++ = ';';
 		n = sip_params_write(&evt->params, p, end, ';');
 		if (n < 0) return n;
 		p += n;

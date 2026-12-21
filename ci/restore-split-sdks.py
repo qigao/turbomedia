@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCK = json.loads((ROOT / "ci/sdk-lock.json").read_text(encoding="utf-8"))
 INPUTS = ROOT / "build/ci-inputs"
 DEPS = ROOT / "build/dependencies"
-INFRA = ROOT / "build/ci-infrastructure/vcpkg-cache"
+INFRA = Path(os.environ["VCPKG_CACHE_REPOSITORY_ROOT"]).resolve()
 SPEC = importlib.util.spec_from_file_location("cache_transport", INFRA / "scripts/setup-compiler-toolchain.py")
 TRANSPORT = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(TRANSPORT)
@@ -23,7 +23,9 @@ SPEC.loader.exec_module(TRANSPORT)
 def acquire(repo, pin, name, digest, size):
     if Path(name).name != name:
         raise ValueError(f"Invalid {repo} asset name")
-    dest = INPUTS / name
+    # A replacement release may reuse both the version and the asset name.
+    dest = INPUTS / str(pin["release_id"]) / name
+    dest.parent.mkdir(parents=True, exist_ok=True)
     url = f"https://github.com/qigao/{repo}/releases/download/v{pin['version']}/{name}"
     TRANSPORT.verified_download(url, dest, digest, size)
     with dest.open("rb") as stream:
@@ -60,6 +62,13 @@ def restore(repo, pin, profile, triplet, receipts):
     detail = row.get("sdk_manifest", {})
     if row.get("triplet", detail.get("triplet", triplet)) != triplet:
         raise ValueError(f"{repo} SDK triplet mismatch for {profile}")
+    if repo == "chttp":
+        for field, name in (("base", "salts-base"), ("cmeta", "cmeta"),
+                            ("utils", "salts-utils"), ("cnet", "salts-cnet")):
+            dep = detail[field]
+            if receipts[name] != {"version": dep["version"], "sha256": dep["sha256"],
+                                  "commit": dep["source"]}:
+                raise ValueError(f"CHttp requires a different {name} SDK for {profile}")
     if repo == "salts-netutils":
         mismatches = []
         for name, required in detail["dependencies"]["sdks"].items():
@@ -73,7 +82,7 @@ def restore(repo, pin, profile, triplet, receipts):
         raise ValueError(f"{repo} requires SaltsBase {detail['base_version']}")
     name = row["file"]
     archive = download(name, row["sha256"], row["sizeBytes"])
-    dest = DEPS / f"{repo}-{pin['version']}-{profile}"
+    dest = DEPS / f"{repo}-{pin['version']}-{pin['release_id']}-{profile}"
     with tempfile.TemporaryDirectory(dir=DEPS) as tmp:
         stage = Path(tmp) / "sdk"
         stage.mkdir()
@@ -110,7 +119,7 @@ def main():
         parser.error("profile/triplet mismatch")
     INPUTS.mkdir(parents=True, exist_ok=True)
     DEPS.mkdir(parents=True, exist_ok=True)
-    env = {"VCPKG_CACHE_VERSION": LOCK["cache"], "VCPKG_TARGET_TRIPLET": args.triplet}
+    env = {"VCPKG_TARGET_TRIPLET": args.triplet}
     receipts = {}
     roots = []
     stop_after = ("cmeta" if args.foundation_only else "salts-cnet" if args.ace_codec_qualification

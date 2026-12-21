@@ -1,7 +1,6 @@
 {
   "include": [
     "../../third_party/foundation.json",
-    "../../streamgraph/module.json",
-    "../../streamgraph/tests/installed_salts/ace.json"
+    "orbit-ace.json"
   ]
 }

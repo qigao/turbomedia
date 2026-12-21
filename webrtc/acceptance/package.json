@@ -7,7 +7,7 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node --test --test-concurrency=2",
     "validate": "node src/cli.js validate",
     "acceptance": "node src/cli.js run",
     "audit:deps": "npm audit --audit-level=high",

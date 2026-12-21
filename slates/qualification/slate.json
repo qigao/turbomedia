@@ -2,6 +2,7 @@
   "version": "0.1.0",
   "env": [
     "LLVM_MINGW_ROOT",
+    "ORBIT_SOURCE_ROOT",
     "TURBOMEDIA_QUALIFICATION",
     "SALTS_BASE_ROOT",
     "CMETA_ROOT",
@@ -88,6 +89,7 @@
   },
   "libraries": [
     "../platform-threads.json",
+    "${envPath:ORBIT_SOURCE_ROOT}/streamgraph/module.json",
     "${envPath:TURBOMEDIA_QUALIFICATION}"
   ],
   "tools": {

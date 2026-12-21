@@ -1,0 +1,18 @@
+{
+  "targets": {
+    "turbo_media_sfu_runtime": {
+      "when": {"os": ["windows", "linux"]},
+      "kind": "static",
+      "sources": {
+        "files": ["src/turbo_sfu_node.c", "src/turbo_sfu.c", "src/recording/turbo_recorder.c"]
+      },
+      "public": {
+        "includeDirs": ["../../include", "../../../media/codec/include"]
+      },
+      "private": {
+        "deps": ["turbo_media_rtc", "turbo_media_muxer", "turbo_media_rtp", "salts", "cmeta_cstl"],
+        "flags": ["-Wall", "-Wextra", "-Wno-unused-parameter"]
+      }
+    }
+  }
+}

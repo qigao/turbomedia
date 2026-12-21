@@ -1,10 +1,16 @@
 #include "turbo_rtp_packet.h"
 #include "rtp-payload.h"
 #include "sip-agent.h"
+#include "sip-digest-auth.h"
+#include "sip-header.h"
+#include "sip-internal.h"
+#include "sip-register-digest.h"
 #include "sip-uac-transaction.h"
+#include "sip-uas.h"
 #include "tinytest.h"
 #include "turbo_sdp.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -245,6 +251,72 @@ static void check_pcmu_rtp(const sdp_codec_t *codec)
     }
 }
 
+static struct sip_message_t *make_register_request(const char *auth1, const char *auth2)
+{
+    struct sip_message_t *req = sip_message_create(SIP_MESSAGE_REQUEST);
+    check(req != NULL);
+    check_equal(sip_message_init(req, SIP_METHOD_REGISTER, "sip:registrar.example.com",
+                                 "sip:alice@registrar.example.com",
+                                 "sip:alice@registrar.example.com"), 0);
+    if (auth1)
+        check_equal(sip_message_add_header(req, "Authorization", auth1), 0);
+    if (auth2)
+        check_equal(sip_message_add_header(req, "Authorization", auth2), 0);
+    return req;
+}
+
+struct uas_probe {
+    int fail_callback;
+    int sends;
+    int acks;
+    char reply_wire[UDP_PACKET_SIZE];
+    int reply_size;
+};
+
+static int uas_probe_send(void *param, const vstr *protocol, const vstr *url,
+                          const vstr *received, int rport, const void *data, int bytes)
+{
+    struct uas_probe *probe = param;
+    (void)protocol; (void)url; (void)received; (void)rport;
+    ++probe->sends;
+    if (bytes > 0 && bytes < (int)sizeof(probe->reply_wire)) {
+        memcpy(probe->reply_wire, data, (size_t)bytes);
+        probe->reply_wire[bytes] = '\0';
+        probe->reply_size = bytes;
+    }
+    return 0;
+}
+
+static int uas_probe_oninvite(void *param, const struct sip_message_t *req,
+                              struct sip_uas_transaction_t *t, struct sip_dialog_t *redialog,
+                              const vstr *id, const void *data, int bytes)
+{
+    struct uas_probe *probe = param;
+    (void)req; (void)redialog; (void)id; (void)data; (void)bytes;
+    if (probe->fail_callback)
+        return -EIO;
+    return sip_uas_reply(t, 200, NULL, 0, param);
+}
+
+static int uas_probe_onack(void *param, const struct sip_message_t *req,
+                           struct sip_uas_transaction_t *t, struct sip_dialog_t *dialog,
+                           const vstr *id, int code, const void *data, int bytes)
+{
+    struct uas_probe *probe = param;
+    (void)req; (void)t; (void)dialog; (void)id; (void)data; (void)bytes;
+    if (code == 200)
+        ++probe->acks;
+    return 0;
+}
+
+static int uas_probe_onmessage(void *param, const struct sip_message_t *req,
+                               struct sip_uas_transaction_t *t, const void *data, int bytes)
+{
+    struct uas_probe *probe = param;
+    (void)req; (void)t; (void)data; (void)bytes;
+    return probe->fail_callback ? -EIO : sip_uas_reply(t, 200, NULL, 0, param);
+}
+
 spec("sip_uac") {
     before_each() { set_up(); }
     after_each() { tear_down(); }
@@ -269,6 +341,18 @@ spec("sip_uac") {
         memcpy(invalid, wire, sizeof(wire));
         invalid[4] = '\0';
         check(sip_message_parse_datagram(invalid, sizeof(invalid) - 1) == NULL);
+    };
+
+    it("finds a reliable-transport frame across a split header with another message after it") {
+        static const char header[] = "SIP/2.0 200 OK\r\nl:\r\n\t3\r\n\r\n";
+        static const char stream[] = "SIP/2.0 200 OK\r\nl:\r\n\t3\r\n\r\nX\0Y"
+                                     "SIP/2.0 100 Trying\r\nContent-Length: 0\r\n\r\n";
+        const int first_size = (int)sizeof(header) - 1 + 3;
+        check_equal(sip_message_stream_size(stream, sizeof(header) - 2), 0);
+        check_equal(sip_message_stream_size(stream, sizeof(header) - 1), first_size);
+        check_equal(sip_message_stream_size(stream, sizeof(stream) - 1), first_size);
+        check_equal(sip_message_stream_size(stream + first_size, sizeof(stream) - 1 - first_size),
+                    (int)sizeof(stream) - 1 - first_size);
     };
 
     it("sends a UTF-8 MESSAGE and accepts only its matching response") {
@@ -338,5 +422,311 @@ spec("sip_uac") {
         check(strstr(sip.wire, ack_cseq) != NULL);
 
         check_pcmu_rtp(codec);
+    };
+
+    it("verifies REGISTER Digest headers and prevents username enumeration on stale nonces") {
+        struct sip_register_digest digest = {0};
+        char header[1024];
+        uint32_t count = 99;
+        sip_register_auth_t auth = {
+            .username = "alice", .realm = "registrar.example.com",
+            .nonce = "fresh-nonce", .password = "secret",
+            .algorithm = SIP_REGISTER_AUTH_SHA256, .qop_auth = 1
+        };
+
+        digest.algorithm = SIP_DIGEST_SHA256;
+        strcpy(digest.realm, auth.realm);
+        strcpy(digest.nonce, auth.nonce);
+        digest.qop = 1;
+        check_equal(sip_digest_write(&digest, auth.username, vstr_from_cstr(SIP_METHOD_REGISTER),
+                                     auth.password, "sip:registrar.example.com",
+                                     header, sizeof(header)), 0);
+
+        struct sip_message_t *req = make_register_request(header, NULL);
+        check_equal(sip_register_verify_digest(req, &auth, &count), 0);
+        check_equal(count, 1u);
+
+        /* Empty auth configuration fields must be rejected with -EINVAL. */
+        sip_register_auth_t bad = auth;
+        bad.username = "";
+        check_equal(sip_register_verify_digest(req, &bad, &count), -EINVAL);
+        bad = auth; bad.realm = "";
+        check_equal(sip_register_verify_digest(req, &bad, &count), -EINVAL);
+        bad = auth; bad.nonce = "";
+        check_equal(sip_register_verify_digest(req, &bad, &count), -EINVAL);
+        bad = auth; bad.password = "";
+        check_equal(sip_register_verify_digest(req, &bad, &count), -EINVAL);
+
+        /* Duplicate Authorization headers must be rejected. */
+        check_equal(sip_message_add_header(req, "Authorization", header), 0);
+        check_equal(sip_register_verify_digest(req, &auth, &count), -EACCES);
+        sip_message_destroy(req);
+
+        /* Valid legacy MD5 without qop. */
+        memset(&digest, 0, sizeof(digest));
+        digest.algorithm = SIP_DIGEST_MD5;
+        strcpy(digest.realm, auth.realm);
+        strcpy(digest.nonce, auth.nonce);
+        digest.qop = 0;
+        check_equal(sip_digest_write(&digest, auth.username, vstr_from_cstr(SIP_METHOD_REGISTER),
+                                     auth.password, "sip:registrar.example.com",
+                                     header, sizeof(header)), 0);
+        sip_register_auth_t md5_auth = auth;
+        md5_auth.algorithm = SIP_REGISTER_AUTH_MD5;
+        md5_auth.qop_auth = 0;
+        req = make_register_request(header, NULL);
+        count = 77;
+        check_equal(sip_register_verify_digest(req, &md5_auth, &count), 0);
+        check_equal(count, 0u);
+        /* qop mismatch: server requires qop_auth=1 while header omits qop. */
+        md5_auth.qop_auth = 1;
+        check_equal(sip_register_verify_digest(req, &md5_auth, &count), -EACCES);
+        sip_message_destroy(req);
+
+        /* Stale nonce must return -EAGAIN before checking username/realm/qop. */
+        req = make_register_request(
+            "Digest username=\"unknown\", realm=\"wrong\", nonce=\"stale-nonce\", "
+            "uri=\"sip:wrong.example\", response=\"00\", algorithm=MD5", NULL);
+        check_equal(sip_register_verify_digest(req, &auth, &count), -EAGAIN);
+        sip_message_destroy(req);
+
+        /* nc=00000000 must be rejected. */
+        req = make_register_request(
+            "Digest username=\"alice\", realm=\"registrar.example.com\", nonce=\"fresh-nonce\", "
+            "uri=\"sip:registrar.example.com\", response=\"0000000000000000000000000000000000000000000000000000000000000000\", "
+            "algorithm=SHA-256, qop=auth, nc=00000000, cnonce=\"abcdef\"", NULL);
+        check_equal(sip_register_verify_digest(req, &auth, &count), -EACCES);
+        sip_message_destroy(req);
+
+        /* userhash=true must be rejected. */
+        req = make_register_request(
+            "Digest username=\"alice\", realm=\"registrar.example.com\", nonce=\"fresh-nonce\", "
+            "uri=\"sip:registrar.example.com\", response=\"0000000000000000000000000000000000000000000000000000000000000000\", "
+            "algorithm=SHA-256, qop=auth, nc=00000001, cnonce=\"abcdef\", userhash=true", NULL);
+        check_equal(sip_register_verify_digest(req, &auth, &count), -EACCES);
+        sip_message_destroy(req);
+
+        /* qop mismatch: server disables qop while header supplies qop=auth. */
+        sip_register_auth_t no_qop_sha = auth;
+        no_qop_sha.qop_auth = 0;
+        req = make_register_request(
+            "Digest username=\"alice\", realm=\"registrar.example.com\", nonce=\"fresh-nonce\", "
+            "uri=\"sip:registrar.example.com\", response=\"0000000000000000000000000000000000000000000000000000000000000000\", "
+            "algorithm=SHA-256, qop=auth, nc=00000001, cnonce=\"abcdef\"", NULL);
+        check_equal(sip_register_verify_digest(req, &no_qop_sha, &count), -EACCES);
+        sip_message_destroy(req);
+    };
+
+    it("sends INVITE safely when From URI has no userinfo or empty username") {
+        struct sip_uri_t empty_user_uri;
+        vstr user = {0};
+        const char *empty_user = "sip:@127.0.0.1:5060";
+        check_equal(sip_header_uri(empty_user, empty_user + strlen(empty_user), &empty_user_uri), 0);
+        check(sip_uri_username(&empty_user_uri, &user) != 0);
+        sip_uri_free(&empty_user_uri);
+
+        sip.transaction = sip_uac_invite(sip.agent, "<sip:127.0.0.1:5060>", callee, on_invite_reply, &sip);
+        check(sip.transaction != NULL);
+        check_equal(sip_uac_send(sip.transaction, NULL, 0, &transport, &sip), 0);
+        check_equal(sip.sent, 1);
+        check(strstr(sip.wire, "\r\nContact: <sip:127.0.0.1:5060>\r\n") != NULL);
+
+        /* Clean up first transaction and test empty username before '@'. */
+        sip_uac_transaction_abort(sip.transaction);
+        sip_uac_transaction_release(sip.transaction);
+        sip.transaction = NULL;
+
+        sip.transaction = sip_uac_invite(sip.agent, "<sip:@127.0.0.1:5060>", callee, on_invite_reply, &sip);
+        check(sip.transaction != NULL);
+        check_equal(sip_uac_send(sip.transaction, NULL, 0, &transport, &sip), 0);
+        check_equal(sip.sent, 2);
+        check(strstr(sip.wire, "\r\nContact: <sip:127.0.0.1:5060>\r\n") != NULL);
+    };
+
+    it("terminates UAS transactions immediately when callback fails without replying") {
+        struct uas_probe probe = {.fail_callback = 1};
+        struct sip_uas_handler_t handlers = {
+            .send = uas_probe_send, .oninvite = uas_probe_oninvite, .onmessage = uas_probe_onmessage
+        };
+        check(sip_agent_create(NULL) == NULL);
+        struct sip_agent_t *uas = sip_agent_create_owner(&handlers);
+        check(uas != NULL);
+
+        static const char invite_wire[] =
+            "INVITE sip:bob@127.0.0.1:5070 SIP/2.0\r\n"
+            "Via: SIP/2.0/TCP 127.0.0.1:5060;branch=z9hG4bKfailinv\r\n"
+            "From: <sip:alice@127.0.0.1>;tag=a1\r\n"
+            "To: <sip:bob@127.0.0.1>\r\n"
+            "Call-ID: fail-invite@test\r\n"
+            "CSeq: 1 INVITE\r\n"
+            "Contact: <sip:alice@127.0.0.1:5060>\r\n"
+            "Max-Forwards: 70\r\n"
+            "Content-Length: 0\r\n\r\n";
+        struct sip_message_t *inv = sip_message_parse_datagram(invite_wire, sizeof(invite_wire) - 1);
+        check(inv != NULL);
+        check_equal(sip_agent_input(uas, inv, &probe), -EIO);
+        sip_message_destroy(inv);
+        check_equal(vec_size(&uas->uas), 0u);
+        check(uas->deadlines == NULL);
+
+        static const char msg_wire[] =
+            "MESSAGE sip:bob@127.0.0.1:5070 SIP/2.0\r\n"
+            "Via: SIP/2.0/TCP 127.0.0.1:5060;branch=z9hG4bKfailmsg\r\n"
+            "From: <sip:alice@127.0.0.1>;tag=a2\r\n"
+            "To: <sip:bob@127.0.0.1>\r\n"
+            "Call-ID: fail-msg@test\r\n"
+            "CSeq: 1 MESSAGE\r\n"
+            "Max-Forwards: 70\r\n"
+            "Content-Length: 0\r\n\r\n";
+        struct sip_message_t *msg = sip_message_parse_datagram(msg_wire, sizeof(msg_wire) - 1);
+        check(msg != NULL);
+        check_equal(sip_agent_input(uas, msg, &probe), -EIO);
+        sip_message_destroy(msg);
+        check_equal(vec_size(&uas->uas), 0u);
+        check(uas->deadlines == NULL);
+
+        check_equal(sip_agent_destroy(uas), 0);
+    };
+
+    it("rejects oversized SIP message serialization with -E2BIG") {
+        struct sip_message_t *msg = sip_message_create(SIP_MESSAGE_REQUEST);
+        uint8_t tiny[32];
+        uint8_t exact[512];
+        char payload[600];
+        struct sip_event_t evt;
+        struct sip_substate_t sub;
+        char small_hdr[4];
+        const char *evt_s = "presence;id=abcdef";
+        const char *sub_s = "active;expires=3600";
+
+        memset(payload, 'A', sizeof(payload));
+        check(msg != NULL);
+        check_equal(sip_message_init(msg, SIP_METHOD_MESSAGE, callee, caller, callee), 0);
+        check_equal(sip_message_add_header(msg, "Via", "SIP/2.0/TCP 127.0.0.1:5060;branch=z9hG4bK1"), 0);
+        check_equal(sip_message_write(msg, tiny, 0), -E2BIG);
+        check_equal(sip_message_write(msg, tiny, (int)sizeof(tiny)), -E2BIG);
+
+        msg->payload = payload;
+        msg->size = (int)sizeof(payload);
+        check_equal(sip_message_write(msg, exact, (int)sizeof(exact)), -E2BIG);
+        sip_message_destroy(msg);
+
+        check_equal(sip_header_event(evt_s, evt_s + strlen(evt_s), &evt), 0);
+        check_equal(sip_event_write(&evt, small_hdr, small_hdr + sizeof(small_hdr)), (int)sizeof(small_hdr));
+        sip_event_free(&evt);
+
+        check_equal(sip_header_substate(sub_s, sub_s + strlen(sub_s), &sub), 0);
+        check_equal(sip_substate_write(&sub, small_hdr, small_hdr + sizeof(small_hdr)), (int)sizeof(small_hdr));
+        sip_substate_free(&sub);
+    };
+
+    it("compares SIP URIs symmetrically and case-insensitively per RFC 3261") {
+        struct sip_uri_t a, b;
+        const char *s1 = "SIP:alice@AtLanTa.CoM;Transport=TCP;Maddr=Example.COM";
+        const char *s2 = "sip:alice@atlanta.com;maddr=example.com;transport=tcp";
+        check_equal(sip_header_uri(s1, s1 + strlen(s1), &a), 0);
+        check_equal(sip_header_uri(s2, s2 + strlen(s2), &b), 0);
+        check_equal(sip_uri_equal(&a, &b), 1);
+        check_equal(sip_uri_equal(&b, &a), 1);
+        sip_uri_free(&a);
+        sip_uri_free(&b);
+
+        s1 = "sip:bob@biloxi.com;transport=udp";
+        s2 = "sip:bob@biloxi.com";
+        check_equal(sip_header_uri(s1, s1 + strlen(s1), &a), 0);
+        check_equal(sip_header_uri(s2, s2 + strlen(s2), &b), 0);
+        check_equal(sip_uri_equal(&a, &b), 0);
+        check_equal(sip_uri_equal(&b, &a), 0);
+        sip_uri_free(&a);
+        sip_uri_free(&b);
+
+        s1 = "sip:Alice@biloxi.com";
+        s2 = "sip:alice@biloxi.com";
+        check_equal(sip_header_uri(s1, s1 + strlen(s1), &a), 0);
+        check_equal(sip_header_uri(s2, s2 + strlen(s2), &b), 0);
+        check_equal(sip_uri_equal(&a, &b), 0);
+        check_equal(sip_uri_equal(&b, &a), 0);
+        sip_uri_free(&a);
+        sip_uri_free(&b);
+    };
+
+    it("parses comma-separated Via headers without overrun and rejects empty Event/Substate") {
+        struct sip_vias_t vias = {0};
+        struct sip_event_t evt = {0};
+        struct sip_substate_t sub = {0};
+        const char *via_s = "SIP/2.0/UDP first.example:5060,SIP/2.0/TCP second.example:5061;branch=z9hG4bK2";
+        sip_vias_init(&vias);
+        check_equal(sip_header_vias(via_s, via_s + strlen(via_s), &vias), 0);
+        check_equal(sip_vias_count(&vias), 2);
+        check_equal(sip_sv_compare_cstr(&sip_vias_get(&vias, 0)->host, "first.example:5060"), 0);
+        check_equal(sip_sv_compare_cstr(&sip_vias_get(&vias, 1)->transport, "TCP"), 0);
+        check_equal(sip_sv_compare_cstr(&sip_vias_get(&vias, 1)->host, "second.example:5061"), 0);
+        check_equal(sip_sv_compare_cstr(&sip_vias_get(&vias, 1)->branch, "z9hG4bK2"), 0);
+        sip_vias_free(&vias);
+
+        const char *bad_evt1 = ";id=1";
+        const char *bad_evt2 = "   ";
+        const char *bad_sub1 = ";expires=10";
+        const char *bad_sub2 = "  ";
+        check(sip_header_event(NULL, NULL, &evt) != 0);
+        check(sip_header_event(bad_evt1, bad_evt1 + 5, &evt) != 0);
+        check(sip_header_event(bad_evt2, bad_evt2 + 3, &evt) != 0);
+        check(sip_header_substate(NULL, NULL, &sub) != 0);
+        check(sip_header_substate(bad_sub1, bad_sub1 + 11, &sub) != 0);
+        check(sip_header_substate(bad_sub2, bad_sub2 + 2, &sub) != 0);
+    };
+
+    it("accepts ACK with Max-Forwards 0 without sending 483") {
+        struct uas_probe probe = {0};
+        struct sip_uas_handler_t handlers = {
+            .send = uas_probe_send, .oninvite = uas_probe_oninvite, .onack = uas_probe_onack
+        };
+        struct sip_agent_t *uas = sip_agent_create_owner(&handlers);
+        check(uas != NULL);
+
+        static const char invite_wire[] =
+            "INVITE sip:bob@127.0.0.1:5070 SIP/2.0\r\n"
+            "Via: SIP/2.0/TCP 127.0.0.1:5060;branch=z9hG4bKackmf0\r\n"
+            "From: <sip:alice@127.0.0.1>;tag=alice1\r\n"
+            "To: <sip:bob@127.0.0.1>\r\n"
+            "Call-ID: ack-mf0@test\r\n"
+            "CSeq: 1 INVITE\r\n"
+            "Contact: <sip:alice@127.0.0.1:5060>\r\n"
+            "Max-Forwards: 70\r\n"
+            "Content-Length: 0\r\n\r\n";
+        struct sip_message_t *inv = sip_message_parse_datagram(invite_wire, sizeof(invite_wire) - 1);
+        check(inv != NULL);
+        check_equal(sip_agent_input(uas, inv, &probe), 0);
+        sip_message_destroy(inv);
+        check_equal(probe.sends, 1);
+
+        struct sip_message_t *ok = sip_message_parse_datagram(probe.reply_wire, (size_t)probe.reply_size);
+        check(ok != NULL);
+        check_equal(ok->u.s.code, 200);
+        check(ok->to.tag.len > 0);
+
+        char ack_wire[512];
+        int ack_len = snprintf(ack_wire, sizeof(ack_wire),
+            "ACK sip:bob@127.0.0.1:5070 SIP/2.0\r\n"
+            "Via: SIP/2.0/TCP 127.0.0.1:5060;branch=z9hG4bKackmf0-2\r\n"
+            "From: <sip:alice@127.0.0.1>;tag=alice1\r\n"
+            "To: <sip:bob@127.0.0.1>;tag=%.*s\r\n"
+            "Call-ID: ack-mf0@test\r\n"
+            "CSeq: 1 ACK\r\n"
+            "Max-Forwards: 0\r\n"
+            "Content-Length: 0\r\n\r\n",
+            (int)ok->to.tag.len, ok->to.tag.data);
+        sip_message_destroy(ok);
+        check(ack_len > 0 && (size_t)ack_len < sizeof(ack_wire));
+
+        struct sip_message_t *ack = sip_message_parse_datagram(ack_wire, (size_t)ack_len);
+        check(ack != NULL);
+        check_equal(sip_agent_input(uas, ack, &probe), 0);
+        sip_message_destroy(ack);
+        check_equal(probe.acks, 1);
+        check_equal(probe.sends, 1);
+
+        sip_agent_abort_transactions(uas);
+        check_equal(sip_agent_destroy(uas), 0);
     };
 }

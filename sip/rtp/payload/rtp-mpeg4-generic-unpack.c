@@ -34,20 +34,19 @@ static int rtp_decode_mpeg4_generic(void* p, const void* packet, int bytes)
 	au_header_length = (ptr[0] << 8) + ptr[1];
 	au_header_length = (au_header_length + 7) / 8; // bit -> byte
 
-	if (ptr + au_header_length /*AU-size*/ > pend || au_header_length < 2)
-	{
-		assert(0);
-		//helper->size = 0;
-		helper->lost = 1;
-        //helper->flags |= RTP_PAYLOAD_FLAG_PACKET_LOST;
-		return -1; // invalid packet
-	}
-
 	// 3.3.6. High Bit-rate AAC
 	// SDP fmtp: sizeLength=13; indexLength=3; indexDeltaLength=3;
 	au_size = 2; // only AU-size
+	if (au_header_length < 2 || (au_header_length % au_size) != 0 ||
+	    2 + (size_t)au_header_length > pkt.payload_len)
+	{
+		//helper->size = 0;
+		helper->lost = 1;
+		//helper->flags |= RTP_PAYLOAD_FLAG_PACKET_LOST;
+		return -1; // invalid packet
+	}
+
 	au_numbers = au_header_length / au_size;
-	assert(0 == au_header_length % au_size);
 	ptr += 2; // skip AU headers length section 2-bytes
 	pau = ptr + au_header_length; // point to Access Unit
 
@@ -55,12 +54,16 @@ static int rtp_decode_mpeg4_generic(void* p, const void* packet, int bytes)
 	{
 		size = (ptr[0] << 8) | (ptr[1] & 0xF8);
 		size = size >> 3; // bit -> byte
-		if (pau + size > pend)
+		if (pau >= pend || pau + size > pend)
 		{
-			// fragment ?
-			assert(1 == au_numbers);
+			if (pau >= pend || 1 != au_numbers)
+			{
+				helper->lost = 1;
+				return -1;
+			}
+			// fragment
 			pkt.payload = pau;
-			pkt.payload_len = size;
+			pkt.payload_len = (int)(pend - pau);
 			rtp_payload_write(helper, &pkt);
 			return 1;
 		}

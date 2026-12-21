@@ -37,7 +37,6 @@
           "turbo_media_test_helpers",
           "turbo_media_player",
           "turbo_media_streamer",
-          "turbo_media_recognition",
           "turbo_media_codec",
           "salts"
         ],
@@ -47,8 +46,7 @@
           "../../../media/containers/demuxer/include",
           "../../../media/containers/muxer/include",
           "../include",
-          "../../transport/include",
-          "../../../media/recognition/include"
+          "../../transport/include"
         ]
       },
       "test": {}

@@ -47,7 +47,8 @@
             "to": "include"
           }
         ]
-      }
+      },
+      "variants": [{"when": {"features": "orbit-sdk"}, "install": {"packageDeps": true}}]
     }
   }
 }

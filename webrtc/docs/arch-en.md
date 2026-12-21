@@ -256,12 +256,25 @@ To roll back a deployment,
 restore the previous TurboMedia and its matching SDK and runtime libraries as a
 unit. The DTLS association is negotiated again when a peer reconnects.
 
-The libSRTP overlay uses the shared GmSSL package for AES-CM, AES-GCM and
-HMAC-SHA1. libSRTP owns key derivation and replay protection. Its GmSSL adapter
-owns the current packet's copied AAD until IV reset or teardown. To qualify
-an update, run the upstream libSRTP tests and TurboMedia's SRTP regression
-against the installed package, covering both DTLS roles and RTP/SRTCP. To
-roll back, restore the previous libSRTP recipe and matching binary together.
+The libSRTP 2.8.0#2 overlay builds a static archive with external cipher and
+authentication tables. Building the adapter in the port would require the
+Salts SDK before the media cache could be produced. Instead, `turbo_media_rtc`
+compiles [the tables](../common/srtp/srtp_crypto.c) against the installed
+libSRTP declarations and the same `salts_crypto` target as DTLS. This keeps
+the crypto backend private to the SDK. The archive needs these tables at
+final link time. It cannot be used as a standalone shared provider.
+
+libSRTP owns key derivation, packet indexes and replay protection. Its
+per-session cipher and auth objects own exclusive CTR and HMAC handles.
+Reset discards partial packet state. GCM copies the key and AAD, bounds AAD
+by the libSRTP packet length limit and resets the logical length on each IV.
+Final teardown clears retained buffers. Authentication failure must leave
+the next valid packet eligible for acceptance.
+
+Rebuild the overlay, export a fresh media SDK, then pair it with a SaltsCNet
+SDK containing the streaming calls. Qualify all four profiles with
+`turbo_media_test_srtp` and rerun the SIP and IVR suites. Roll back the
+media SDK, SaltsCNet runtime and RTC binary as a unit.
 
 ### Data Callbacks
 

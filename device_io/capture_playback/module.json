@@ -1,0 +1,312 @@
+{
+  "include": [
+    "tests/module.json"
+  ],
+  "name": "turbo_media_capture_playback",
+  "kind": "static",
+  "options": {
+    "symbolVisibility": "hidden"
+  },
+  "targets": {
+    "capture_playback_win32_deps": {
+      "kind": "header_only",
+      "when": {
+        "os": "windows"
+      },
+      "visibility": [
+        "turbo_media_capture_playback",
+        "capture_exposure_windows_test"
+      ],
+      "public": {
+        "deps": [
+          "capture_playback_yuv"
+        ],
+        "libs": [
+          "mfplat",
+          "mf",
+          "mfuuid",
+          "mfreadwrite",
+          "strmiids",
+          "ole32",
+          "oleaut32",
+          "d3d11",
+          "dxgi",
+          "dxguid"
+        ]
+      }
+    },
+    "capture_playback_jpeg": {
+      "when": {
+        "os": [
+          "windows",
+          "linux",
+          "android"
+        ]
+      },
+      "provider": {
+        "root": "$vcpkg",
+        "port": "libjpeg-turbo",
+        "pc": "libjpeg"
+      },
+      "install": {}
+    },
+    "capture_playback_yuv": {
+      "when": {
+        "os": [
+          "windows",
+          "linux",
+          "android"
+        ]
+      },
+      "provider": {
+        "root": "$vcpkg"
+      },
+      "public": {
+        "deps": [
+          "capture_playback_jpeg"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": "windows",
+            "driver": "llvm-mingw"
+          },
+          "public": {
+            "libs": [
+              "$vcpkgConfig/lib/libyuv.dll.a"
+            ]
+          },
+          "runtimeBins": [
+            "$vcpkgConfig/bin/libyuv.dll"
+          ],
+          "install": {
+            "headers": [{"from": "$vcpkgConfig/lib/libyuv.dll.a", "to": "lib"}]
+          }
+        },
+        {
+          "when": {
+            "os": [
+              "linux",
+              "android"
+            ]
+          },
+          "public": {
+            "libs": [
+              "$vcpkgConfig/lib/libyuv.a"
+            ]
+          },
+          "install": {
+            "headers": [{"from": "$vcpkgConfig/lib/libyuv.a", "to": "lib"}]
+          }
+        }
+      ],
+      "install": {
+        "assets": [
+          {
+            "from": "$vcpkg/share/libyuv/copyright",
+            "to": "share/licenses/TurboMedia/libyuv"
+          }
+        ]
+      }
+    }
+  },
+  "sources": {
+    "files": [
+      "src/capture_video.c",
+      "src/playback.c",
+      "src/playback_buffer.c",
+      "src/miniaudio_impl.c"
+    ]
+  },
+  "install": {
+    "headers": [
+      {
+        "from": "include",
+        "to": "include"
+      }
+    ],
+    "assets": [
+      {
+        "from": "$vcpkg/share/miniaudio/copyright",
+        "to": "share/licenses/TurboMedia/miniaudio"
+      }
+    ]
+  },
+  "private": {
+    "includeDirs": [
+      "src",
+      "$vcpkg/include"
+    ],
+    "deps": [
+      "salts"
+    ]
+  },
+  "variants": [
+    {
+      "when": {
+        "os": "windows"
+      },
+      "sources": {
+        "files": [
+          "src/capture_audio_miniaudio.c",
+          "src/capture_screen_win32.c",
+          "src/capture_video_win32.c",
+          "src/capture_win32.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "capture_playback_win32_deps"
+        ]
+      }
+    },
+    {
+      "when": {
+        "os": "linux"
+      },
+      "sources": {
+        "files": [
+          "src/capture_linux.c",
+          "src/capture_screen_linux.c",
+          "src/capture_video_linux.c",
+          "src/capture_audio_miniaudio.c"
+        ]
+      },
+      "private": {
+        "defines": {
+          "_GNU_SOURCE": "1",
+          "SALTS_HAS_PIPEWIRE": null,
+          "SALTS_HAS_X11": null
+        },
+        "requiredIncludeDirs": [
+          "/usr/include/pipewire-0.3",
+          "/usr/include/spa-0.2"
+        ],
+        "flags": [
+          "-pthread"
+        ],
+        "libs": [
+          "pipewire-0.3",
+          "X11",
+          "Xext",
+          "dl",
+          "m"
+        ],
+        "deps": [
+          "capture_playback_yuv"
+        ],
+        "linkFlags": [
+          "-pthread",
+          "-Wl,--exclude-libs,libyuv.a:libjpeg.a"
+        ]
+      }
+    },
+    {
+      "when": {
+        "os": "macos"
+      },
+      "sources": {
+        "files": [
+          "src/capture_macos.c",
+          "src/capture_screen_macos.m",
+          "src/capture_video_macos.m",
+          "src/capture_audio_miniaudio.c"
+        ],
+        "objc": [
+          "src/miniaudio_impl.c"
+        ]
+      },
+      "private": {
+        "libs": [
+          "objc"
+        ],
+        "linkFlags": [
+          "-Wl,-framework,Foundation",
+          "-Wl,-framework,AVFoundation",
+          "-Wl,-framework,CoreAudio",
+          "-Wl,-framework,AudioToolbox",
+          "-Wl,-framework,CoreFoundation",
+          "-Wl,-framework,CoreGraphics",
+          "-Wl,-framework,CoreMedia",
+          "-Wl,-framework,CoreVideo",
+          "-Wl,-framework,ScreenCaptureKit"
+        ]
+      }
+    },
+    {
+      "when": {
+        "os": "android"
+      },
+      "sources": {
+        "files": [
+          "src/android/capture_android.c",
+          "src/android/capture_audio_android.c",
+          "src/android/capture_screen_android.c",
+          "src/android/capture_video_android.c"
+        ]
+      },
+      "private": {
+        "defines": {
+          "_GNU_SOURCE": "1"
+        },
+        "libs": [
+          "android",
+          "OpenSLES",
+          "mediandk",
+          "camera2ndk",
+          "dl",
+          "m"
+        ],
+        "deps": [
+          "capture_playback_yuv"
+        ],
+        "linkFlags": [
+          "-Wl,--exclude-libs,libyuv.a:libjpeg.a",
+          "-Wl,-z,max-page-size=16384",
+          "-Wl,-z,common-page-size=16384"
+        ]
+      }
+    },
+    {
+      "when": {
+        "os": "ios"
+      },
+      "sources": {
+        "objc": [
+          "src/ios/capture_audio_ios.m",
+          "src/ios/capture_ios.m",
+          "src/ios/capture_ios_guard.m",
+          "src/ios/capture_screen_ios.m",
+          "src/ios/capture_video_ios.m",
+          "src/miniaudio_impl.c"
+        ]
+      },
+      "private": {
+        "flags": [
+          "-fobjc-arc"
+        ],
+        "libs": [
+          "objc"
+        ],
+        "linkFlags": [
+          "-Wl,-framework,Foundation",
+          "-Wl,-framework,AVFoundation",
+          "-Wl,-framework,CoreAudio",
+          "-Wl,-framework,AudioToolbox",
+          "-Wl,-framework,CoreFoundation",
+          "-Wl,-framework,CoreGraphics",
+          "-Wl,-framework,CoreMedia",
+          "-Wl,-framework,CoreVideo",
+          "-Wl,-framework,ReplayKit",
+          "-Wl,-framework,UIKit"
+        ]
+      }
+    }
+  ],
+  "public": {
+    "includeDirs": [
+      "include"
+    ]
+  }
+}

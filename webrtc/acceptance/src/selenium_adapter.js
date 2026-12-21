@@ -49,7 +49,7 @@ const PAGE_FAILURE_CATEGORIES = Object.freeze({
   INVALID_SDP: 'assertion', INVALID_MEDIA_ORDER: 'assertion', UNEXPECTED_REMOTE_TRACK: 'assertion',
   CRYPTO_UNAVAILABLE: 'missing_evidence', FRAME_EVIDENCE_UNAVAILABLE: 'missing_evidence',
   CANVAS_UNAVAILABLE: 'missing_evidence', AUDIO_NOT_RUNNING: 'missing_evidence',
-  UNSUPPORTED_ICE_TRANSPORTS: 'missing_evidence',
+  UNSUPPORTED_ICE_TRANSPORTS: 'missing_evidence', RELAY_CANDIDATE_MISSING: 'missing_evidence',
   INVALID_CONFIGURATION: 'harness', INVALID_PHASE: 'harness', SNAPSHOT_BUSY: 'harness', OPERATION_BUSY: 'harness',
   OPERATION_CANCELLED: 'harness', OPERATION_TIMEOUT: 'harness', EXTERNAL_OPERATION_FAILED: 'harness',
   INVALID_GENERATION: 'harness', GENERATION_LIMIT: 'harness', STATS_LIMIT: 'harness', INVALID_SYNTHETIC_MEDIA: 'harness',

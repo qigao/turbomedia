@@ -452,6 +452,7 @@ for (const [code, operation, category] of [
   ['INVALID_RESTART_FRAGMENT', 'restartIce', 'assertion'],
   ['HTTP_UNEXPECTED_STATUS', 'staleEtag', 'assertion'],
   ['CRYPTO_UNAVAILABLE', 'restartIce', 'missing_evidence'],
+  ['RELAY_CANDIDATE_MISSING', 'restartIce', 'missing_evidence'],
   ['INVALID_PHASE', 'restartIce', 'harness'],
 ]) test(`page failure ${code} preserves only its classified code and operation`, async (t) => {
   let reads = 0;

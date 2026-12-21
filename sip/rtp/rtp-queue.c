@@ -60,7 +60,7 @@ struct rtp_queue_t* rtp_queue_create(int threshold, int frequency, void(*freepkt
 	rtp_queue_reset(q);
 	q->probation = 1;
 	q->threshold = threshold;
-	q->frequency = frequency;
+	q->frequency = frequency > 0 ? frequency : 90000;
 	q->free = freepkt;
 	q->param = param;
 	return q;
@@ -198,7 +198,7 @@ int rtp_queue_write(struct rtp_queue_t* q, rtp_packet_t* pkt)
 	q->stats.total++;
 	if (q->probation)
 	{
-		if (q->size > 0 && (uint16_t)pkt->header.sequence == q->last_seq + 1)
+		if (q->size > 0 && (uint16_t)pkt->header.sequence == (uint16_t)(q->last_seq + 1))
 		{
 			if (0 == --q->probation)
 				q->first_seq = (uint16_t)q->items[q->pos].pkt->header.sequence;
@@ -265,7 +265,10 @@ int rtp_queue_write(struct rtp_queue_t* q, rtp_packet_t* pkt)
 
 					// copy saved items
 					for (i = 0; i < q->bad_count; i++)
-						rtp_queue_insert(q, q->pos + q->size, q->bad_items[i].pkt);
+					{
+						if (rtp_queue_insert(q, q->pos + q->size, q->bad_items[i].pkt) <= 0)
+							q->free(q->param, q->bad_items[i].pkt);
+					}
 
 					q->bad_count = 0;
 					q->last_seq = (uint16_t)pkt->header.sequence;
@@ -278,7 +281,7 @@ int rtp_queue_write(struct rtp_queue_t* q, rtp_packet_t* pkt)
 				rtp_queue_reset_bad_items(q);
 			}
 
-			q->bad_seq = (pkt->header.sequence + 1) % (RTP_SEQMOD-1);
+			q->bad_seq = (uint16_t)(pkt->header.sequence + 1);
 			q->bad_items[q->bad_count++].pkt = pkt;
 			return 1;
 		}
@@ -307,9 +310,11 @@ rtp_packet_t* rtp_queue_read(struct rtp_queue_t* q)
 	}
 	else
 	{
+		int freq = q->frequency > 0 ? q->frequency : 90000;
 		threshold = (q->items[(q->pos + q->size - 1) % q->capacity].pkt->header.timestamp - pkt->header.timestamp);
-		threshold = (int32_t)threshold < 0 ? (uint32_t)(-(int32_t)threshold) : threshold; // fix h.264 b-frames pts order
-		threshold = (uint32_t)(((uint64_t)threshold) * 1000 / (uint64_t)q->frequency);
+		if (threshold > 0x7FFFFFFFu)
+			threshold = 0u - threshold; // fix h.264 b-frames pts order without INT32_MIN UB
+		threshold = (uint32_t)(((uint64_t)threshold) * 1000 / (uint64_t)freq);
 		if (threshold < (uint32_t)q->threshold && q->size + 5 < MIN(RTP_DROPOUT, MAX_PACKET) )
 			return NULL;
 

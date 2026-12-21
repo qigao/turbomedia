@@ -15,8 +15,8 @@
 #include "turbo_rtc_subscriber.h"
 
 #include <threads/threads.h>
-#include <capture.h>
-#include <playback.h>
+#include <turbomedia/capture.h>
+#include <turbomedia/playback.h>
 
 #include <signal.h>
 #include <stdio.h>
@@ -264,7 +264,9 @@ static const char *live_token(const live_options_t *options) {
     return value && value[0] ? value : NULL;
 }
 
-static int live_publisher_poll_transport(turbo_rtc_client_t *client) {
+static int live_publisher_poll_transport(turbo_rtc_client_t *client,
+                                         turbo_rtc_capture_source_t *capture,
+                                         int *capture_started) {
     turbo_rtc_client_status_t status = turbo_rtc_client_poll(client);
     if (status == TURBO_RTC_CLIENT_OK) {
         return 0;
@@ -273,6 +275,14 @@ static int live_publisher_poll_transport(turbo_rtc_client_t *client) {
         status == TURBO_RTC_CLIENT_ETIMEDOUT) {
         fprintf(stderr, "publisher transport failed (%d), restarting ICE\n",
                 (int)status);
+        if (*capture_started) {
+            status = turbo_rtc_capture_source_stop(capture);
+            if (status != TURBO_RTC_CLIENT_OK) {
+                fprintf(stderr, "capture stop before ICE restart failed: %d\n", (int)status);
+                return -1;
+            }
+            *capture_started = 0;
+        }
         status = turbo_rtc_client_restart_ice(client);
         if (status == TURBO_RTC_CLIENT_OK) {
             return 0;
@@ -368,7 +378,7 @@ static int live_run_publish(const live_options_t *options) {
     fprintf(stderr, "publisher started; waiting for ICE/DTLS/SRTP\n");
 
     while (g_running) {
-        if (live_publisher_poll_transport(client) != 0) {
+        if (live_publisher_poll_transport(client, capture, &capture_started) != 0) {
             goto cleanup;
         }
 

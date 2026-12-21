@@ -5,10 +5,19 @@
 #include "sip-internal.h"
 #include "core/uuid.h"
 #include <stdio.h>
+#include <stdarg.h>
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
+
+static int sip_message_copy_checked(struct sip_message_t* msg, vstr* str, const char* s, size_t len)
+{
+	if ((size_t)(msg->ptr.end - msg->ptr.ptr) <= len)
+		return -E2BIG;
+	msg->ptr.ptr = sip_string_view_clone(msg->ptr.ptr, msg->ptr.end, str, s ? s : "", len);
+	return 0;
+}
 
 static void sip_message_copy(struct sip_message_t* msg, vstr* str, const char* s)
 {
@@ -83,13 +92,19 @@ int sip_message_clone(struct sip_message_t* msg, const struct sip_message_t* clo
 	struct sip_contact_t contact;
 	struct sip_param_t header, *p;
 
+	if (!msg || !clone)
+		return -EINVAL;
+
 	msg->mode = clone->mode;
 
 	// 1. request uri
 	if (clone->mode == SIP_MESSAGE_REQUEST)
 	{
-		sip_message_copy2(msg, &msg->u.c.method, &clone->u.c.method);
+		if (sip_message_copy_checked(msg, &msg->u.c.method, clone->u.c.method.data, clone->u.c.method.len) != 0)
+			return -E2BIG;
 		msg->ptr.ptr = sip_uri_clone(msg->ptr.ptr, msg->ptr.end, &msg->u.c.uri, &clone->u.c.uri);
+		if (msg->ptr.ptr >= msg->ptr.end)
+			return -E2BIG;
 	}
 	else
 	{
@@ -97,48 +112,72 @@ int sip_message_clone(struct sip_message_t* msg, const struct sip_message_t* clo
 		msg->u.s.verminor = clone->u.s.verminor;
 		msg->u.s.vermajor = clone->u.s.vermajor;
 		memmove(msg->u.s.protocol, clone->u.s.protocol, sizeof(msg->u.s.protocol));
-		sip_message_copy2(msg, &msg->u.s.reason, &clone->u.s.reason);
+		if (sip_message_copy_checked(msg, &msg->u.s.reason, clone->u.s.reason.data, clone->u.s.reason.len) != 0)
+			return -E2BIG;
 	}
 
 	// 2. base headers
 	msg->cseq.id = clone->cseq.id;
 	msg->maxforwards = clone->maxforwards;
-	sip_message_copy2(msg, &msg->cseq.method, &clone->cseq.method);
-	sip_message_copy2(msg, &msg->callid, &clone->callid);
+	if (sip_message_copy_checked(msg, &msg->cseq.method, clone->cseq.method.data, clone->cseq.method.len) != 0 ||
+		sip_message_copy_checked(msg, &msg->callid, clone->callid.data, clone->callid.len) != 0)
+		return -E2BIG;
 	msg->ptr.ptr = sip_contact_clone(msg->ptr.ptr, msg->ptr.end, &msg->to, &clone->to);
+	if (msg->ptr.ptr >= msg->ptr.end)
+		return -E2BIG;
 	msg->ptr.ptr = sip_contact_clone(msg->ptr.ptr, msg->ptr.end, &msg->from, &clone->from);
+	if (msg->ptr.ptr >= msg->ptr.end)
+		return -E2BIG;
 	
 	for (i = 0; i < sip_vias_count(&clone->vias); i++)
 	{
 		msg->ptr.ptr = sip_via_clone(msg->ptr.ptr, msg->ptr.end, &via, sip_vias_get(&clone->vias, i));
-		sip_vias_push(&msg->vias, &via);
+		if (msg->ptr.ptr >= msg->ptr.end || sip_vias_push(&msg->vias, &via) != 0)
+		{
+			sip_via_free(&via);
+			return msg->ptr.ptr >= msg->ptr.end ? -E2BIG : -ENOMEM;
+		}
 	}
 
 	for (i = 0; i < sip_contacts_count(&clone->contacts); i++)
 	{
 		msg->ptr.ptr = sip_contact_clone(msg->ptr.ptr, msg->ptr.end, &contact, sip_contacts_get(&clone->contacts, i));
-		sip_contacts_push(&msg->contacts, &contact);
+		if (msg->ptr.ptr >= msg->ptr.end || sip_contacts_push(&msg->contacts, &contact) != 0)
+		{
+			sip_contact_free(&contact);
+			return msg->ptr.ptr >= msg->ptr.end ? -E2BIG : -ENOMEM;
+		}
 	}
 
 	for (i = 0; i < sip_uris_count(&clone->routers); i++)
 	{
 		msg->ptr.ptr = sip_uri_clone(msg->ptr.ptr, msg->ptr.end, &uri, sip_uris_get(&clone->routers, i));
-		sip_uris_push(&msg->routers, &uri);
+		if (msg->ptr.ptr >= msg->ptr.end || sip_uris_push(&msg->routers, &uri) != 0)
+		{
+			sip_uri_free(&uri);
+			return msg->ptr.ptr >= msg->ptr.end ? -E2BIG : -ENOMEM;
+		}
 	}
 
 	for (i = 0; i < sip_uris_count(&clone->record_routers); i++)
 	{
 		msg->ptr.ptr = sip_uri_clone(msg->ptr.ptr, msg->ptr.end, &uri, sip_uris_get(&clone->record_routers, i));
-		sip_uris_push(&msg->record_routers, &uri);
+		if (msg->ptr.ptr >= msg->ptr.end || sip_uris_push(&msg->record_routers, &uri) != 0)
+		{
+			sip_uri_free(&uri);
+			return msg->ptr.ptr >= msg->ptr.end ? -E2BIG : -ENOMEM;
+		}
 	}
 
 	// 3. other headers
 	for (i = 0; i < sip_params_count(&clone->headers); i++)
 	{
 		p = sip_params_get(&clone->headers, i);
-		sip_message_copy2(msg, &header.name, &p->name);
-		sip_message_copy2(msg, &header.value, &p->value);
-		sip_params_push(&msg->headers, &header);
+		if (sip_message_copy_checked(msg, &header.name, p->name.data, p->name.len) != 0 ||
+			sip_message_copy_checked(msg, &header.value, p->value.data, p->value.len) != 0)
+			return -E2BIG;
+		if (sip_params_push(&msg->headers, &header) != 0)
+			return -ENOMEM;
 	}
 
 	return 0;
@@ -453,20 +492,48 @@ const struct sip_uri_t* sip_message_get_next_hop(const struct sip_message_t* msg
 	return router;
 }
 
+static char* sip_message_appendf(char* p, const char* end, const char* format, ...)
+{
+	va_list args;
+	int n;
+	if (!p || p >= end)
+		return NULL;
+	va_start(args, format);
+	n = vsnprintf(p, (size_t)(end - p), format, args);
+	va_end(args);
+	if (n < 0 || n >= end - p)
+		return NULL;
+	return p + n;
+}
+
+static char* sip_message_advance(char* p, const char* end, int n)
+{
+	if (!p || n < 0 || n >= end - p)
+		return NULL;
+	return p + n;
+}
+
 // SIP/2.0 200 OK
 static char* sip_message_status_line(const struct sip_message_t* msg, char* p, const char *end)
 {
-	p += snprintf(p, end - p, "%s/2.0 %3d ", msg->u.s.protocol[0] ? msg->u.s.protocol : "SIP", msg->u.s.code);
-	if (p < end) p += sip_sv_copy(&msg->u.s.reason, p, end - p);
+	p = sip_message_appendf(p, end, "%s/2.0 %3d ", msg->u.s.protocol[0] ? msg->u.s.protocol : "SIP", msg->u.s.code);
+	if (!p)
+		return NULL;
+	if (msg->u.s.reason.len >= (size_t)(end - p))
+		return NULL;
+	if (msg->u.s.reason.len > 0)
+	{
+		memcpy(p, msg->u.s.reason.data, msg->u.s.reason.len);
+		p += msg->u.s.reason.len;
+	}
 	return p;
 }
 
 // INVITE sip:bob@biloxi.com SIP/2.0
-int sip_message_write_target(const struct sip_message_t* msg, char* p, const char* end)
+int sip_message_write_target_policy(const struct sip_message_t* msg, char* p, const char* end,
+                                     int named_register)
 {
-#if !defined(SIP_REGISTER_WITH_USERINFO)
 	struct sip_uri_t uri;
-#endif
 	const struct sip_uri_t* host;
 	const struct sip_uri_t *router;
 
@@ -504,8 +571,10 @@ int sip_message_write_target(const struct sip_message_t* msg, char* p, const cha
 	else
 		host = router;
 
-#if !defined(SIP_REGISTER_WITH_USERINFO)
-	if (0 == sip_sv_compare_cstr_ci(&msg->u.c.method, SIP_METHOD_REGISTER))
+#if defined(SIP_REGISTER_WITH_USERINFO)
+	named_register = 1;
+#endif
+	if (!named_register && 0 == sip_sv_compare_cstr_ci(&msg->u.c.method, SIP_METHOD_REGISTER))
 	{
 		// The Request-URI names the domain of the location service for 
 		// which the registration is meant (for example, "sip:chicago.com"). 
@@ -520,31 +589,38 @@ int sip_message_write_target(const struct sip_message_t* msg, char* p, const cha
 			host = &uri;
 		}
 	}
-#endif
 	return sip_request_uri_write(host, p, end);
 }
 
-static char* sip_message_request_uri(const struct sip_message_t* msg, char* p, const char *end)
+int sip_message_write_target(const struct sip_message_t* msg, char* p, const char* end)
+{
+	return sip_message_write_target_policy(msg, p, end, 0);
+}
+
+static char* sip_message_request_uri(const struct sip_message_t* msg, char* p, const char *end,
+                                     int named_register)
 {
 	int n;
 	// TODO: uri method (19.1 SIP and SIPS Uniform Resource Indicators)
 	// sip:atlanta.com;method=REGISTER?to=alice%40atlanta.com
+	if (!p || p >= end || !sip_sv_valid(&msg->u.c.method))
+		return NULL;
 	if (msg->u.c.method.len >= (size_t)(end - p))
-		return (char*)end;
-	p += sip_sv_copy(&msg->u.c.method, p, end - p);
+		return NULL;
+	memcpy(p, msg->u.c.method.data, msg->u.c.method.len);
+	p += msg->u.c.method.len;
+	if (p >= end)
+		return NULL;
 	*p++ = ' ';
-	if (p == end)
-		return (char*)end;
+	if (p >= end)
+		return NULL;
 
-	n = sip_message_write_target(msg, p, end);
-	if (n < 0 || n >= end - p)
-		return (char*)end;
-	p += n;
+	n = sip_message_write_target_policy(msg, p, end, named_register);
+	p = sip_message_advance(p, end, n);
+	if (!p)
+		return NULL;
 
-	n = snprintf(p, end - p, " SIP/2.0");
-	if (n < 0 || n >= end - p)
-		return (char*)end; // don't have enough space
-	return p + n;
+	return sip_message_appendf(p, end, " SIP/2.0");
 }
 
 static char* sip_message_routers(const struct sip_message_t* msg, char* p, const char *end)
@@ -552,34 +628,46 @@ static char* sip_message_routers(const struct sip_message_t* msg, char* p, const
 	int i, strict_router;
 	const struct sip_uri_t *router;
 
+	if (!p)
+		return NULL;
 	router = sip_uris_get(&msg->routers, 0);
 	strict_router = (!router || router->lr) ? 0 : 1;
 
 	// METHOD sip:proxy1
 	// Route: <sip:proxy2>,<sip:proxy3;lr>,<sip:proxy4>,<sip:user@remoteua>
-	for (i = strict_router; i < sip_uris_count((struct sip_uris_t*)&msg->routers) && p < end; i++)
+	for (i = strict_router; i < sip_uris_count((struct sip_uris_t*)&msg->routers); i++)
 	{
-		if (p < end) p += snprintf(p, end - p, "\r\n%s: ", SIP_HEADER_ROUTE);
-		if (p < end) p += sip_route_write(sip_uris_get((struct sip_uris_t*)&msg->routers, i), p, end);
+		p = sip_message_appendf(p, end, "\r\n%s: ", SIP_HEADER_ROUTE);
+		if (!p) return NULL;
+		p = sip_message_advance(p, end, sip_route_write(sip_uris_get((struct sip_uris_t*)&msg->routers, i), p, end));
+		if (!p) return NULL;
 	}
 
 	// place the remote target URI into the Route header field as the last value
 	if (strict_router)
 	{
-		if (p < end) p += snprintf(p, end - p, "\r\n%s: ", SIP_HEADER_ROUTE);
-		if (p < end) p += sip_route_write(&msg->u.c.uri, p, end);
+		p = sip_message_appendf(p, end, "\r\n%s: ", SIP_HEADER_ROUTE);
+		if (!p) return NULL;
+		p = sip_message_advance(p, end, sip_route_write(&msg->u.c.uri, p, end));
+		if (!p) return NULL;
 	}
 
 	return p;
 }
 
 static inline int sip_message_skip_header(const vstr* name);
-int sip_message_write(const struct sip_message_t* msg, uint8_t* data, int bytes)
+int sip_message_write_policy(const struct sip_message_t* msg, uint8_t* data, int bytes,
+                             int named_register)
 {
-	int i, n;
+	int i;
 	int content_length;
 	char* p, *end;
 	const struct sip_param_t* param;
+
+	if (!msg || !data || bytes < 0 || msg->size < 0 || (msg->size > 0 && !msg->payload))
+		return -EINVAL;
+	if (bytes == 0)
+		return -E2BIG;
 	
 	// check overwrite
 	assert(data + bytes <= (uint8_t*)msg || data >= (uint8_t*)msg->ptr.end);
@@ -590,64 +678,101 @@ int sip_message_write(const struct sip_message_t* msg, uint8_t* data, int bytes)
 
 	// Request-Line
 	if(SIP_MESSAGE_REQUEST == msg->mode)
-		p = sip_message_request_uri(msg, p, end);
+		p = sip_message_request_uri(msg, p, end, named_register);
 	else
 		p = sip_message_status_line(msg, p, end);
+	if (!p) return -E2BIG;
 
 	// 6-base headers
-	if (p < end) p += snprintf(p, end - p, "\r\n%s: ", SIP_HEADER_TO);
-	if (p < end) p += sip_contact_write(&msg->to, p, end);
-	if (p < end) p += snprintf(p, end - p, "\r\n%s: ", SIP_HEADER_FROM);
-	if (p < end) p += sip_contact_write(&msg->from, p, end);
-	if (p < end) p += snprintf(p, end - p, "\r\n%s: %.*s", SIP_HEADER_CALLID, (int)msg->callid.len, msg->callid.data);
-	if (p < end) p += snprintf(p, end - p, "\r\n%s: ", SIP_HEADER_CSEQ);
-	if (p < end) p += sip_cseq_write(&msg->cseq, p, end);
-	if (p < end) p += snprintf(p, end - p, "\r\n%s: %d", SIP_HEADER_MAX_FORWARDS, msg->maxforwards);
+	p = sip_message_appendf(p, end, "\r\n%s: ", SIP_HEADER_TO);
+	if (!p) return -E2BIG;
+	p = sip_message_advance(p, end, sip_contact_write(&msg->to, p, end));
+	if (!p) return -E2BIG;
+
+	p = sip_message_appendf(p, end, "\r\n%s: ", SIP_HEADER_FROM);
+	if (!p) return -E2BIG;
+	p = sip_message_advance(p, end, sip_contact_write(&msg->from, p, end));
+	if (!p) return -E2BIG;
+
+	p = sip_message_appendf(p, end, "\r\n%s: %.*s", SIP_HEADER_CALLID, (int)msg->callid.len, msg->callid.data ? msg->callid.data : "");
+	if (!p) return -E2BIG;
+
+	p = sip_message_appendf(p, end, "\r\n%s: ", SIP_HEADER_CSEQ);
+	if (!p) return -E2BIG;
+	p = sip_message_advance(p, end, sip_cseq_write(&msg->cseq, p, end));
+	if (!p) return -E2BIG;
+
+	p = sip_message_appendf(p, end, "\r\n%s: %d", SIP_HEADER_MAX_FORWARDS, msg->maxforwards);
+	if (!p) return -E2BIG;
+
 	for (i = 0; i < sip_vias_count((struct sip_vias_t*)&msg->vias); i++)
 	{
-		if (p < end) p += snprintf(p, end - p, "\r\n%s: ", SIP_HEADER_VIA);
-		if (p < end) p += sip_via_write(sip_vias_get((struct sip_vias_t*)&msg->vias, i), p, end);
+		p = sip_message_appendf(p, end, "\r\n%s: ", SIP_HEADER_VIA);
+		if (!p) return -E2BIG;
+		p = sip_message_advance(p, end, sip_via_write(sip_vias_get((struct sip_vias_t*)&msg->vias, i), p, end));
+		if (!p) return -E2BIG;
 	}
 
 	// contacts
 	for (i = 0; i < sip_contacts_count((struct sip_contacts_t*)&msg->contacts); i++)
 	{
-		if (p < end) p += snprintf(p, end - p, "\r\n%s: ", SIP_HEADER_CONTACT);
-		if (p < end) p += sip_contact_write(sip_contacts_get((struct sip_contacts_t*)&msg->contacts, i), p, end);
+		p = sip_message_appendf(p, end, "\r\n%s: ", SIP_HEADER_CONTACT);
+		if (!p) return -E2BIG;
+		p = sip_message_advance(p, end, sip_contact_write(sip_contacts_get((struct sip_contacts_t*)&msg->contacts, i), p, end));
+		if (!p) return -E2BIG;
 	}
 
 	// routers
 	p = sip_message_routers(msg, p, end);
+	if (!p) return -E2BIG;
 
 	// record-routers
 	for (i = 0; i < sip_uris_count((struct sip_uris_t*)&msg->record_routers); i++)
 	{
-		if (p < end) p += snprintf(p, end - p, "\r\n%s: ", SIP_HEADER_RECORD_ROUTE);
-		if (p < end) p += sip_route_write(sip_uris_get((struct sip_uris_t*)&msg->record_routers, i), p, end);
+		p = sip_message_appendf(p, end, "\r\n%s: ", SIP_HEADER_RECORD_ROUTE);
+		if (!p) return -E2BIG;
+		p = sip_message_advance(p, end, sip_route_write(sip_uris_get((struct sip_uris_t*)&msg->record_routers, i), p, end));
+		if (!p) return -E2BIG;
 	}
 
 	// PRACK
-	if (0 != msg->rseq && p < end)
-		p += snprintf(p, end - p, "\r\n%s: %u", SIP_HEADER_RSEQ, (unsigned int)msg->rseq);
+	if (0 != msg->rseq)
+	{
+		p = sip_message_appendf(p, end, "\r\n%s: %u", SIP_HEADER_RSEQ, (unsigned int)msg->rseq);
+		if (!p) return -E2BIG;
+	}
 
 	// INFO: recv-info/info-package
-	if (sip_sv_valid(&msg->recv_info) && p < end)
-		p += snprintf(p, end - p, "\r\n%s: %.*s", SIP_HEADER_RECV_INFO, (int)msg->recv_info.len, msg->recv_info.data);
-	if (sip_sv_valid(&msg->info_package) && p < end)
-		p += snprintf(p, end - p, "\r\n%s: %.*s", SIP_HEADER_INFO_PACKAGE, (int)msg->info_package.len, msg->info_package.data);
+	if (sip_sv_valid(&msg->recv_info))
+	{
+		p = sip_message_appendf(p, end, "\r\n%s: %.*s", SIP_HEADER_RECV_INFO, (int)msg->recv_info.len, msg->recv_info.data);
+		if (!p) return -E2BIG;
+	}
+	if (sip_sv_valid(&msg->info_package))
+	{
+		p = sip_message_appendf(p, end, "\r\n%s: %.*s", SIP_HEADER_INFO_PACKAGE, (int)msg->info_package.len, msg->info_package.data);
+		if (!p) return -E2BIG;
+	}
 
 	// Subscribe/Notify
 	if (sip_sv_valid(&msg->event.event))
 	{
-		if (p < end) p += snprintf(p, end - p, "\r\n%s: ", SIP_HEADER_EVENT);
-		if (p < end) p += sip_event_write(&msg->event, p, end);
+		p = sip_message_appendf(p, end, "\r\n%s: ", SIP_HEADER_EVENT);
+		if (!p) return -E2BIG;
+		p = sip_message_advance(p, end, sip_event_write(&msg->event, p, end));
+		if (!p) return -E2BIG;
 	}
-	if (sip_sv_valid(&msg->allow_events) && p < end)
-		p += snprintf(p, end - p, "\r\n%s: %.*s", SIP_HEADER_ALLOW_EVENTS, (int)msg->allow_events.len, msg->allow_events.data);
+	if (sip_sv_valid(&msg->allow_events))
+	{
+		p = sip_message_appendf(p, end, "\r\n%s: %.*s", SIP_HEADER_ALLOW_EVENTS, (int)msg->allow_events.len, msg->allow_events.data);
+		if (!p) return -E2BIG;
+	}
 	if (sip_sv_valid(&msg->substate.state))
 	{
-		if (p < end) p += snprintf(p, end - p, "\r\n%s: ", SIP_HEADER_SUBSCRIBE_STATE);
-		if (p < end) p += sip_substate_write(&msg->substate, p, end);
+		p = sip_message_appendf(p, end, "\r\n%s: ", SIP_HEADER_SUBSCRIBE_STATE);
+		if (!p) return -E2BIG;
+		p = sip_message_advance(p, end, sip_substate_write(&msg->substate, p, end));
+		if (!p) return -E2BIG;
 	}
 
 	// other headers
@@ -666,26 +791,36 @@ int sip_message_write(const struct sip_message_t* msg, uint8_t* data, int bytes)
 			content_length = 1; // has content length
 		}
 
-		if (p < end)
-			p += snprintf(p, end - p, "\r\n%.*s: %.*s", (int)param->name.len, param->name.data, (int)param->value.len, param->value.data);
+		p = sip_message_appendf(p, end, "\r\n%.*s: %.*s", (int)param->name.len, param->name.data, (int)param->value.len, param->value.data);
+		if (!p) return -E2BIG;
 	}
 
 	// add Content-Length header
-	if (0 == content_length && p < end)
-		p += snprintf(p, end - p, "\r\nContent-Length: %d", msg->size);
+	if (0 == content_length)
+	{
+		p = sip_message_appendf(p, end, "\r\nContent-Length: %d", msg->size);
+		if (!p) return -E2BIG;
+	}
 
 	// header end
-	if (p < end) p += snprintf(p, end - p, "\r\n\r\n");
+	p = sip_message_appendf(p, end, "\r\n\r\n");
+	if (!p) return -E2BIG;
 
 	// payload
-	if (msg->size > 0 && p < end)
+	if (msg->size > 0)
 	{
-		n = end - p > msg->size ? msg->size : (int)(end - p);
-		memmove(p, msg->payload, n);
-		p += n;
+		if (msg->size > end - p)
+			return -E2BIG;
+		memmove(p, msg->payload, (size_t)msg->size);
+		p += msg->size;
 	}
 	
 	return (int)((uint8_t*)p - data);
+}
+
+int sip_message_write(const struct sip_message_t* msg, uint8_t* data, int bytes)
+{
+	return sip_message_write_policy(msg, data, bytes, 0);
 }
 
 static inline int sip_message_skip_header(const vstr* name)
@@ -863,6 +998,8 @@ int sip_message_set_rport(struct sip_message_t* request, const char* addr, int p
 	vstr rport;
 	struct sip_via_t* via;
 
+	if (!request)
+		return -EINVAL;
 	if (SIP_MESSAGE_REQUEST != request->mode)
 		return 0; // ignore
 
@@ -870,19 +1007,27 @@ int sip_message_set_rport(struct sip_message_t* request, const char* addr, int p
 	if (!via || sip_sv_valid(&via->received) /*|| via->rport != 0*/ )
 		return -1;
 
-    if(port > 0)
-    {
-        via->rport = port;
-        snprintf(v, sizeof(v), "%d", port);
-        sip_message_copy(request, &rport, v);
-        sip_params_add_or_update(&via->params, "rport", 5, &rport);
-    }
-    
-    if(addr && *addr)
-    {
-        sip_message_copy(request, &via->received, addr);
-        sip_params_add_or_update(&via->params, "received", 8, &via->received);
-    }
-    
+	if (port > 0)
+	{
+		int n = snprintf(v, sizeof(v), "%d", port);
+		if (n <= 0 || (size_t)n >= sizeof(v))
+			return -EINVAL;
+		if (sip_message_copy_checked(request, &rport, v, (size_t)n) != 0)
+			return -E2BIG;
+		if (sip_params_add_or_update(&via->params, "rport", 5, &rport) != 0)
+			return -ENOMEM;
+		via->rport = port;
+	}
+
+	if (addr && *addr)
+	{
+		vstr received;
+		if (sip_message_copy_checked(request, &received, addr, strlen(addr)) != 0)
+			return -E2BIG;
+		if (sip_params_add_or_update(&via->params, "received", 8, &received) != 0)
+			return -ENOMEM;
+		via->received = received;
+	}
+
 	return 0;
 }

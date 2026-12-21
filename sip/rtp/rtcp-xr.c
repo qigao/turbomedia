@@ -118,9 +118,11 @@ static int rtcp_xr_lrle_unpack(struct rtp_context* ctx, const rtcp_header_t* hea
     uint32_t chunk;
     uint8_t* v, v0[32];
 
+    if (bytes < 4)
+        return -1;
     len = nbo_r16(ptr + 2);
 
-    if (bytes < 8 || (len + 1) * 4 > bytes)
+    if (bytes < 8 || ((size_t)len + 1) * 4 > bytes)
         return -1;
 
     len *= 4; // to bytes
@@ -130,7 +132,7 @@ static int rtcp_xr_lrle_unpack(struct rtp_context* ctx, const rtcp_header_t* hea
     source = nbo_r32(ptr + 4);
     seq = nbo_r16(ptr + 8);
     end = nbo_r16(ptr + 10);
-    num = end - seq;
+    num = (uint16_t)(end - seq);
 
     if ((num + 7) / 8 > sizeof(v0))
     {
@@ -143,9 +145,9 @@ static int rtcp_xr_lrle_unpack(struct rtp_context* ctx, const rtcp_header_t* hea
         memset(v, 0, (num + 7) / 8 * sizeof(v[0]));
     }
 
-    ptr += 8;
+    ptr += 12;
     len -= 8;
-    for(i = 0; len > 2; ptr += 2, len -= 2)
+    for (i = 0; len >= 2; ptr += 2, len -= 2)
     {
         chunk = nbo_r16(ptr);
         if (0 == (0x8000 & chunk))
@@ -207,9 +209,11 @@ static int rtcp_xr_drle_unpack(struct rtp_context* ctx, const rtcp_header_t* hea
     uint32_t chunk;
     uint8_t* v, v0[32];
 
+    if (bytes < 4)
+        return -1;
     len = nbo_r16(ptr + 2);
 
-    if (bytes < 8 || (len + 1) * 4 > bytes)
+    if (bytes < 8 || ((size_t)len + 1) * 4 > bytes)
         return -1;
 
     len *= 4; // to bytes
@@ -219,7 +223,7 @@ static int rtcp_xr_drle_unpack(struct rtp_context* ctx, const rtcp_header_t* hea
     source = nbo_r32(ptr + 4);
     seq = nbo_r16(ptr + 8);
     end = nbo_r16(ptr + 10);
-    num = end - seq;
+    num = (uint16_t)(end - seq);
 
     if ((num + 7) / 8 > sizeof(v0))
     {
@@ -232,9 +236,9 @@ static int rtcp_xr_drle_unpack(struct rtp_context* ctx, const rtcp_header_t* hea
         memset(v, 0, (num + 7) / 8 * sizeof(v[0]));
     }
 
-    ptr += 8;
+    ptr += 12;
     len -= 8;
-    for (i = 0; len > 2; ptr += 2, len -= 2)
+    for (i = 0; len >= 2; ptr += 2, len -= 2)
     {
         chunk = nbo_r16(ptr);
         if (0 == (0x8000 & chunk))
@@ -298,9 +302,11 @@ static int rtcp_xr_prt_unpack(struct rtp_context* ctx, const rtcp_header_t* head
     uint16_t seq, end;
     uint32_t* timestamp, timestamp0[32];
 
+    if (bytes < 4)
+        return -1;
     len = nbo_r16(ptr + 2);
 
-    if (bytes < 8 || (len + 1) * 4 > bytes)
+    if (bytes < 8 || ((size_t)len + 1) * 4 > bytes)
         return -1;
 
     len *= 4; // to bytes
@@ -310,7 +316,7 @@ static int rtcp_xr_prt_unpack(struct rtp_context* ctx, const rtcp_header_t* head
     source = nbo_r32(ptr + 4);
     seq = nbo_r16(ptr + 8);
     end = nbo_r16(ptr + 10);
-    num = end - seq;
+    num = (uint16_t)(end - seq);
 
     if (num > sizeof(timestamp0)/sizeof(timestamp0[0]))
     {
@@ -323,9 +329,9 @@ static int rtcp_xr_prt_unpack(struct rtp_context* ctx, const rtcp_header_t* head
         memset(timestamp, 0, num * sizeof(timestamp[0]));
     }
 
-    ptr += 8;
+    ptr += 12;
     len -= 8;
-    for (i = 0; len > 4; ptr += 4, len -= 4)
+    for (i = 0; i < num && len >= 4; i++, ptr += 4, len -= 4)
     {
         timestamp[i] = nbo_r32(ptr);
     }
@@ -334,7 +340,7 @@ static int rtcp_xr_prt_unpack(struct rtp_context* ctx, const rtcp_header_t* head
     msg->u.xr.u.prt.begin = seq;
     msg->u.xr.u.prt.end = end;
     msg->u.xr.u.prt.timestamp = timestamp;
-    msg->u.xr.u.prt.count = num;
+    msg->u.xr.u.prt.count = i;
     ctx->handler.on_rtcp(ctx->cbparam, msg);
     (void)ctx, (void)header;
     if (timestamp && timestamp != timestamp0)
@@ -360,9 +366,11 @@ static int rtcp_xr_rrt_unpack(struct rtp_context* ctx, const rtcp_header_t* head
     uint32_t len;
     uint64_t ntp;
 
+    if (bytes < 12)
+        return -1;
     len = nbo_r16(ptr + 2);
 
-    if (bytes < 12 || (len + 1) * 4 > bytes)
+    if (((size_t)len + 1) * 4 > bytes)
         return -1;
 
     ntp = nbo_r32(ptr + 4);
@@ -409,12 +417,14 @@ static int rtcp_xr_dlrr_unpack(struct rtp_context* ctx, const rtcp_header_t* hea
     uint32_t len, num;
     rtcp_dlrr_t* dlrr, dlrr0[32];
 
+    if (bytes < 4)
+        return -1;
     len = nbo_r16(ptr + 2);
-    if (bytes < 8 || (len + 1) * 4 > bytes)
+    if (bytes < 8 || ((size_t)len + 1) * 4 > bytes)
         return -1;
 
     num = len / 3;
-    if (num > sizeof(dlrr0))
+    if (num > sizeof(dlrr0) / sizeof(dlrr0[0]))
     {
         dlrr = calloc(num, sizeof(*dlrr));
         if (!dlrr) return -ENOMEM;
@@ -445,10 +455,10 @@ static int rtcp_xr_dlrr_unpack(struct rtp_context* ctx, const rtcp_header_t* hea
 static int rtcp_xr_dlrr_pack(const rtcp_dlrr_t* dlrr, int count, uint8_t* ptr, uint32_t bytes)
 {
     int i;
-    if ((int)bytes < 4 + count * 12)
-        return - 1;
+    if (count < 0 || count > 21845 || (count > 0 && !dlrr) || bytes < 4u + (uint32_t)count * 12u)
+        return -1;
 
-    nbo_w32(ptr, (RTCP_XR_DLRR << 24) | (count * 3));
+    nbo_w32(ptr, ((uint32_t)RTCP_XR_DLRR << 24) | (uint32_t)(count * 3));
     bytes -= 4;
     ptr += 4;
 
@@ -524,10 +534,13 @@ static int rtcp_xr_ecn_unpack(struct rtp_context* ctx, const rtcp_header_t* head
     uint32_t len;
     rtcp_ecn_t ecn;
     
-    len = nbo_r16(ptr + 2);
-    if (bytes < 24 || (len + 1) * 4 > bytes)
+    if (bytes < 24)
         return -1;
-    
+    len = nbo_r16(ptr + 2);
+    if (((size_t)len + 1) * 4 > bytes || len < 5)
+        return -1;
+
+    ptr += 4; // skip 4-byte XR block header
     ecn.ext_highest_seq = nbo_r32(ptr); // ssrc
     ecn.ect[0] = nbo_r32(ptr + 4);
     ecn.ect[1] = nbo_r32(ptr + 8);
@@ -580,66 +593,57 @@ static int rtcp_xr_ecn_pack(const rtcp_ecn_t* ecn, uint8_t* ptr, uint32_t bytes)
 */
 void rtcp_xr_unpack(struct rtp_context* ctx, const rtcp_header_t* header, const uint8_t* ptr, size_t bytes)
 {
-    int r;
-    size_t len;
     struct rtcp_msg_t msg;
-    struct rtp_member* sender;
 
-    if (bytes < 8 /*sizeof(rtcp_xr_t)*/)
-    {
-        assert(0);
+    if (bytes < 4)
         return;
-    }
 
     msg.ssrc = nbo_r32(ptr);
-    sender = rtp_sender_fetch(ctx, msg.ssrc);
-    if (!sender) return; // error
-    assert(sender != ctx->self);
+    if (msg.ssrc == ctx->self->ssrc || !rtp_sender_fetch(ctx, msg.ssrc))
+        return;
 
-    r = 0;
     ptr += 4;
     bytes -= 4;
     while (bytes >= 4)
     {
-        len = nbo_r16(ptr + 2);
-        if (len * 4 > bytes - 4)
-            break; // invalid
+        // XR counts 32-bit words after the report block header.
+        const size_t block_bytes = ((size_t)nbo_r16(ptr + 2) + 1) * 4;
+        if (block_bytes > bytes)
+            break;
 
         msg.type = RTCP_XR | (ptr[0] << 8);
         switch (ptr[0])
         {
         case RTCP_XR_LRLE:
-            r = rtcp_xr_lrle_unpack(ctx, header, &msg, ptr, bytes);
+            rtcp_xr_lrle_unpack(ctx, header, &msg, ptr, block_bytes);
             break;
 
         case RTCP_XR_DRLE:
-            r = rtcp_xr_drle_unpack(ctx, header, &msg, ptr, bytes);
+            rtcp_xr_drle_unpack(ctx, header, &msg, ptr, block_bytes);
             break;
 
         case RTCP_XR_PRT:
-            r = rtcp_xr_prt_unpack(ctx, header, &msg, ptr, bytes);
+            rtcp_xr_prt_unpack(ctx, header, &msg, ptr, block_bytes);
             break;
 
         case RTCP_XR_RRT:
-            r = rtcp_xr_rrt_unpack(ctx, header, &msg, ptr, bytes);
+            rtcp_xr_rrt_unpack(ctx, header, &msg, ptr, block_bytes);
             break;
 
         case RTCP_XR_DLRR:
-            r = rtcp_xr_dlrr_unpack(ctx, header, &msg, ptr, bytes);
+            rtcp_xr_dlrr_unpack(ctx, header, &msg, ptr, block_bytes);
             break;
 
         case RTCP_XR_ECN:
-            r = rtcp_xr_ecn_unpack(ctx, header, &msg, ptr, bytes);
+            rtcp_xr_ecn_unpack(ctx, header, &msg, ptr, block_bytes);
             break;
 
         default:
-            //assert(0);
-            r = 0; // ignore
             break;
         }
 
-        ptr += len;
-        bytes -= len;
+        ptr += block_bytes;
+        bytes -= block_bytes;
     }
 
     return;
@@ -672,15 +676,17 @@ int rtcp_xr_pack(struct rtp_context* ctx, uint8_t* data, int bytes, enum rtcp_xr
     case RTCP_XR_DRLE:
     case RTCP_XR_PRT:
     default:
-        assert(0);
         return -1;
     }
+
+    if (r < 0 || (r + 4 + 3) / 4 > 0xFFFF)
+        return r < 0 ? r : -1;
 
     header.v = 2;
     header.p = 0;
     header.pt = RTCP_XR;
-    header.rc = id;
-    header.length = (r + 4 + 3) / 4;
+    header.rc = 0; // RFC 3611 Section 2: reserved (0)
+    header.length = (uint16_t)((r + 4 + 3) / 4);
     nbo_write_rtcp_header(data, &header);
 
     nbo_w32(data + 4, ctx->self->ssrc);

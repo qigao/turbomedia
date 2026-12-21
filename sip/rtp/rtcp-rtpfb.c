@@ -183,8 +183,7 @@ static int rtcp_rtpfb_srreq_unpack(struct rtp_context* ctx, const rtcp_header_t*
 	// The SSRC of the packet sender indicates the member that is unable to synchronise media streams, 
 	// while the SSRC of the media source indicates the sender of the media it is unable to synchronise.
 	// The length MUST equal 2.
-	assert(bytes == 0);
-	(void)ctx, (void)header, (void)msg, (void)ptr;
+	(void)ctx, (void)header, (void)msg, (void)ptr, (void)bytes;
 	return 0;
 }
 
@@ -355,7 +354,6 @@ static int rtcp_rtpfb_ps_unpack(struct rtp_context* ctx, const rtcp_header_t* he
 
 		if (len * 4 + 8 > bytes)
 		{
-			assert(0);
 			return -1;
 		}
 
@@ -456,7 +454,6 @@ static int rtcp_rtpfb_ccfb_unpack(struct rtp_context* ctx, const rtcp_header_t* 
 		bytes -= 8;
 		if ( (num * 2 + 3) / 4 * 4 > bytes) // 4-bytes padding
 		{
-			assert(0);
 			return -1;
 		}
 
@@ -487,7 +484,6 @@ static int rtcp_rtpfb_ccfb_unpack(struct rtp_context* ctx, const rtcp_header_t* 
 		ctx->handler.on_rtcp(ctx->cbparam, msg);
 
 		num = (num + 1) / 2 * 2; // 4-bytes padding
-		assert(bytes >= num * 2); // check again
 		ptr += num * 2;
 		bytes -= num * 2;
 
@@ -502,15 +498,19 @@ static int rtcp_rtpfb_ccfb_unpack(struct rtp_context* ctx, const rtcp_header_t* 
 		bytes -= 4;
 	}
 
-	(void)ctx, (void)header;
-	assert(0 == bytes);
+	(void)ctx, (void)header, (void)timestamp;
 	return 0;
 }
 
 static int rtcp_rtpfb_ccfb_pack(uint32_t ssrc, uint16_t begin, const rtcp_ccfb_t* ccfb, int count, uint32_t timestamp, uint8_t* ptr, uint32_t bytes)
 {
 	int i;
-	if (bytes < 8 + (uint32_t)count * 2 + 4 || count > 0xFFFF)
+	uint32_t report_bytes;
+	if (count < 0 || count > 0xFFFF || (count > 0 && !ccfb))
+		return -1;
+
+	report_bytes = ((uint32_t)count * 2u + 3u) / 4u * 4u;
+	if (bytes < 8u + report_bytes + 4u)
 		return -1;
 
 	nbo_w32(ptr, ssrc);
@@ -520,13 +520,17 @@ static int rtcp_rtpfb_ccfb_pack(uint32_t ssrc, uint16_t begin, const rtcp_ccfb_t
 
 	for (i = 0; i < count; i++)
 	{
-		nbo_w16(ptr, (ccfb[i].received ? 0x8000 : 0) | ((ccfb[i].ecn & 0x03) << 13) | (ccfb->ato & 0x1FFF));
-		bytes -= 2;
+		nbo_w16(ptr, (ccfb[i].received ? 0x8000 : 0) | ((ccfb[i].ecn & 0x03) << 13) | (ccfb[i].ato & 0x1FFF));
+		ptr += 2;
+	}
+	if (count & 1)
+	{
+		nbo_w16(ptr, 0);
 		ptr += 2;
 	}
 
 	nbo_w32(ptr, timestamp);
-	return 8 + count * 2 + 4;
+	return (int)(8u + report_bytes + 4u);
 }
 
 // https://datatracker.ietf.org/doc/html/draft-holmer-rmcat-transport-wide-cc-extensions-00#section-3.1
@@ -651,23 +655,26 @@ static int rtcp_rtpfb_tcc01_unpack(struct rtp_context* ctx, const rtcp_header_t*
 		}
 	}
 
-	for (i = 0; i < num && bytes > 0; i++)
+	for (i = 0; i < num; i++)
 	{
-		if (!ccfb[i].received)
+		if (!ccfb[i].received || ccfb[i].ecn == 0x03)
 			continue;
 
-		assert(ccfb[i].ecn == 0x01 || ccfb[i].ecn == 0x02);
 		if (ccfb[i].ecn == 0x01)
 		{
+			if (bytes < 1)
+			{
+				r = -1;
+				break;
+			}
 			ccfb[i].ato = ptr[0] >> 2; // 250us
 			bytes -= 1;
 			ptr += 1;
 		}
-		else
+		else if (ccfb[i].ecn == 0x02)
 		{
 			if (bytes < 2)
 			{
-				assert(0);
 				r = -1;
 				break;
 			}
@@ -871,7 +878,6 @@ void rtcp_rtpfb_unpack(struct rtp_context* ctx, const rtcp_header_t* header, con
 
 	if (bytes < 8 /*sizeof(rtcp_fci_t)*/)
 	{
-		assert(0);
 		return;
 	}
 
@@ -930,11 +936,11 @@ void rtcp_rtpfb_unpack(struct rtp_context* ctx, const rtcp_header_t* header, con
 		break;
 
 	default:
-		assert(0);
 		r = 0;
 		break;
 	}
 
+	(void)r;
 	return;
 }
 
@@ -985,15 +991,17 @@ int rtcp_rtpfb_pack(struct rtp_context* ctx, uint8_t* data, int bytes, enum rtcp
 	case RTCP_RTPFB_RAMS:
 	case RTCP_RTPFB_DBI:
 	default:
-		assert(0);
 		return -1;
 	}
+
+	if (r < 0)
+		return r;
 
 	header.v = 2;
 	header.p = 0;
 	header.pt = RTCP_RTPFB;
 	header.rc = id;
-	header.length = (r + 8 + 3) / 4;
+	header.length = (uint16_t)((r + 8 + 3) / 4);
 	nbo_write_rtcp_header(data, &header);
 
 	nbo_w32(data + 4, ctx->self->ssrc);
